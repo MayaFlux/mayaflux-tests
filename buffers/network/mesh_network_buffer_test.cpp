@@ -1033,7 +1033,7 @@ namespace {
         ASSERT_NE(render, nullptr);
         Nexus::InfluenceBlock influence;
         influence.position = { -0.5F, 0.0F, 0.5F };
-        influence.color = { 0.0F, 1.0F, 0.0F };
+        influence.color = { 1.0F, 1.0F, 1.0F };
         influence.radius = 5.0F;
         Nexus::bind_influence_block(render)(influence);
 
@@ -1043,7 +1043,8 @@ namespace {
 
         const auto left = pixel_at_ndc(-0.5F, 0.0F);
         EXPECT_GT(left[2], 200U);
-        EXPECT_GT(left[1], 150U);
+        EXPECT_GT(left[1], 80U);
+        EXPECT_LT(left[1], 150U);
     }
 
     MAYAFLUX_TEST_WITH(TEST_F, MeshNetworkBufferPresentationTest, AConeTurnedAwayLeavesASurfaceUnlit, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::display, ::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_present>() }))
@@ -1063,11 +1064,12 @@ namespace {
         Nexus::bind_influence_block(render)(influence);
 
         root->process_default();
+        ASSERT_TRUE(render->is_pipeline_ready());
         Buffers::PresentProcessor presenter;
         presenter.processing_function(root);
 
         const auto left = pixel_at_ndc(-0.5F, 0.0F);
-        EXPECT_GT(left[2], 200U);
+        EXPECT_LT(left[2], 40U);
         EXPECT_LT(left[1], 40U);
     }
 
@@ -1105,22 +1107,20 @@ namespace {
         list.bind(render);
 
         Nexus::InfluenceBlock influence;
+        influence.radius = 0.8F;
         influence.position = { -0.5F, 0.0F, 0.5F };
-        influence.radius = 5.0F;
-        influence.color = { 0.0F, 1.0F, 0.0F };
-        const auto green = list.target();
-        green(influence);
-        influence.color = { 0.0F, 0.0F, 1.0F };
-        const auto blue = list.target();
-        blue(influence);
+        const auto over_left = list.target();
+        over_left(influence);
+        influence.position = { 0.5F, 0.0F, 0.5F };
+        const auto over_right = list.target();
+        over_right(influence);
 
         root->process_default();
         Buffers::PresentProcessor presenter;
         presenter.processing_function(root);
 
-        const auto left = pixel_at_ndc(-0.5F, 0.0F);
-        EXPECT_GT(left[1], 150U);
-        EXPECT_GT(left[0], 150U);
+        EXPECT_GT(pixel_at_ndc(-0.5F, 0.0F)[2], 200U);
+        EXPECT_GT(pixel_at_ndc(0.5F, 0.0F)[1], 200U);
     }
 
     MAYAFLUX_TEST_WITH(TEST_F, MeshNetworkBufferPresentationTest, AnInfluenceBehindASurfaceLeavesItUnlit, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::display, ::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_present>() }))
@@ -1138,11 +1138,12 @@ namespace {
         Nexus::bind_influence_block(render)(influence);
 
         root->process_default();
+        ASSERT_TRUE(render->is_pipeline_ready());
         Buffers::PresentProcessor presenter;
         presenter.processing_function(root);
 
         const auto left = pixel_at_ndc(-0.5F, 0.0F);
-        EXPECT_GT(left[2], 200U);
+        EXPECT_LT(left[2], 40U);
         EXPECT_LT(left[1], 40U);
     }
 

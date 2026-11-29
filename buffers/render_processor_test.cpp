@@ -268,6 +268,14 @@ void main() {
 }
 )";
 
+    constexpr const char* k_single_push_vertex = R"(#version 460
+layout(push_constant) uniform Constants { float scale; } pc;
+void main() {
+    vec2 p[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    gl_Position = vec4(p[gl_VertexIndex] * pc.scale, 0.0, 1.0);
+}
+)";
+
     constexpr const char* k_render_processor_red_fragment = R"(#version 460
 layout(location = 0) out vec4 color;
 void main() { color = vec4(1.0, 0.0, 0.0, 1.0); }
@@ -641,7 +649,7 @@ void main() { color = texture(tex, vec2(0.5)); }
 
     MAYAFLUX_TEST_WITH(TEST_F, RenderProcessorPresentationTest, PushConstantFeedBeyondTheCreatedRangeCreatesAReplacementPipeline, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::display, ::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_present>() }))
     {
-        prepare_draw(k_push_vertex, true, sizeof(float));
+        prepare_draw(k_single_push_vertex, true, sizeof(float));
         render->set_push_constant_data(1.0F);
         tick();
         present();
