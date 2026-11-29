@@ -1,0 +1,290 @@
+#include "../support/test_metadata.hpp"
+#include "gtest/gtest.h"
+
+#include "../support/frame_scheduler.hpp"
+
+#include "MayaFlux/Buffers/BufferManager.hpp"
+#include "MayaFlux/Nexus/Tapestry.hpp"
+#include "MayaFlux/Vruta/EventManager.hpp"
+
+MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+
+namespace MayaFlux::Test {
+namespace {
+
+    using Nexus::Emitter;
+    using Nexus::Fabric;
+    using Nexus::InfluenceContext;
+    using Nexus::Tapestry;
+
+    constexpr double k_commit_interval_seconds = 0.05;
+    constexpr uint64_t k_commit_interval_frames = 3;
+    constexpr double k_commit_interval_audio_seconds = 0.001;
+    constexpr uint64_t k_commit_interval_samples = 48;
+
+    /** @brief Wires an emitter that commit alone fires, counting each firing. */
+    std::shared_ptr<Emitter> wire_commit_counter(Fabric& fabric, int& fired)
+    {
+        auto emitter = std::make_shared<Emitter>([&fired](const InfluenceContext&) { ++fired; });
+        fabric.wire(emitter).finalise();
+        return emitter;
+    }
+
+    class NexusCommitScheduleTest : public ::testing::Test {
+    protected:
+        void step_frames(uint64_t count)
+        {
+            for (uint64_t i = 0; i < count; ++i) {
+                frames.tick(1);
+            }
+        }
+
+        void run_samples(uint64_t count)
+        {
+            frames.scheduler->process_token(Vruta::ProcessingToken::SAMPLE_ACCURATE, count);
+        }
+
+        FrameScheduler frames;
+        std::shared_ptr<Vruta::EventManager> events = std::make_shared<Vruta::EventManager>();
+        std::shared_ptr<Buffers::BufferManager> buffers = std::make_shared<Buffers::BufferManager>();
+        int fired {};
+    };
+
+    class NexusFabricCommitScheduleTest : public NexusCommitScheduleTest {
+    protected:
+        Fabric fabric { frames.scheduler, events, buffers, 1.0F };
+    };
+
+    class NexusTapestryCommitScheduleTest : public NexusCommitScheduleTest {
+    protected:
+        std::shared_ptr<Tapestry> tapestry = std::make_shared<Tapestry>(frames.scheduler, events, buffers);
+    };
+
+    TEST_F(NexusFabricCommitScheduleTest, NothingCommitsUntilAScheduleIsAskedFor)
+    {
+        wire_commit_counter(fabric, fired);
+
+        step_frames(4);
+
+        EXPECT_EQ(fired, 0);
+    }
+
+    TEST_F(NexusFabricCommitScheduleTest, TheDefaultScheduleCommitsOncePerFrame)
+    {
+        wire_commit_counter(fabric, fired);
+
+        fabric.commit_every();
+        step_frames(4);
+
+        EXPECT_EQ(fired, 4);
+    }
+
+    TEST_F(NexusFabricCommitScheduleTest, TheSampleTokenCommitsOncePerSample)
+    {
+        wire_commit_counter(fabric, fired);
+
+        fabric.commit_every(Vruta::ProcessingToken::SAMPLE_ACCURATE);
+        run_samples(5);
+
+        EXPECT_EQ(fired, 5);
+    }
+
+    TEST_F(NexusFabricCommitScheduleTest, AnIntervalCommitsOnTheFirstFrameAndThenOncePerInterval)
+    {
+        wire_commit_counter(fabric, fired);
+
+        fabric.commit_every(k_commit_interval_seconds);
+
+        step_frames(1);
+        EXPECT_EQ(fired, 1);
+        step_frames(k_commit_interval_frames - 1);
+        EXPECT_EQ(fired, 1);
+        step_frames(1);
+        EXPECT_EQ(fired, 2);
+    }
+
+    TEST_F(NexusFabricCommitScheduleTest, AnIntervalIsMeasuredOnTheGivenClock)
+    {
+        wire_commit_counter(fabric, fired);
+
+        fabric.commit_every(k_commit_interval_audio_seconds, Vruta::ProcessingToken::SAMPLE_ACCURATE);
+
+        run_samples(1);
+        EXPECT_EQ(fired, 1);
+        run_samples(k_commit_interval_samples);
+        EXPECT_EQ(fired, 2);
+    }
+
+    TEST_F(NexusFabricCommitScheduleTest, AScheduledCommitPublishesMovedPositions)
+    {
+        const auto emitter = wire_commit_counter(fabric, fired);
+        emitter->set({ .position = glm::vec3(5.0F, 0.0F, 0.0F) });
+        fabric.commit_every();
+
+        step_frames(1);
+
+        const auto near = fabric.within_radius(glm::vec3(5.0F, 0.0F, 0.0F), 0.5F);
+        ASSERT_EQ(near.size(), 1U);
+        EXPECT_EQ(near.front().id, emitter->id());
+    }
+
+    TEST_F(NexusFabricCommitScheduleTest, StoppingEndsTheCommits)
+    {
+        wire_commit_counter(fabric, fired);
+        fabric.commit_every();
+        step_frames(2);
+
+        fabric.stop_commits();
+        step_frames(3);
+
+        EXPECT_EQ(fired, 2);
+    }
+
+    TEST_F(NexusFabricCommitScheduleTest, StoppingWithNoScheduleIsHarmless)
+    {
+        EXPECT_NO_THROW(fabric.stop_commits());
+        EXPECT_NO_THROW(fabric.stop_commits());
+    }
+
+    TEST_F(NexusFabricCommitScheduleTest, ANewScheduleReplacesTheEarlierOne)
+    {
+        wire_commit_counter(fabric, fired);
+        fabric.commit_every();
+        step_frames(2);
+
+        fabric.commit_every(k_commit_interval_seconds);
+        step_frames(k_commit_interval_frames);
+
+        EXPECT_EQ(fired, 3);
+    }
+
+    TEST_F(NexusFabricCommitScheduleTest, ACommitCanStopItsOwnSchedule)
+    {
+        auto emitter = std::make_shared<Emitter>([this](const InfluenceContext&) {
+            ++fired;
+            fabric.stop_commits();
+        });
+        fabric.wire(emitter).finalise();
+
+        fabric.commit_every();
+        step_frames(4);
+
+        EXPECT_EQ(fired, 1);
+    }
+
+    TEST_F(NexusFabricCommitScheduleTest, StoppingFromEarlierInTheSamePassPreventsTheCommit)
+    {
+        wire_commit_counter(fabric, fired);
+        Fabric stopper { frames.scheduler, events, buffers, 1.0F };
+        stopper.wire(std::make_shared<Emitter>([this](const InfluenceContext&) { fabric.stop_commits(); })).finalise();
+
+        stopper.commit_every();
+        fabric.commit_every();
+        step_frames(3);
+
+        EXPECT_EQ(fired, 0);
+    }
+
+    TEST_F(NexusCommitScheduleTest, ADestroyedFabricStopsCommitting)
+    {
+        auto fabric = std::make_unique<Fabric>(frames.scheduler, events, buffers, 1.0F);
+        const auto emitter = wire_commit_counter(*fabric, fired);
+        fabric->commit_every();
+        step_frames(2);
+
+        fabric.reset();
+        step_frames(3);
+
+        EXPECT_EQ(fired, 2);
+    }
+
+    TEST_F(NexusTapestryCommitScheduleTest, OneScheduleCommitsEveryFabric)
+    {
+        const auto first = tapestry->create_fabric();
+        const auto second = tapestry->create_fabric("second");
+        wire_commit_counter(*first, fired);
+        wire_commit_counter(*second, fired);
+
+        tapestry->commit_every();
+        step_frames(3);
+
+        EXPECT_EQ(fired, 6);
+    }
+
+    TEST_F(NexusTapestryCommitScheduleTest, AFabricCreatedAfterTheScheduleIsCommitted)
+    {
+        tapestry->commit_every();
+        step_frames(1);
+
+        const auto late = tapestry->create_fabric();
+        wire_commit_counter(*late, fired);
+        step_frames(2);
+
+        EXPECT_EQ(fired, 2);
+    }
+
+    TEST_F(NexusTapestryCommitScheduleTest, AnIntervalCommitsOncePerInterval)
+    {
+        const auto fabric = tapestry->create_fabric();
+        wire_commit_counter(*fabric, fired);
+
+        tapestry->commit_every(k_commit_interval_seconds);
+        step_frames(k_commit_interval_frames + 1);
+
+        EXPECT_EQ(fired, 2);
+    }
+
+    TEST_F(NexusTapestryCommitScheduleTest, StoppingTheTapestryLeavesAFabricsOwnSchedule)
+    {
+        const auto fabric = tapestry->create_fabric();
+        wire_commit_counter(*fabric, fired);
+        tapestry->commit_every();
+        fabric->commit_every();
+        step_frames(2);
+        ASSERT_EQ(fired, 4);
+
+        tapestry->stop_commits();
+        step_frames(2);
+
+        EXPECT_EQ(fired, 6);
+    }
+
+    TEST_F(NexusTapestryCommitScheduleTest, ADestroyedTapestryStopsCommittingAHeldFabric)
+    {
+        const auto fabric = tapestry->create_fabric();
+        wire_commit_counter(*fabric, fired);
+        tapestry->commit_every();
+        step_frames(2);
+
+        tapestry.reset();
+        step_frames(3);
+
+        EXPECT_EQ(fired, 2);
+    }
+
+    TEST_F(NexusTapestryCommitScheduleTest, TheScheduleDoesNotKeepTheTapestryAlive)
+    {
+        tapestry->commit_every();
+        step_frames(1);
+        const std::weak_ptr<Tapestry> watched = tapestry;
+
+        tapestry.reset();
+
+        EXPECT_TRUE(watched.expired());
+    }
+
+    TEST_F(NexusTapestryCommitScheduleTest, RemovingAFabricStopsItsOwnSchedule)
+    {
+        const auto fabric = tapestry->create_fabric();
+        fabric->commit_every();
+        step_frames(1);
+
+        tapestry->remove_fabric(fabric);
+        wire_commit_counter(*fabric, fired);
+        step_frames(3);
+
+        EXPECT_EQ(fired, 0);
+    }
+
+}
+}

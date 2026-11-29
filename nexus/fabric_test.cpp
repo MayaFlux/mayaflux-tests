@@ -640,17 +640,20 @@ namespace {
         EXPECT_EQ(order, (std::vector<std::string> { "enter", "fire" }));
     }
 
-    TEST_F(NexusFabricExpanseTest, ARemovedEntityExitsOnTheNextCommit)
+    TEST_F(NexusFabricExpanseTest, ARemovedEntityExitsAtOnceAndNotAgain)
     {
         add_box(AABB3D::from_center(glm::vec3(0.0F), glm::vec3(1.0F)));
         const auto emitter = add_emitter(glm::vec3(0.0F));
         fabric.commit();
         ASSERT_EQ(entered.size(), 1U);
+        const uint32_t id = emitter->id();
 
-        fabric.remove(emitter->id());
+        fabric.remove(id);
+        EXPECT_EQ(exited, (std::vector<uint32_t> { id }));
+
         fabric.commit();
 
-        EXPECT_EQ(exited, (std::vector<uint32_t> { emitter->id() }));
+        EXPECT_EQ(exited, (std::vector<uint32_t> { id }));
     }
 
     TEST_F(NexusFabricExpanseTest, RemoveExpanseFiresExitsForEveryoneInside)
