@@ -77,6 +77,18 @@ void main() {
 }
 )";
 
+    constexpr const char* k_far_depth_vertex = R"(#version 460
+void main() {
+    vec2 p[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    gl_Position = vec4(p[gl_VertexIndex], 0.8, 1.0);
+}
+)";
+
+    constexpr const char* k_scope_blue_fragment = R"(#version 460
+layout(location = 0) out vec4 color;
+void main() { color = vec4(0.0, 0.0, 1.0, 1.0); }
+)";
+
     constexpr const char* k_sample_red_channel_fragment = R"(#version 460
 layout(set = 1, binding = 0) uniform sampler2D tex;
 layout(location = 0) out vec4 color;
@@ -440,6 +452,26 @@ void main() { color = texture(tex, vec2(0.5)); }
         cycle();
 
         EXPECT_EQ(pixel(target, 16, 16).r, 255);
+    }
+
+    TEST_F(ImageTargetRenderTest, DrawsWithAndWithoutDepthShareATargetKeepingOrderAndDepth)
+    {
+        const auto target = make_target({ .width = 32, .height = 32, .depth = true });
+        ASSERT_NE(target, nullptr);
+        const Drawable near_left = add_drawable(target, k_half_depth_vertex, k_left_red_fragment, true);
+        near_left.render->enable_depth_test();
+        add_drawable(target, k_full_vertex, k_green_fragment);
+        const Drawable far_whole = add_drawable(target, k_far_depth_vertex, k_scope_blue_fragment, true);
+        far_whole.render->enable_depth_test();
+
+        cycle();
+
+        const auto left = pixel(target, 4, 16);
+        EXPECT_EQ(left.g, 255);
+        EXPECT_EQ(left.b, 0);
+        const auto right = pixel(target, 28, 16);
+        EXPECT_EQ(right.b, 255);
+        EXPECT_EQ(right.g, 0);
     }
 
     // =========================================================================

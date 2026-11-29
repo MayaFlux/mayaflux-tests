@@ -139,6 +139,17 @@ namespace {
             std::pair { "mesh_textured_lit.frag.spv", "mesh_layered_lit.frag.spv" },
             std::pair { "point.frag.spv", "point.frag.spv" }));
 
+    TEST_F(MeshBufferLayerTest, SettingUpRenderingEnablesDepthForTheMesh)
+    {
+        set_up_rendering();
+
+        std::ignore = middle_after_a_cycle();
+
+        const auto render = mesh->get_render_processor();
+        EXPECT_TRUE(render->draws_with_depth(render->get_render_pipeline_id()));
+        EXPECT_TRUE(mesh->needs_depth_attachment());
+    }
+
     TEST_F(MeshBufferLayerTest, ATableDeclaresItsBindingsInPlaceOfTheDiffuseTexture)
     {
         mesh->bind_diffuse_texture(LayerDraw::texel_image({ 9, 9, 9, 255 }));
