@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
+#include "../support/log_capture.hpp"
 #include "../support/native_window_test_support.hpp"
 
 #if defined(MAYAFLUX_TEST_NATIVE_WINDOWS)
@@ -880,6 +881,54 @@ TEST_F(BackendWindowHandlerTest, UnregisteringACapturingWindowStopsItsReadbackTh
     EXPECT_FALSE(backend().is_window_registered(window));
     EXPECT_FALSE(window->is_graphics_registered());
     EXPECT_EQ(display->get_last_frame(window), nullptr);
+}
+
+TEST(BackendWindowHandlerValidationTest, PresentingAcrossAResizeNeverReusesASemaphoreStillInUse)
+{
+    if (!native_display_available()) {
+        GTEST_SKIP() << "No display session reachable";
+    }
+    const auto layers = vk::enumerateInstanceLayerProperties();
+    if (std::ranges::none_of(layers, [](const vk::LayerProperties& layer) {
+            return std::string_view(layer.layerName.data()) == "VK_LAYER_KHRONOS_validation";
+        })) {
+        GTEST_SKIP() << "No validation layer installed";
+    }
+    auto config = presenting_graphics_config();
+    config.backend_info.enable_validation = true;
+    auto backend = std::make_unique<VulkanBackend>();
+    try {
+        if (!backend->initialize(config)) {
+            GTEST_SKIP() << "Presenting Vulkan backend unavailable";
+        }
+    } catch (const std::exception& e) {
+        GTEST_SKIP() << "Presenting Vulkan backend unavailable: " << e.what();
+    }
+
+    WindowManager manager(config);
+    auto window = manager.create_window(native_window_info("window-handler-validation"));
+    ASSERT_NE(window, nullptr);
+    ASSERT_TRUE(backend->register_window(window));
+    auto* display = Registry::BackendRegistry::instance().get_service<DisplayService>();
+    ASSERT_NE(display, nullptr);
+    const uint32_t frames = display->get_swapchain_image_count(window) * 8;
+
+    LogCapture::install();
+    LogCapture::clear();
+    for (uint32_t i = 0; i < frames; ++i) {
+        backend->render_window(window);
+    }
+    display->resize_surface(window, 200, 150);
+    backend->handle_window_resize();
+    for (uint32_t i = 0; i < frames; ++i) {
+        backend->render_window(window);
+    }
+    backend->wait_idle();
+
+    EXPECT_GT(display->get_submitted_frame_count(window), 0U);
+    EXPECT_FALSE(LogCapture::contains("may still be in use by VkSwapchainKHR"));
+
+    backend->cleanup();
 }
 
 TEST(BackendWindowHandlerCleanupTest, BackendCleanupReleasesWindowsStillRegistered)
