@@ -446,22 +446,8 @@ TEST_F(InstanceNetworkLayerTest, ATableDeclaresItsBindingsInPlaceOfInstanceTextu
 
     EXPECT_EQ(buffer->get_layer_table(), table);
     const auto& config = buffer->get_render_processor()->get_config();
-    LayerDraw::expect_table_declared(config);
+    LayerDraw::expect_table_declared(config, *table);
     EXPECT_FALSE(config.bindings.contains("diffuseTex"));
-}
-
-TEST_F(InstanceNetworkLayerTest, TheRecordsJoinTheDrawBindingsOnTheCycleAfterSetup)
-{
-    make_pair();
-    buffer->set_layer_table(table);
-    set_up_rendering();
-    EXPECT_EQ(LayerDraw::draw_binding(buffer, Buffers::LayerTable::k_records_binding), nullptr);
-
-    buffer->process_default();
-
-    const auto* records = LayerDraw::draw_binding(buffer, Buffers::LayerTable::k_records_binding);
-    ASSERT_NE(records, nullptr);
-    EXPECT_EQ(records->buffer_info.buffer, table->records()->get_buffer());
 }
 
 TEST_F(InstanceNetworkLayerTest, APointTemplateIgnoresTheTable)
@@ -470,10 +456,10 @@ TEST_F(InstanceNetworkLayerTest, APointTemplateIgnoresTheTable)
     buffer->set_layer_table(table);
 
     set_up_rendering();
-    buffer->process_default();
 
-    EXPECT_FALSE(buffer->get_render_processor()->get_config().bindings.contains("layerRecords"));
-    EXPECT_EQ(LayerDraw::draw_binding(buffer, Buffers::LayerTable::k_records_binding), nullptr);
+    const auto& config = buffer->get_render_processor()->get_config();
+    EXPECT_FALSE(LayerDraw::reads_records_of(config, *table));
+    EXPECT_FALSE(config.bindings.contains("layerArray0"));
 }
 
 TEST_F(InstanceNetworkLayerTest, ATableGivenAfterRenderingIsSetUpIsNotTaken)
@@ -482,10 +468,9 @@ TEST_F(InstanceNetworkLayerTest, ATableGivenAfterRenderingIsSetUpIsNotTaken)
     set_up_rendering();
 
     buffer->set_layer_table(table);
-    buffer->process_default();
 
     EXPECT_EQ(buffer->get_layer_table(), nullptr);
-    EXPECT_EQ(LayerDraw::draw_binding(buffer, Buffers::LayerTable::k_records_binding), nullptr);
+    EXPECT_FALSE(LayerDraw::reads_records_of(buffer->get_render_processor()->get_config(), *table));
 }
 
 TEST_F(InstanceNetworkLayerTest, EachInstanceDrawsTheImageOfItsTextureEntry)

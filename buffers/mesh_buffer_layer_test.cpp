@@ -16,14 +16,14 @@ namespace {
     using Buffers::LayerTable;
     using Buffers::MeshBuffer;
 
-    /** A blue square over the middle of the view, facing +z. */
-    Kakshya::MeshData blue_square()
+    /** A blue square facing +z, by default over the middle of the view. */
+    Kakshya::MeshData blue_square(float center = 0.0F, float half = 0.5F)
     {
         std::vector<Kakshya::MeshVertex> vertices(4);
-        vertices[0].position = { -0.5F, -0.5F, 0.0F };
-        vertices[1].position = { 0.5F, -0.5F, 0.0F };
-        vertices[2].position = { 0.5F, 0.5F, 0.0F };
-        vertices[3].position = { -0.5F, 0.5F, 0.0F };
+        vertices[0].position = { center - half, -half, 0.0F };
+        vertices[1].position = { center + half, -half, 0.0F };
+        vertices[2].position = { center + half, half, 0.0F };
+        vertices[3].position = { center - half, half, 0.0F };
         for (auto& vertex : vertices) {
             vertex.color = { 0.0F, 0.0F, 1.0F, 1.0F };
         }
@@ -42,30 +42,42 @@ namespace {
             table = LayerDraw::red_green_none();
             ASSERT_NE(table, nullptr);
 
-            mesh = std::make_shared<MeshBuffer>(blue_square());
-            service->initialize_buffer(mesh);
-            ASSERT_TRUE(mesh->is_initialized());
-            mesh->setup_processors(Buffers::ProcessingToken::GRAPHICS_BACKEND);
-            mesh->process_default();
+            mesh = make_square(blue_square());
+            ASSERT_NE(mesh, nullptr);
         }
 
         void TearDown() override
         {
             root.reset();
-            if (mesh) {
-                if (auto chain = mesh->get_processing_chain()) {
-                    if (auto render = mesh->get_render_processor())
-                        chain->remove_processor_anywhere(render, mesh);
-                }
-                mesh->set_default_processor(nullptr);
-                if (mesh->is_initialized() && service)
-                    service->destroy_buffer(mesh);
-            }
+            release(mesh);
             mesh.reset();
             table.reset();
             target.reset();
             LayerDraw::stop_drawing();
             NetworkBufferDeviceTest::TearDown();
+        }
+
+        std::shared_ptr<MeshBuffer> make_square(Kakshya::MeshData data)
+        {
+            auto square = std::make_shared<MeshBuffer>(std::move(data));
+            service->initialize_buffer(square);
+            EXPECT_TRUE(square->is_initialized());
+            square->setup_processors(Buffers::ProcessingToken::GRAPHICS_BACKEND);
+            square->process_default();
+            return square;
+        }
+
+        void release(const std::shared_ptr<MeshBuffer>& square)
+        {
+            if (!square)
+                return;
+            if (auto chain = square->get_processing_chain()) {
+                if (auto render = square->get_render_processor())
+                    chain->remove_processor_anywhere(render, square);
+            }
+            square->set_default_processor(nullptr);
+            if (square->is_initialized() && service)
+                service->destroy_buffer(square);
         }
 
         void set_up_rendering(const std::string& fragment = {})
@@ -136,21 +148,18 @@ namespace {
 
         EXPECT_EQ(mesh->get_layer_table(), table);
         const auto& config = mesh->get_render_processor()->get_config();
-        LayerDraw::expect_table_declared(config);
+        LayerDraw::expect_table_declared(config, *table);
         ASSERT_TRUE(config.bindings.contains("slotEntries"));
         EXPECT_EQ(config.bindings.at("slotEntries").binding, LayerTable::k_entries_binding);
         EXPECT_FALSE(config.bindings.contains("diffuseTex"));
     }
 
-    TEST_F(MeshBufferLayerTest, SetupPutsTheRecordsAndTheEntryAmongTheDrawBindings)
+    TEST_F(MeshBufferLayerTest, SetupPutsTheEntryAmongTheDrawBindings)
     {
         mesh->set_layer_table(table, 1);
 
         set_up_rendering();
 
-        const auto* records = LayerDraw::draw_binding(mesh, LayerTable::k_records_binding);
-        ASSERT_NE(records, nullptr);
-        EXPECT_EQ(records->buffer_info.buffer, table->records()->get_buffer());
         EXPECT_EQ(mesh->get_layer_entry(), 1U);
         EXPECT_EQ(entry_in_draw(), 1U);
     }
@@ -183,7 +192,8 @@ namespace {
         mesh->set_layer_table(table);
 
         EXPECT_EQ(mesh->get_layer_table(), nullptr);
-        EXPECT_EQ(LayerDraw::draw_binding(mesh, LayerTable::k_records_binding), nullptr);
+        EXPECT_FALSE(LayerDraw::reads_records_of(mesh->get_render_processor()->get_config(), *table));
+        EXPECT_EQ(LayerDraw::draw_binding(mesh, LayerTable::k_entries_binding), nullptr);
     }
 
     TEST_F(MeshBufferLayerTest, TheMeshDrawsTheImageOfItsEntryAndFollowsAChange)
@@ -197,6 +207,30 @@ namespace {
 
         EXPECT_EQ(first, (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
         EXPECT_EQ(second, (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+    }
+
+    TEST_F(MeshBufferLayerTest, MeshesSharingATargetEachReadTheirOwnTable)
+    {
+        const auto green_table = LayerTable::create({ { { LayerDraw::texel_image({ 0, 255, 0, 255 }) }, {} } });
+        ASSERT_NE(green_table, nullptr);
+        const auto other = make_square(blue_square(0.75F, 0.2F));
+        mesh->set_layer_table(table);
+        set_up_rendering();
+        other->set_layer_table(green_table);
+        MeshBuffer::RenderConfig config;
+        config.target_images = { target };
+        other->setup_rendering(config);
+
+        root = std::make_shared<Buffers::RootGraphicsBuffer>();
+        root->initialize();
+        root->add_child_buffer(mesh);
+        root->add_child_buffer(other);
+        const auto pixels = LayerDraw::draw_cycle(root, target);
+
+        EXPECT_EQ(LayerDraw::texel_at(pixels, 32, 32), (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
+        EXPECT_EQ(LayerDraw::texel_at(pixels, 56, 32), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+        root.reset();
+        release(other);
     }
 
     TEST_F(MeshBufferLayerTest, AnEntryWithoutAnImageDrawsTheVertexColor)

@@ -2,6 +2,7 @@
 #include "../../support/test_metadata.hpp"
 
 
+#include "../../support/layer_draw_support.hpp"
 #include "../../support/native_window_test_support.hpp"
 #include "../../support/scripted_window.hpp"
 #include "../../support/vulkan_test_support.hpp"
@@ -1021,16 +1022,10 @@ namespace {
         ASSERT_NE(render, nullptr);
         EXPECT_EQ(buffer->get_layer_table(), table);
 
+        LayerDraw::expect_table_declared(render->get_config(), *table);
         const auto& bindings = render->get_config().bindings;
-        ASSERT_TRUE(bindings.contains("layerRecords"));
         ASSERT_TRUE(bindings.contains("slotEntries"));
-        EXPECT_EQ(bindings.at("layerRecords").binding, Buffers::LayerTable::k_records_binding);
         EXPECT_EQ(bindings.at("slotEntries").binding, Buffers::LayerTable::k_entries_binding);
-        for (uint32_t i = 0; i < Buffers::LayerTable::k_arrays; ++i) {
-            const auto name = "layerArray" + std::to_string(i);
-            ASSERT_TRUE(bindings.contains(name)) << name;
-            EXPECT_EQ(bindings.at(name).binding, Buffers::LayerTable::k_first_array_binding + i);
-        }
         EXPECT_FALSE(bindings.contains("diffuseTex"));
     }
 
@@ -1052,9 +1047,6 @@ namespace {
         buffer->set_layer_table(table);
         buffer->setup_rendering(MeshNetworkBuffer::RenderConfig { .target_window = window });
 
-        const auto* records = engine_binding(Buffers::LayerTable::k_records_binding);
-        ASSERT_NE(records, nullptr);
-        EXPECT_EQ(records->buffer_info.buffer, table->records()->get_buffer());
         EXPECT_EQ(uploaded_entries(), (std::vector<uint32_t> { 1, 0 }));
     }
 
@@ -1080,7 +1072,8 @@ namespace {
         buffer->set_layer_table(table);
 
         EXPECT_EQ(buffer->get_layer_table(), nullptr);
-        EXPECT_EQ(engine_binding(Buffers::LayerTable::k_records_binding), nullptr);
+        EXPECT_FALSE(LayerDraw::reads_records_of(buffer->get_render_processor()->get_config(), *table));
+        EXPECT_EQ(engine_binding(Buffers::LayerTable::k_entries_binding), nullptr);
     }
 
     TEST_F(MeshNetworkLayerTest, EachSlotDrawsTheImageOfItsOwnEntry)

@@ -273,38 +273,36 @@ namespace {
         EXPECT_EQ(LayerTable::create({ entry }), nullptr);
     }
 
-    TEST_F(LayerTableTest, DeclaringAddsTheRecordsAndArraysAndKeepsOtherBindings)
+    TEST_F(LayerTableTest, DeclaringAddsTheArraysAndRecordsAddressAndKeepsOtherBindings)
     {
         const auto table = LayerTable::create({ { { solid(2, { 1, 0, 0, 255 }) }, {} } });
         ASSERT_NE(table, nullptr);
         Buffers::ShaderConfig config { "triangle.vert.spv" };
         config.bindings["other"] = Buffers::ShaderBinding(0, 1, vk::DescriptorType::eStorageBuffer);
+        config.specialization_constants[2U] = 7U;
 
         table->declare_bindings(config);
 
-        LayerDraw::expect_table_declared(config);
+        LayerDraw::expect_table_declared(config, *table);
         EXPECT_TRUE(config.bindings.contains("other"));
-        EXPECT_EQ(config.bindings.size(), 2U + LayerTable::k_arrays);
+        EXPECT_EQ(config.bindings.size(), 1U + LayerTable::k_arrays);
+        EXPECT_EQ(config.specialization_constants.at(2U), 7U);
+        EXPECT_EQ(config.specialization_constants.size(), 3U);
     }
 
-    TEST_F(LayerTableTest, BindingRecordsAgainReplacesThoseOfTheEarlierTable)
+    TEST_F(LayerTableTest, DeclaringASecondTableReplacesTheAddressOfTheFirst)
     {
         const auto first = LayerTable::create({ { { solid(2, { 1, 0, 0, 255 }) }, {} } });
         const auto second = LayerTable::create({ { { solid(2, { 2, 0, 0, 255 }) }, {} } });
         ASSERT_NE(first, nullptr);
         ASSERT_NE(second, nullptr);
-        const auto buffer = std::make_shared<Buffers::VKBuffer>(
-            64, Buffers::VKBuffer::Usage::VERTEX, Kakshya::DataModality::UNKNOWN);
+        Buffers::ShaderConfig config { "triangle.vert.spv" };
 
-        first->bind_records(buffer);
-        second->bind_records(buffer);
+        first->declare_bindings(config);
+        second->declare_bindings(config);
 
-        ASSERT_EQ(buffer->get_engine_context().ssbo_bindings.size(), 1U);
-        const auto* held = LayerDraw::draw_binding(buffer, LayerTable::k_records_binding);
-        ASSERT_NE(held, nullptr);
-        EXPECT_EQ(held->type, vk::DescriptorType::eStorageBuffer);
-        EXPECT_EQ(held->buffer_info.buffer, second->records()->get_buffer());
-        EXPECT_EQ(held->buffer_info.range, second->records()->get_size_bytes());
+        EXPECT_TRUE(LayerDraw::reads_records_of(config, *second));
+        EXPECT_FALSE(LayerDraw::reads_records_of(config, *first));
     }
 
 } // namespace

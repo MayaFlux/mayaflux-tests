@@ -111,15 +111,25 @@ inline uint32_t first_word(Core::VulkanBackend& backend, const Portal::Graphics:
     return word;
 }
 
-/** The records and arrays a LayerTable declares, at their set 0 indices. */
-inline void expect_table_declared(const Buffers::ShaderConfig& config)
+/** Whether a shader config reads the records of a table by their address. */
+inline bool reads_records_of(const Buffers::ShaderConfig& config, const Buffers::LayerTable& table)
+{
+    const auto low = config.specialization_constants.find(Buffers::LayerTable::k_records_constant);
+    const auto high = config.specialization_constants.find(Buffers::LayerTable::k_records_constant + 1);
+    if (low == config.specialization_constants.end() || high == config.specialization_constants.end()) {
+        return false;
+    }
+    const uint64_t address = (static_cast<uint64_t>(high->second) << 32U) | low->second;
+    return address == table.records()->get_device_address();
+}
+
+/** What a shader config declares for a table: its records address and its arrays. */
+inline void expect_table_declared(const Buffers::ShaderConfig& config, const Buffers::LayerTable& table)
 {
     using Buffers::LayerTable;
 
-    ASSERT_TRUE(config.bindings.contains("layerRecords"));
-    EXPECT_EQ(config.bindings.at("layerRecords").set, 0U);
-    EXPECT_EQ(config.bindings.at("layerRecords").binding, LayerTable::k_records_binding);
-    EXPECT_EQ(config.bindings.at("layerRecords").type, vk::DescriptorType::eStorageBuffer);
+    EXPECT_NE(table.records()->get_device_address(), 0U);
+    EXPECT_TRUE(reads_records_of(config, table));
     for (uint32_t i = 0; i < LayerTable::k_arrays; ++i) {
         const auto name = "layerArray" + std::to_string(i);
         ASSERT_TRUE(config.bindings.contains(name)) << name;
