@@ -16,6 +16,7 @@
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
+#include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
@@ -307,6 +308,46 @@ namespace {
 
         EXPECT_TRUE(sinks.empty());
         EXPECT_FALSE(registered(buffer));
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusRenderSinkTest, ARemovedSinkLetsItsBufferAndRendererExpire, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        Nexus::add_render_sink(sinks, manager, render_config());
+        const std::weak_ptr<Buffers::VKBuffer> buffer = sinks.front().buf;
+        const std::weak_ptr<Buffers::RenderProcessor> renderer = sinks.front().renderer;
+
+        Nexus::remove_render_sink(sinks, manager, window);
+
+        EXPECT_TRUE(buffer.expired());
+        EXPECT_TRUE(renderer.expired());
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusRenderSinkTest, ReleasingEverySinkLetsEachBufferExpire, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        Nexus::add_render_sink(sinks, manager, render_config());
+        Nexus::add_render_sink(sinks, manager, render_config());
+        const std::vector<std::weak_ptr<Buffers::VKBuffer>> buffers { sinks[0].buf, sinks[1].buf };
+        const std::vector<std::weak_ptr<Buffers::RenderProcessor>> renderers { sinks[0].renderer, sinks[1].renderer };
+
+        Nexus::release_render_sinks(sinks, manager);
+
+        for (const auto& buffer : buffers) {
+            EXPECT_TRUE(buffer.expired());
+        }
+        for (const auto& renderer : renderers) {
+            EXPECT_TRUE(renderer.expired());
+        }
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusRenderSinkTest, RemovingASinkAsksForItsWindowToBeRedrawn, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        Nexus::add_render_sink(sinks, manager, render_config());
+        const auto root = manager.get_root_graphics_buffer(Buffers::ProcessingToken::GRAPHICS_BACKEND);
+        ASSERT_FALSE(root->get_pending_presentation_refreshes().contains(window));
+
+        Nexus::remove_render_sink(sinks, manager, window);
+
+        EXPECT_TRUE(root->get_pending_presentation_refreshes().contains(window));
     }
 
     MAYAFLUX_TEST_WITH(TEST_F, NexusRenderSinkTest, RemovingAnUnknownWindowChangesNothing, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
