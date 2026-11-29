@@ -477,12 +477,16 @@ TEST_F(IOManagerImageLoadTest, EveryChannelRequestLoadsTheSameExtent)
     EXPECT_EQ(manager->get_image_readers().size(), 3U);
 }
 
-TEST_F(IOManagerImageLoadTest, AnExplicitThreeChannelRequestIsRefusedAndRetainsNothing)
+TEST_F(IOManagerImageLoadTest, AnExplicitThreeChannelRequestIsHonoured)
 {
     FFmpegFixture::write_bytes(root() / "image.pnm", make_ppm());
 
-    EXPECT_EQ(manager->load_image(path_of("image.pnm"), 3), nullptr);
-    EXPECT_TRUE(manager->get_image_readers().empty());
+    const auto texture = manager->load_image(path_of("image.pnm"), 3);
+
+    ASSERT_NE(texture, nullptr);
+    EXPECT_EQ(texture->get_width(), io_manager_media_image_width);
+    EXPECT_EQ(texture->get_height(), io_manager_media_image_height);
+    EXPECT_FALSE(manager->get_image_readers().empty());
 }
 
 TEST_F(IOManagerImageLoadTest, AThreeChannelSourceIsPromotedWhenTheLayoutIsLeftToTheReader)

@@ -27,8 +27,9 @@ namespace {
     IO::ImageData byte_image(uint32_t channels, uint32_t width = 3, uint32_t height = 2)
     {
         const auto format = channels == 1 ? Kakshya::ImageFormat::R8
-            : channels == 2 ? Kakshya::ImageFormat::RG8
-                            : Kakshya::ImageFormat::RGBA8;
+            : channels == 2               ? Kakshya::ImageFormat::RG8
+            : channels == 3               ? Kakshya::ImageFormat::RGB8
+                                          : Kakshya::ImageFormat::RGBA8;
         auto image = Kakshya::ImageData::allocate(width, height, channels, format);
         auto& pixels = *image->as_uint8();
         for (size_t i = 0; i < pixels.size(); ++i) {
@@ -37,19 +38,27 @@ namespace {
         return std::move(*image);
     }
 
-    std::vector<uint8_t> expected_pixels(const IO::ImageData& source)
+    std::vector<float> rgb_rows(const std::vector<float>& rgba, size_t width, size_t height, bool flip)
     {
-        const auto& pixels = *source.as_uint8();
-        if (source.channels != 3) {
-            return pixels;
+        std::vector<float> out;
+        for (size_t y = 0; y < height; ++y) {
+            const size_t row = flip ? height - 1 - y : y;
+            for (size_t x = 0; x < width; ++x) {
+                const size_t base = (row * width + x) * 4;
+                out.insert(out.end(), rgba.begin() + static_cast<std::ptrdiff_t>(base),
+                    rgba.begin() + static_cast<std::ptrdiff_t>(base + 3));
+            }
         }
-        std::vector<uint8_t> result;
-        for (size_t i = 0; i < pixels.size(); i += 3) {
-            result.insert(result.end(), pixels.begin() + static_cast<std::ptrdiff_t>(i),
-                pixels.begin() + static_cast<std::ptrdiff_t>(i + 3));
-            result.push_back(255);
+        return out;
+    }
+
+    void expect_hdr_rgb(const std::vector<float>* actual, const std::vector<float>& expected)
+    {
+        ASSERT_NE(actual, nullptr);
+        ASSERT_EQ(actual->size(), expected.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            EXPECT_NEAR((*actual)[i], expected[i], 0.01F) << "element " << i;
         }
-        return result;
     }
 
     class STBImageWriterChannelTest : public ::testing::TestWithParam<uint32_t> { };
@@ -65,18 +74,19 @@ namespace {
         const auto file = IO::ImageReader::load(path, 0);
         const auto bytes = stb_image_writer_read_bytes(path);
         ASSERT_FALSE(bytes.empty());
-        const auto memory = IO::ImageReader::load_from_memory(bytes.data(), bytes.size());
+        const auto memory = IO::ImageReader::load_from_memory(bytes.data(), bytes.size(), IO::ImageDecodeOptions { 0 });
         ASSERT_TRUE(file.has_value());
         ASSERT_TRUE(memory.has_value());
         EXPECT_EQ(file->width, source.width);
         EXPECT_EQ(file->height, source.height);
-        EXPECT_EQ(file->channels, source.channels == 3 ? 4U : source.channels);
+        EXPECT_EQ(file->channels, source.channels);
         EXPECT_EQ(file->format, source.channels == 1 ? Kakshya::ImageFormat::R8
-                : source.channels == 2 ? Kakshya::ImageFormat::RG8
-                                       : Kakshya::ImageFormat::RGBA8);
+                : source.channels == 2               ? Kakshya::ImageFormat::RG8
+                : source.channels == 3               ? Kakshya::ImageFormat::RGB8
+                                                     : Kakshya::ImageFormat::RGBA8);
         ASSERT_NE(file->as_uint8(), nullptr);
         ASSERT_NE(memory->as_uint8(), nullptr);
-        EXPECT_EQ(*file->as_uint8(), expected_pixels(source));
+        EXPECT_EQ(*file->as_uint8(), *source.as_uint8());
         EXPECT_EQ(*memory->as_uint8(), *file->as_uint8());
     }
 
@@ -159,8 +169,8 @@ namespace {
                 ASSERT_NE(loaded->as_uint8(), nullptr);
                 EXPECT_EQ(loaded->width, source.width);
                 EXPECT_EQ(loaded->height, source.height);
-                EXPECT_EQ(loaded->channels, 4U);
-                EXPECT_EQ(*loaded->as_uint8(), expected_pixels(source));
+                EXPECT_EQ(loaded->channels, channels);
+                EXPECT_EQ(*loaded->as_uint8(), *source.as_uint8());
             }
         }
     }
@@ -185,13 +195,11 @@ namespace {
                 ASSERT_NE(loaded->as_uint8(), nullptr);
                 EXPECT_EQ(loaded->width, source.width);
                 EXPECT_EQ(loaded->height, source.height);
-                EXPECT_EQ(loaded->channels, 4U);
-                auto expected = expected_pixels(source);
-                if (channels == 1) {
-                    expected.clear();
-                    for (const auto value : pixels) {
-                        expected.insert(expected.end(), { value, value, value, 255 });
-                    }
+                // stb's JPEG encoder always writes three components, so greyscale comes back as RGB.
+                EXPECT_EQ(loaded->channels, 3U);
+                std::vector<uint8_t> expected;
+                for (const auto value : pixels) {
+                    expected.insert(expected.end(), channels == 1 ? 3U : 1U, value);
                 }
                 ASSERT_EQ(loaded->as_uint8()->size(), expected.size());
                 for (size_t i = 0; i < expected.size(); ++i) {
@@ -236,12 +244,13 @@ namespace {
         ASSERT_TRUE(writer.write(stb_image_writer_absolute_path("reset.jpg"), source)) << writer.get_last_error();
     }
 
-    TEST(STBImageWriterTest, HdrFloatPixelsDecodeThroughTheEightBitReader)
+    TEST(STBImageWriterTest, HdrFloatPixelsDecodeAsFloat)
     {
         ScopedWorkingDir files;
         IO::STBImageWriter writer;
         for (const uint32_t channels : { 3U, 4U }) {
-            auto source = Kakshya::ImageData::allocate(1, 1, channels, Kakshya::ImageFormat::RGBA32F);
+            auto source = Kakshya::ImageData::allocate(1, 1, channels,
+                channels == 3 ? Kakshya::ImageFormat::RGB32F : Kakshya::ImageFormat::RGBA32F);
             ASSERT_TRUE(source.has_value());
             auto& pixels = *source->as_float();
             pixels[0] = 1.0F;
@@ -254,12 +263,9 @@ namespace {
             ASSERT_TRUE(writer.write(path, *source)) << writer.get_last_error();
             const auto loaded = IO::ImageReader::load(path, 0);
             ASSERT_TRUE(loaded.has_value());
-            ASSERT_NE(loaded->as_uint8(), nullptr);
-            ASSERT_EQ(loaded->as_uint8()->size(), 4U);
-            EXPECT_EQ((*loaded->as_uint8())[0], 255);
-            EXPECT_NEAR((*loaded->as_uint8())[1], 136, 2);
-            EXPECT_EQ((*loaded->as_uint8())[2], 0);
-            EXPECT_EQ((*loaded->as_uint8())[3], 255);
+            EXPECT_EQ(loaded->format, Kakshya::ImageFormat::RGB32F);
+            EXPECT_EQ(loaded->channels, 3U);
+            expect_hdr_rgb(loaded->as_float(), { 1.0F, 0.25F, 0.0F });
         }
     }
 
@@ -321,7 +327,7 @@ namespace {
             EXPECT_FALSE(std::filesystem::exists(path));
         }
 
-        auto floats = Kakshya::ImageData::allocate(2, 2, 3, Kakshya::ImageFormat::RGBA32F);
+        auto floats = Kakshya::ImageData::allocate(2, 2, 3, Kakshya::ImageFormat::RGB32F);
         ASSERT_TRUE(floats.has_value());
         floats->as_float()->pop_back();
         EXPECT_FALSE(writer.write(stb_image_writer_absolute_path("short.hdr"), *floats));
@@ -337,20 +343,14 @@ namespace {
         EXPECT_NE(writer.get_last_error().find("limits"), std::string::npos);
     }
 
-    TEST(STBImageWriterTest, BmpTgaAndHdrHonorFlipWithoutInheritingEarlierWrites)
+    TEST(STBImageWriterTest, BmpAndTgaHonorFlipWithoutInheritingEarlierWrites)
     {
         ScopedWorkingDir files;
         auto bytes = Kakshya::ImageData::allocate(2, 2, 4, Kakshya::ImageFormat::RGBA8);
-        auto floats = Kakshya::ImageData::allocate(2, 2, 4, Kakshya::ImageFormat::RGBA32F);
         ASSERT_TRUE(bytes.has_value());
-        ASSERT_TRUE(floats.has_value());
         *bytes->as_uint8() = {
             0, 0, 0, 255, 0, 0, 0, 255,
             255, 255, 255, 255, 255, 255, 255, 255
-        };
-        *floats->as_float() = {
-            0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F,
-            1.F, 1.F, 1.F, 1.F, 1.F, 1.F, 1.F, 1.F
         };
         const auto expected = *bytes->as_uint8();
         std::vector<uint8_t> flipped(expected.begin() + 8, expected.end());
@@ -358,25 +358,52 @@ namespace {
         IO::ImageWriteOptions flip;
         flip.flip_vertically = true;
         IO::STBImageWriter writer;
-        for (const auto* extension : { "bmp", "tga", "hdr" }) {
+        for (const auto* extension : { "bmp", "tga" }) {
             SCOPED_TRACE(extension);
             ASSERT_TRUE(writer.write(stb_image_writer_absolute_path("preceding.png"), *bytes, flip))
                 << writer.get_last_error();
-            const auto& source = std::string_view(extension) == "hdr" ? *floats : *bytes;
             const auto normal_path = stb_image_writer_absolute_path(std::string("normal.") + extension);
-            ASSERT_TRUE(writer.write(normal_path, source)) << writer.get_last_error();
+            ASSERT_TRUE(writer.write(normal_path, *bytes)) << writer.get_last_error();
             const auto normal = IO::ImageReader::load(normal_path);
             ASSERT_TRUE(normal.has_value());
             ASSERT_NE(normal->as_uint8(), nullptr);
             EXPECT_EQ(*normal->as_uint8(), expected);
 
             const auto flipped_path = stb_image_writer_absolute_path(std::string("flipped.") + extension);
-            ASSERT_TRUE(writer.write(flipped_path, source, flip)) << writer.get_last_error();
+            ASSERT_TRUE(writer.write(flipped_path, *bytes, flip)) << writer.get_last_error();
             const auto loaded = IO::ImageReader::load(flipped_path);
             ASSERT_TRUE(loaded.has_value());
             ASSERT_NE(loaded->as_uint8(), nullptr);
             EXPECT_EQ(*loaded->as_uint8(), flipped);
         }
+    }
+
+    TEST(STBImageWriterTest, HdrFlipReversesRowsWithoutInheritingEarlierWrites)
+    {
+        ScopedWorkingDir files;
+        auto floats = Kakshya::ImageData::allocate(2, 2, 4, Kakshya::ImageFormat::RGBA32F);
+        ASSERT_TRUE(floats.has_value());
+        *floats->as_float() = {
+            0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F,
+            1.F, 1.F, 1.F, 1.F, 1.F, 1.F, 1.F, 1.F
+        };
+        const auto& source = *floats->as_float();
+        IO::ImageWriteOptions flip;
+        flip.flip_vertically = true;
+        IO::STBImageWriter writer;
+        ASSERT_TRUE(writer.write(stb_image_writer_absolute_path("preceding.hdr"), *floats, flip))
+            << writer.get_last_error();
+
+        ASSERT_TRUE(writer.write(stb_image_writer_absolute_path("normal.hdr"), *floats)) << writer.get_last_error();
+        const auto normal = IO::ImageReader::load(stb_image_writer_absolute_path("normal.hdr"), 0);
+        ASSERT_TRUE(normal.has_value());
+        expect_hdr_rgb(normal->as_float(), rgb_rows(source, 2, 2, false));
+
+        ASSERT_TRUE(writer.write(stb_image_writer_absolute_path("flipped.hdr"), *floats, flip))
+            << writer.get_last_error();
+        const auto loaded = IO::ImageReader::load(stb_image_writer_absolute_path("flipped.hdr"), 0);
+        ASSERT_TRUE(loaded.has_value());
+        expect_hdr_rgb(loaded->as_float(), rgb_rows(source, 2, 2, true));
     }
 
     TEST(STBImageWriterTest, RegistersFactoriesForSupportedExtensions)

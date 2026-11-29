@@ -153,7 +153,7 @@ namespace {
             return;
         }
 
-        const auto loaded = IO::ImageReader::load(path);
+        const auto loaded = IO::ImageReader::load(path, 0);
         ASSERT_TRUE(loaded.has_value());
         ASSERT_NE(loaded->as_float(), nullptr);
         EXPECT_EQ(loaded->channels, GetParam().channels == 3 ? 4U : GetParam().channels);

@@ -133,7 +133,7 @@ namespace {
         IO::EXRWriter writer;
         ASSERT_TRUE(writer.write(path, source)) << writer.get_last_error();
 
-        const auto from_file = IO::ImageReader::load(path, 1);
+        const auto from_file = IO::ImageReader::load(path, 0);
         ASSERT_TRUE(from_file.has_value());
         EXPECT_EQ(from_file->width, image_width);
         EXPECT_EQ(from_file->height, image_height);
@@ -146,7 +146,7 @@ namespace {
 
         const auto bytes = read_bytes(path);
         ASSERT_FALSE(bytes.empty());
-        const auto from_memory = IO::ImageReader::load_from_memory(bytes.data(), bytes.size());
+        const auto from_memory = IO::ImageReader::load_from_memory(bytes.data(), bytes.size(), IO::ImageDecodeOptions { 0 });
         ASSERT_TRUE(from_memory.has_value());
         ASSERT_NE(from_memory->as_float(), nullptr);
         EXPECT_EQ(*from_memory->as_float(), *from_file->as_float());
@@ -191,7 +191,7 @@ namespace {
         IO::EXRWriter writer;
         ASSERT_TRUE(writer.write(path, source)) << writer.get_last_error();
 
-        IO::ImageReader reader(4);
+        IO::ImageReader reader(0);
         EXPECT_TRUE(reader.can_read(path));
         ASSERT_TRUE(reader.open(path));
         EXPECT_TRUE(reader.is_open());
@@ -207,16 +207,14 @@ namespace {
         region.end_coordinates = { 3, 2 };
         const auto region_values = reader.read_region(region);
         ASSERT_EQ(region_values.size(), 1U);
-        const auto* region_bytes = std::get_if<std::vector<uint8_t>>(&region_values.front());
-        ASSERT_NE(region_bytes, nullptr);
+        const auto* region_pixels = std::get_if<std::vector<float>>(&region_values.front());
+        ASSERT_NE(region_pixels, nullptr);
         const auto& source_pixels = *source.as_float();
-        const std::array<float, 8> expected_region {
+        const std::vector<float> expected_region {
             source_pixels[2], source_pixels[3], source_pixels[4], source_pixels[5],
             source_pixels[8], source_pixels[9], source_pixels[10], source_pixels[11],
         };
-        std::vector<uint8_t> expected_bytes(sizeof(expected_region));
-        std::memcpy(expected_bytes.data(), expected_region.data(), expected_bytes.size());
-        EXPECT_EQ(*region_bytes, expected_bytes);
+        EXPECT_EQ(*region_pixels, expected_region);
 
         reader.close();
         EXPECT_FALSE(reader.is_open());
@@ -229,7 +227,7 @@ namespace {
     {
         const auto half = make_half_exr();
         ASSERT_FALSE(half.empty());
-        const auto half_image = IO::ImageReader::load_from_memory(half.data(), half.size());
+        const auto half_image = IO::ImageReader::load_from_memory(half.data(), half.size(), IO::ImageDecodeOptions { 0 });
         ASSERT_TRUE(half_image.has_value());
         ASSERT_NE(half_image->as_float(), nullptr);
         EXPECT_EQ(*half_image->as_float(), (std::vector<float> { -2.0F, 0.5F, 3.25F }));
