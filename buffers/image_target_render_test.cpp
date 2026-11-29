@@ -119,8 +119,42 @@ layout(location = 0) out vec4 color;
 void main() { color = texture(tex, vec2(0.5)); }
 )";
 
+    constexpr const char* k_sample_set_zero_fragment = R"(#version 460
+layout(set = 0, binding = 3) uniform sampler2D tex;
+layout(location = 0) out vec4 color;
+void main() { color = texture(tex, vec2(0.5)); }
+)";
+
     struct Pixel {
         uint8_t r {}, g {}, b {}, a {};
+    };
+
+    /**
+     * Counts pipeline builds and can change the processor while one is under way,
+     * standing in for a change made by another thread.
+     */
+    class MidBuildChangeProcessor : public RenderProcessor {
+    public:
+        using RenderProcessor::RenderProcessor;
+
+        int builds {};
+        /** Runs once, after the build was asked for and before it reads the processor. */
+        std::function<void()> as_build_starts;
+        /** Runs once, after the pipeline exists and before the caller records what it was built from. */
+        std::function<void()> as_build_ends;
+
+    protected:
+        void initialize_pipeline(const std::shared_ptr<VKBuffer>& buffer) override
+        {
+            ++builds;
+            if (auto change = std::exchange(as_build_starts, {})) {
+                change();
+            }
+            RenderProcessor::initialize_pipeline(buffer);
+            if (auto change = std::exchange(as_build_ends, {})) {
+                change();
+            }
+        }
     };
 
     class ConfigProbeBuffer : public VKBuffer {
@@ -251,6 +285,35 @@ void main() { color = texture(tex, vec2(0.5)); }
             return drawables.back();
         }
 
+        /** As add_drawable, drawing with a processor that reports its pipeline builds. */
+        std::shared_ptr<MidBuildChangeProcessor> add_counted_drawable(
+            const std::shared_ptr<ImageTarget>& target, const char* fragment = k_red_fragment)
+        {
+            auto buffer = std::make_shared<VKBuffer>(64, VKBuffer::Usage::VERTEX,
+                Kakshya::DataModality::VERTEX_POSITIONS_3D);
+            Registry::BackendRegistry::instance()
+                .get_service<Registry::Service::BufferService>()
+                ->initialize_buffer(buffer);
+            buffer->set_vertex_layout(Kakshya::VertexLayout {});
+
+            ShaderConfig shader { k_full_vertex };
+            shader.stage = Portal::Graphics::ShaderStage::VERTEX;
+            auto render = std::make_shared<MidBuildChangeProcessor>(shader);
+            render->set_fragment_shader(fragment);
+            render->set_target_image(target, buffer);
+            render->set_primitive_topology(Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST);
+            render->disable_depth_test();
+            render->set_vertex_range(0, 3);
+
+            auto chain = buffer->get_processing_chain();
+            chain->set_preferred_token(ProcessingToken::GRAPHICS_BACKEND);
+            chain->add_final_processor(render, buffer);
+            root->add_child_buffer(buffer);
+
+            drawables.push_back({ buffer, render });
+            return render;
+        }
+
         void tick()
         {
             root->process_default();
@@ -376,6 +439,81 @@ void main() { color = texture(tex, vec2(0.5)); }
 
         cycle();
 
+        EXPECT_EQ(pixel(target, 16, 16).r, 255);
+    }
+
+    // =========================================================================
+    // Changes around a pipeline build
+    // =========================================================================
+
+    TEST_F(ImageTargetRenderTest, ASetZeroBindingRegisteredAfterTheBuildIsSkippedUntilThenAndDrawn)
+    {
+        auto target = make_target();
+        auto& drawable = add_drawable(target, k_full_vertex, k_sample_set_zero_fragment);
+
+        tick();
+        EXPECT_TRUE(root->get_renderable_buffers().empty());
+        present();
+        ASSERT_TRUE(drawable.render->is_pipeline_ready());
+
+        const std::array<uint8_t, 4> red { 255, 0, 0, 255 };
+        auto image = loom().create_2d(1, 1, Portal::Graphics::ImageFormat::RGBA8, red.data());
+        ASSERT_NE(image, nullptr);
+        drawable.render->add_binding("tex", Buffers::ShaderBinding { 0, 3, vk::DescriptorType::eCombinedImageSampler });
+        drawable.render->bind_texture({ .name = "tex", .image = image });
+
+        target->request_redraw();
+        cycle();
+
+        EXPECT_EQ(pixel(target, 16, 16).r, 255);
+    }
+
+    TEST_F(ImageTargetRenderTest, ASetZeroBindingRegisteredAsABuildEndsIsAlreadyInTheLayout)
+    {
+        auto target = make_target({ .width = 32, .height = 32, .continuous = true });
+        const auto render = add_counted_drawable(target, k_sample_set_zero_fragment);
+
+        const std::array<uint8_t, 4> red { 255, 0, 0, 255 };
+        auto image = loom().create_2d(1, 1, Portal::Graphics::ImageFormat::RGBA8, red.data());
+        ASSERT_NE(image, nullptr);
+        render->as_build_ends = [raw = render.get(), image] {
+            raw->add_binding("tex", Buffers::ShaderBinding { 0, 3, vk::DescriptorType::eCombinedImageSampler });
+            raw->bind_texture({ .name = "tex", .image = image });
+        };
+
+        cycle();
+        cycle();
+
+        EXPECT_EQ(render->builds, 1);
+        EXPECT_EQ(pixel(target, 16, 16).r, 255);
+    }
+
+    TEST_F(ImageTargetRenderTest, AnUndisturbedPipelineIsBuiltOnce)
+    {
+        auto target = make_target({ .width = 32, .height = 32, .continuous = true });
+        const auto render = add_counted_drawable(target);
+
+        for (int i = 0; i < 3; ++i) {
+            cycle();
+        }
+
+        EXPECT_EQ(render->builds, 1);
+    }
+
+    TEST_F(ImageTargetRenderTest, AChangeMadeDuringABuildIsBuiltOnTheNextCycle)
+    {
+        auto target = make_target({ .width = 32, .height = 32, .continuous = true });
+        const auto render = add_counted_drawable(target);
+        render->as_build_starts = [raw = render.get()] { raw->set_specialization_constant(20, 1U); };
+
+        cycle();
+        ASSERT_EQ(render->builds, 1);
+
+        cycle();
+        EXPECT_EQ(render->builds, 2);
+
+        cycle();
+        EXPECT_EQ(render->builds, 2);
         EXPECT_EQ(pixel(target, 16, 16).r, 255);
     }
 

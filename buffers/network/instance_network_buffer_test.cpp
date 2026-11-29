@@ -2,6 +2,7 @@
 #include "../../support/test_metadata.hpp"
 
 
+#include "../../support/layer_draw_support.hpp"
 #include "../../support/native_window_test_support.hpp"
 #include "../../support/scripted_window.hpp"
 #include "../../support/vulkan_test_support.hpp"
@@ -12,6 +13,7 @@
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Nodes/Graphics/GeometryLeafNode.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
+#include "MayaFlux/Nexus/Pheme/FieldTargets.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
@@ -336,6 +338,213 @@ TEST_F(InstanceNetworkBufferDeviceTest, NonIndexedTemplateUploadsNoIndexStream)
 
     EXPECT_FALSE(buffer->has_index_buffer());
     EXPECT_EQ(buffer->get_index_buffer_size(), 0U);
+}
+
+class InstanceNetworkLayerTest : public InstanceNetworkBufferDeviceTest {
+protected:
+    void SetUp() override
+    {
+        InstanceNetworkBufferDeviceTest::SetUp();
+        if (IsSkipped())
+            return;
+        LayerDraw::start_drawing(backend());
+        table = LayerDraw::red_green_none();
+        ASSERT_NE(table, nullptr);
+    }
+
+    void TearDown() override
+    {
+        root.reset();
+        InstanceNetworkBufferDeviceTest::TearDown();
+        table.reset();
+        target.reset();
+        LayerDraw::stop_drawing();
+    }
+
+    /** Two instances of a white square, left showing entry 1 and right entry 0. */
+    void make_pair(const std::shared_ptr<Nodes::GpuSync::GeometryWriterNode>& shape = indexed_quad_template())
+    {
+        network = std::make_shared<InstanceNetwork>();
+        network->add_slot("left", shape);
+        network->add_slot("right", shape);
+        network->get_slot(0).transform[3] = glm::vec4(-0.5F, 0.0F, 0.0F, 1.0F);
+        network->get_slot(1).transform[3] = glm::vec4(0.5F, 0.0F, 0.0F, 1.0F);
+        network->get_slot(0).texture = 1U;
+        network->get_slot(1).texture = 0U;
+
+        buffer = std::make_shared<InstanceNetworkBuffer>(network);
+        service->initialize_buffer(buffer);
+        ASSERT_TRUE(buffer->is_initialized());
+        buffer->setup_processors(ProcessingToken::GRAPHICS_BACKEND);
+    }
+
+    void set_up_rendering(const std::string& fragment = {})
+    {
+        target = LayerDraw::square_target();
+        InstanceNetworkBuffer::RenderConfig config;
+        config.target_images = { target };
+        config.fragment_shader = fragment;
+        buffer->setup_rendering(config);
+    }
+
+    std::vector<uint8_t> draw()
+    {
+        if (!root) {
+            root = std::make_shared<Buffers::RootGraphicsBuffer>();
+            root->initialize();
+            root->add_child_buffer(buffer);
+        }
+        return LayerDraw::draw_cycle(root, target);
+    }
+
+    static std::array<uint8_t, 4> left_of(const std::vector<uint8_t>& pixels)
+    {
+        return LayerDraw::texel_at(pixels, LayerDraw::k_extent / 4, LayerDraw::k_extent / 2);
+    }
+
+    static std::array<uint8_t, 4> right_of(const std::vector<uint8_t>& pixels)
+    {
+        return LayerDraw::texel_at(pixels, 3 * LayerDraw::k_extent / 4, LayerDraw::k_extent / 2);
+    }
+
+    std::shared_ptr<Buffers::LayerTable> table;
+    std::shared_ptr<Portal::Graphics::ImageTarget> target;
+    std::shared_ptr<Buffers::RootGraphicsBuffer> root;
+};
+
+class InstanceNetworkLayerShaderTest
+    : public InstanceNetworkLayerTest,
+      public ::testing::WithParamInterface<std::pair<const char*, const char*>> { };
+
+TEST_P(InstanceNetworkLayerShaderTest, ATableReplacesTheBuiltInShaderWithItsLayeredOne)
+{
+    const auto [named, used] = GetParam();
+    make_pair();
+    buffer->set_layer_table(table);
+
+    set_up_rendering(named);
+
+    EXPECT_EQ(buffer->get_render_config().fragment_shader, used);
+}
+
+INSTANTIATE_TEST_SUITE_P(NamedFragments, InstanceNetworkLayerShaderTest,
+    ::testing::Values(
+        std::pair { "", "instance_layered.frag.spv" },
+        std::pair { "triangle.frag.spv", "instance_layered.frag.spv" },
+        std::pair { "instance_textured.frag.spv", "instance_layered.frag.spv" },
+        std::pair { "instance_lit.frag.spv", "instance_layered_lit.frag.spv" },
+        std::pair { "instance_textured_lit.frag.spv", "instance_layered_lit.frag.spv" },
+        std::pair { "point.frag.spv", "point.frag.spv" }));
+
+TEST_F(InstanceNetworkLayerTest, ATableDeclaresItsBindingsInPlaceOfInstanceTextures)
+{
+    make_pair();
+    buffer->bind_instance_textures({ LayerDraw::texel_image({ 9, 9, 9, 255 }) });
+    buffer->set_layer_table(table);
+
+    set_up_rendering();
+
+    EXPECT_EQ(buffer->get_layer_table(), table);
+    const auto& config = buffer->get_render_processor()->get_config();
+    LayerDraw::expect_table_declared(config);
+    EXPECT_FALSE(config.bindings.contains("diffuseTex"));
+}
+
+TEST_F(InstanceNetworkLayerTest, TheRecordsJoinTheDrawBindingsOnTheCycleAfterSetup)
+{
+    make_pair();
+    buffer->set_layer_table(table);
+    set_up_rendering();
+    EXPECT_EQ(LayerDraw::draw_binding(buffer, Buffers::LayerTable::k_records_binding), nullptr);
+
+    buffer->process_default();
+
+    const auto* records = LayerDraw::draw_binding(buffer, Buffers::LayerTable::k_records_binding);
+    ASSERT_NE(records, nullptr);
+    EXPECT_EQ(records->buffer_info.buffer, table->records()->get_buffer());
+}
+
+TEST_F(InstanceNetworkLayerTest, APointTemplateIgnoresTheTable)
+{
+    make_pair(point_template());
+    buffer->set_layer_table(table);
+
+    set_up_rendering();
+    buffer->process_default();
+
+    EXPECT_FALSE(buffer->get_render_processor()->get_config().bindings.contains("layerRecords"));
+    EXPECT_EQ(LayerDraw::draw_binding(buffer, Buffers::LayerTable::k_records_binding), nullptr);
+}
+
+TEST_F(InstanceNetworkLayerTest, ATableGivenAfterRenderingIsSetUpIsNotTaken)
+{
+    make_pair();
+    set_up_rendering();
+
+    buffer->set_layer_table(table);
+    buffer->process_default();
+
+    EXPECT_EQ(buffer->get_layer_table(), nullptr);
+    EXPECT_EQ(LayerDraw::draw_binding(buffer, Buffers::LayerTable::k_records_binding), nullptr);
+}
+
+TEST_F(InstanceNetworkLayerTest, EachInstanceDrawsTheImageOfItsTextureEntry)
+{
+    make_pair();
+    buffer->set_layer_table(table);
+    set_up_rendering();
+
+    const auto pixels = draw();
+
+    EXPECT_EQ(left_of(pixels), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+    EXPECT_EQ(right_of(pixels), (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
+}
+
+TEST_F(InstanceNetworkLayerTest, ADirtySlotDrawsItsNewEntryOnTheNextCycle)
+{
+    make_pair();
+    buffer->set_layer_table(table);
+    set_up_rendering();
+    std::ignore = draw();
+
+    network->get_slot(0).texture = 0U;
+    network->get_slot(0).dirty = true;
+    const auto pixels = draw();
+
+    EXPECT_EQ(left_of(pixels), (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
+}
+
+TEST_F(InstanceNetworkLayerTest, TheTintMultipliesTheImageAndColorsAnEntryWithoutOne)
+{
+    make_pair();
+    network->get_slot(0).tint = { 1.0F, 0.5F, 1.0F };
+    network->get_slot(1).tint = { 0.0F, 0.0F, 1.0F };
+    network->get_slot(1).texture = 2U;
+    buffer->set_layer_table(table);
+    set_up_rendering();
+
+    const auto pixels = draw();
+
+    EXPECT_EQ(left_of(pixels)[0], 0U);
+    EXPECT_NEAR(left_of(pixels)[1], 128, 1);
+    EXPECT_EQ(right_of(pixels), (std::array<uint8_t, 4> { 0, 0, 255, 255 }));
+}
+
+TEST_F(InstanceNetworkLayerTest, TheLitLayeredShaderLightsTheImageOfTheEntry)
+{
+    make_pair();
+    buffer->set_layer_table(table);
+    set_up_rendering("instance_lit.frag.spv");
+    Nexus::InfluenceBlock influence;
+    influence.position = { 0.5F, 0.0F, 0.5F };
+    influence.color = { 1.0F, 1.0F, 1.0F };
+    influence.radius = 5.0F;
+    Nexus::bind_influence_block(buffer->get_render_processor())(influence);
+
+    const auto right = right_of(draw());
+
+    EXPECT_GT(right[0], 120U);
+    EXPECT_GT(right[0], right[1] + 60);
 }
 
 #if defined(MAYAFLUX_TEST_NATIVE_WINDOWS)

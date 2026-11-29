@@ -14,6 +14,7 @@
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Shaders/VertexFieldProcessor.hpp"
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Kinesis/Tendency/DualField.hpp"
 #include "MayaFlux/Kinesis/Tendency/ShaderCompat.hpp"
@@ -25,7 +26,9 @@
 #include "MayaFlux/Nodes/Network/Operators/MeshFieldOperator.hpp"
 #include "MayaFlux/Nodes/Network/Operators/MeshTransformOperator.hpp"
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
+#include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
+#include "MayaFlux/Portal/Graphics/SamplerForge.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 #include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
@@ -888,6 +891,256 @@ namespace {
         EXPECT_EQ(sampler->second.set, 0U);
         EXPECT_EQ(sampler->second.binding, 3U);
         EXPECT_EQ(sampler->second.type, vk::DescriptorType::eCombinedImageSampler);
+    }
+
+    class MeshNetworkLayerTest : public MeshNetworkBufferDeviceTest {
+    protected:
+        void SetUp() override
+        {
+            MeshNetworkBufferDeviceTest::SetUp();
+            if (IsSkipped())
+                return;
+            auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) { });
+            loom().shutdown();
+            Portal::Graphics::SamplerForge::instance().shutdown();
+            Portal::Graphics::get_render_flow().shutdown();
+            ASSERT_TRUE(loom().initialize(borrowed));
+            ASSERT_TRUE(Portal::Graphics::SamplerForge::instance().initialize(borrowed));
+            ASSERT_TRUE(Portal::Graphics::get_render_flow().initialize());
+        }
+
+        void TearDown() override
+        {
+            root.reset();
+            MeshNetworkBufferDeviceTest::TearDown();
+            table.reset();
+            target.reset();
+            Portal::Graphics::get_render_flow().shutdown();
+            Portal::Graphics::SamplerForge::instance().shutdown();
+            loom().shutdown();
+        }
+
+        static Portal::Graphics::TextureLoom& loom() { return Portal::Graphics::get_texture_manager(); }
+
+        static std::shared_ptr<Core::VKImage> solid(std::array<uint8_t, 4> color)
+        {
+            auto image = loom().create_2d(1, 1, Portal::Graphics::ImageFormat::RGBA8, color.data());
+            EXPECT_NE(image, nullptr);
+            return image;
+        }
+
+        /** A joint ahead of two triangles, left then right, each on its own table entry. */
+        void attach_joint_and_two_meshes()
+        {
+            auto net = std::make_shared<MeshNetwork>();
+            net->add_slot("joint", nullptr);
+            net->add_slot("left", make_mesh(triangle(0.2F, { 0, 0, 1 }), { 0, 1, 2 }), 0U);
+            net->add_slot("right", make_mesh(triangle(0.8F, { 0, 0, 1 }), { 0, 1, 2 }), 0U);
+            net->get_slot(1).local_transform[3] = glm::vec4(-0.5F, 0.0F, 0.0F, 1.0F);
+            net->get_slot(2).local_transform[3] = glm::vec4(0.5F, 0.0F, 0.0F, 1.0F);
+            net->process_batch(1);
+
+            table = Buffers::LayerTable::create({
+                { { solid({ 255, 0, 0, 255 }) }, {} },
+                { { solid({ 0, 255, 0, 255 }) }, {} },
+                { { nullptr }, {} },
+            });
+            ASSERT_NE(table, nullptr);
+            net->set_slot_entry(1, 1);
+            net->set_slot_entry(2, 0);
+            attach(net);
+        }
+
+        [[nodiscard]] const Portal::Graphics::DescriptorBindingInfo* engine_binding(uint32_t binding) const
+        {
+            const auto& bindings = buffer->get_engine_context().ssbo_bindings;
+            const auto found = std::ranges::find_if(bindings, [binding](const auto& held) {
+                return held.set == 0 && held.binding == binding;
+            });
+            return found != bindings.end() ? &*found : nullptr;
+        }
+
+        std::vector<uint32_t> uploaded_entries()
+        {
+            const auto* binding = engine_binding(Buffers::LayerTable::k_entries_binding);
+            if (!binding) {
+                ADD_FAILURE() << "no entries binding";
+                return {};
+            }
+            return indices_from_bytes(read_raw_buffer(
+                binding->buffer_info.buffer, binding->buffer_info.range, binding->buffer_info.offset));
+        }
+
+        /** Draw one cycle into a 64 pixel square target and read it back. */
+        std::vector<uint8_t> draw(const std::string& fragment = {})
+        {
+            target = loom().create_image_target({ .width = 64, .height = 64, .depth = true });
+            EXPECT_NE(target, nullptr);
+
+            MeshNetworkBuffer::RenderConfig config;
+            config.target_images = { target };
+            config.fragment_shader = fragment;
+            buffer->set_layer_table(table);
+            buffer->setup_rendering(config);
+            if (lit_by) {
+                Nexus::bind_influence_block(buffer->get_render_processor())(*lit_by);
+            }
+
+            root = std::make_shared<Buffers::RootGraphicsBuffer>();
+            root->initialize();
+            root->add_child_buffer(buffer);
+            root->process_default();
+            Buffers::PresentProcessor presenter;
+            presenter.processing_function(root);
+
+            std::vector<uint8_t> pixels(64U * 64U * 4U);
+            loom().download_data(target->image(), pixels.data(), pixels.size());
+            return pixels;
+        }
+
+        static std::array<uint8_t, 4> at(const std::vector<uint8_t>& pixels, uint32_t x, uint32_t y)
+        {
+            const size_t offset = (static_cast<size_t>(y) * 64U + x) * 4U;
+            return { pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3] };
+        }
+
+        std::shared_ptr<Buffers::LayerTable> table;
+        std::shared_ptr<Portal::Graphics::ImageTarget> target;
+        std::shared_ptr<Buffers::RootGraphicsBuffer> root;
+        std::optional<Nexus::InfluenceBlock> lit_by;
+    };
+
+    TEST_F(MeshNetworkLayerTest, ATableDeclaresItsBindingsAndTakesTheLayeredShader)
+    {
+        attach_joint_and_two_meshes();
+        window = std::make_shared<ScriptedWindow>(320, 240);
+        buffer->set_layer_table(table);
+        buffer->setup_rendering(MeshNetworkBuffer::RenderConfig { .target_window = window });
+
+        const auto render = buffer->get_render_processor();
+        ASSERT_NE(render, nullptr);
+        EXPECT_EQ(buffer->get_layer_table(), table);
+
+        const auto& bindings = render->get_config().bindings;
+        ASSERT_TRUE(bindings.contains("layerRecords"));
+        ASSERT_TRUE(bindings.contains("slotEntries"));
+        EXPECT_EQ(bindings.at("layerRecords").binding, Buffers::LayerTable::k_records_binding);
+        EXPECT_EQ(bindings.at("slotEntries").binding, Buffers::LayerTable::k_entries_binding);
+        for (uint32_t i = 0; i < Buffers::LayerTable::k_arrays; ++i) {
+            const auto name = "layerArray" + std::to_string(i);
+            ASSERT_TRUE(bindings.contains(name)) << name;
+            EXPECT_EQ(bindings.at(name).binding, Buffers::LayerTable::k_first_array_binding + i);
+        }
+        EXPECT_FALSE(bindings.contains("diffuseTex"));
+    }
+
+    TEST_F(MeshNetworkLayerTest, ATableReplacesSlotTextures)
+    {
+        attach_joint_and_two_meshes();
+        network->set_slot_texture(1, solid({ 9, 9, 9, 255 }));
+        window = std::make_shared<ScriptedWindow>(320, 240);
+        buffer->set_layer_table(table);
+        buffer->setup_rendering(MeshNetworkBuffer::RenderConfig { .target_window = window });
+
+        EXPECT_FALSE(buffer->get_render_processor()->get_config().bindings.contains("diffuseTex"));
+    }
+
+    TEST_F(MeshNetworkLayerTest, EntriesFollowTheSlotsThatHaveGeometry)
+    {
+        attach_joint_and_two_meshes();
+        window = std::make_shared<ScriptedWindow>(320, 240);
+        buffer->set_layer_table(table);
+        buffer->setup_rendering(MeshNetworkBuffer::RenderConfig { .target_window = window });
+
+        const auto* records = engine_binding(Buffers::LayerTable::k_records_binding);
+        ASSERT_NE(records, nullptr);
+        EXPECT_EQ(records->buffer_info.buffer, table->records()->get_buffer());
+        EXPECT_EQ(uploaded_entries(), (std::vector<uint32_t> { 1, 0 }));
+    }
+
+    TEST_F(MeshNetworkLayerTest, AssigningASlotAnotherEntryUploadsItOnTheNextCycle)
+    {
+        attach_joint_and_two_meshes();
+        window = std::make_shared<ScriptedWindow>(320, 240);
+        buffer->set_layer_table(table);
+        buffer->setup_rendering(MeshNetworkBuffer::RenderConfig { .target_window = window });
+
+        network->set_slot_entry(2, 2);
+        EXPECT_EQ(uploaded_entries(), (std::vector<uint32_t> { 1, 0 }));
+        buffer->process_default();
+
+        EXPECT_EQ(uploaded_entries(), (std::vector<uint32_t> { 1, 2 }));
+    }
+
+    TEST_F(MeshNetworkLayerTest, ATableGivenAfterRenderingIsSetUpIsNotTaken)
+    {
+        attach_joint_and_two_meshes();
+        setup_rendering();
+
+        buffer->set_layer_table(table);
+
+        EXPECT_EQ(buffer->get_layer_table(), nullptr);
+        EXPECT_EQ(engine_binding(Buffers::LayerTable::k_records_binding), nullptr);
+    }
+
+    TEST_F(MeshNetworkLayerTest, EachSlotDrawsTheImageOfItsOwnEntry)
+    {
+        attach_joint_and_two_meshes();
+
+        const auto pixels = draw();
+
+        const auto left = at(pixels, 16, 32);
+        EXPECT_EQ(left[0], 0U);
+        EXPECT_EQ(left[1], 255U);
+        const auto right = at(pixels, 48, 32);
+        EXPECT_EQ(right[0], 255U);
+        EXPECT_EQ(right[1], 0U);
+    }
+
+    TEST_F(MeshNetworkLayerTest, ASlotWhoseEntryHasNoImageDrawsItsVertexColor)
+    {
+        attach_joint_and_two_meshes();
+        network->set_slot_entry(2, 2);
+        buffer->process_default();
+
+        const auto pixels = draw();
+
+        const auto right = at(pixels, 48, 32);
+        EXPECT_EQ(right[0], 0U);
+        EXPECT_EQ(right[1], 0U);
+        EXPECT_EQ(right[2], 255U);
+    }
+
+    TEST_F(MeshNetworkLayerTest, ReassigningASlotRedrawsItsTarget)
+    {
+        attach_joint_and_two_meshes();
+        auto pixels = draw();
+
+        network->set_slot_entry(2, 1);
+        root->process_default();
+        Buffers::PresentProcessor presenter;
+        presenter.processing_function(root);
+        loom().download_data(target->image(), pixels.data(), pixels.size());
+
+        const auto right = at(pixels, 48, 32);
+        EXPECT_EQ(right[0], 0U);
+        EXPECT_EQ(right[1], 255U);
+    }
+
+    TEST_F(MeshNetworkLayerTest, TheLitLayeredShaderLightsTheImageOfTheEntry)
+    {
+        attach_joint_and_two_meshes();
+        Nexus::InfluenceBlock influence;
+        influence.position = { 0.5F, 0.0F, 0.5F };
+        influence.color = { 1.0F, 1.0F, 1.0F };
+        influence.radius = 5.0F;
+        lit_by = influence;
+
+        const auto pixels = draw("mesh_network_lit.frag.spv");
+
+        const auto right = at(pixels, 48, 32);
+        EXPECT_GT(right[0], 120U);
+        EXPECT_GT(right[0], right[1] + 60);
     }
 
 #if defined(MAYAFLUX_TEST_NATIVE_WINDOWS)

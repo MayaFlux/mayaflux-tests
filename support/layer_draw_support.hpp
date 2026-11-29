@@ -1,0 +1,132 @@
+#pragma once
+
+#include "gtest/gtest.h"
+
+#include "vulkan_test_support.hpp"
+
+#include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
+#include "MayaFlux/Buffers/Shaders/ShaderProcessor.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+#include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
+#include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
+#include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
+#include "MayaFlux/Portal/Graphics/SamplerForge.hpp"
+#include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
+#include "MayaFlux/Registry/BackendRegistry.hpp"
+#include "MayaFlux/Registry/Service/BufferService.hpp"
+
+/** What the tests of buffers drawn from a LayerTable share. */
+namespace MayaFlux::Test::LayerDraw {
+
+inline constexpr uint32_t k_extent = 64;
+
+inline Portal::Graphics::TextureLoom& loom() { return Portal::Graphics::get_texture_manager(); }
+
+/** Bring up what sampling and drawing need beyond the shader foundry. */
+inline void start_drawing(Core::VulkanBackend& backend)
+{
+    auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend, [](Core::VulkanBackend*) { });
+    loom().shutdown();
+    Portal::Graphics::SamplerForge::instance().shutdown();
+    Portal::Graphics::get_render_flow().shutdown();
+    ASSERT_TRUE(loom().initialize(borrowed));
+    ASSERT_TRUE(Portal::Graphics::SamplerForge::instance().initialize(borrowed));
+    ASSERT_TRUE(Portal::Graphics::get_render_flow().initialize());
+}
+
+inline void stop_drawing()
+{
+    Portal::Graphics::get_render_flow().shutdown();
+    Portal::Graphics::SamplerForge::instance().shutdown();
+    loom().shutdown();
+}
+
+/** A one texel RGBA8 image. */
+inline std::shared_ptr<Core::VKImage> texel_image(std::array<uint8_t, 4> color)
+{
+    auto image = loom().create_2d(1, 1, Portal::Graphics::ImageFormat::RGBA8, color.data());
+    EXPECT_NE(image, nullptr);
+    return image;
+}
+
+/** Entry 0 red, entry 1 green, entry 2 without an image. */
+inline std::shared_ptr<Buffers::LayerTable> red_green_none()
+{
+    return Buffers::LayerTable::create({
+        { { texel_image({ 255, 0, 0, 255 }) }, {} },
+        { { texel_image({ 0, 255, 0, 255 }) }, {} },
+        { { nullptr }, {} },
+    });
+}
+
+inline std::shared_ptr<Portal::Graphics::ImageTarget> square_target()
+{
+    auto target = loom().create_image_target({ .width = k_extent, .height = k_extent, .depth = true });
+    EXPECT_NE(target, nullptr);
+    return target;
+}
+
+/** One graphics cycle of everything under a root, then its draws. */
+inline std::vector<uint8_t> draw_cycle(
+    const std::shared_ptr<Buffers::RootGraphicsBuffer>& root,
+    const std::shared_ptr<Portal::Graphics::ImageTarget>& target)
+{
+    root->process_default();
+    Buffers::PresentProcessor presenter;
+    presenter.processing_function(root);
+
+    std::vector<uint8_t> pixels(static_cast<size_t>(k_extent) * k_extent * 4);
+    loom().download_data(target->image(), pixels.data(), pixels.size());
+    return pixels;
+}
+
+inline std::array<uint8_t, 4> texel_at(const std::vector<uint8_t>& pixels, uint32_t x, uint32_t y)
+{
+    const size_t offset = (static_cast<size_t>(y) * k_extent + x) * 4;
+    return { pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3] };
+}
+
+/** The set 0 storage binding a buffer's draws carry at an index, or nullptr. */
+inline const Portal::Graphics::DescriptorBindingInfo* draw_binding(
+    const std::shared_ptr<Buffers::VKBuffer>& buffer, uint32_t binding)
+{
+    const auto& bindings = buffer->get_engine_context().ssbo_bindings;
+    const auto found = std::ranges::find_if(bindings, [binding](const auto& held) {
+        return held.set == 0 && held.binding == binding;
+    });
+    return found != bindings.end() ? &*found : nullptr;
+}
+
+/** The first word of what a draw binding points at. */
+inline uint32_t first_word(Core::VulkanBackend& backend, const Portal::Graphics::DescriptorBindingInfo& binding)
+{
+    const auto service = Registry::BackendRegistry::instance().get_service<Registry::Service::BufferService>();
+    RawVulkanBuffer destination(backend, sizeof(uint32_t), vk::BufferUsageFlagBits::eTransferDst, true);
+    service->copy_buffer(
+        static_cast<void*>(static_cast<VkBuffer>(binding.buffer_info.buffer)),
+        static_cast<void*>(static_cast<VkBuffer>(destination.buffer())),
+        sizeof(uint32_t), binding.buffer_info.offset, 0);
+    uint32_t word {};
+    std::memcpy(&word, destination.mapped(), sizeof(word));
+    return word;
+}
+
+/** The records and arrays a LayerTable declares, at their set 0 indices. */
+inline void expect_table_declared(const Buffers::ShaderConfig& config)
+{
+    using Buffers::LayerTable;
+
+    ASSERT_TRUE(config.bindings.contains("layerRecords"));
+    EXPECT_EQ(config.bindings.at("layerRecords").set, 0U);
+    EXPECT_EQ(config.bindings.at("layerRecords").binding, LayerTable::k_records_binding);
+    EXPECT_EQ(config.bindings.at("layerRecords").type, vk::DescriptorType::eStorageBuffer);
+    for (uint32_t i = 0; i < LayerTable::k_arrays; ++i) {
+        const auto name = "layerArray" + std::to_string(i);
+        ASSERT_TRUE(config.bindings.contains(name)) << name;
+        EXPECT_EQ(config.bindings.at(name).set, 0U) << name;
+        EXPECT_EQ(config.bindings.at(name).binding, LayerTable::k_first_array_binding + i) << name;
+        EXPECT_EQ(config.bindings.at(name).type, vk::DescriptorType::eCombinedImageSampler) << name;
+    }
+}
+
+} // namespace MayaFlux::Test::LayerDraw

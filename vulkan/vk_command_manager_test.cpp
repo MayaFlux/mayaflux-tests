@@ -742,12 +742,11 @@ TEST_F(VKCommandManagerTest, RetiringFromManyThreadsWhileAllocatingFreesEveryBuf
     constexpr size_t threads_count = 4;
     constexpr int per_thread = 60;
     std::atomic<int> failures { 0 };
-    std::mutex submit_mutex;
 
     std::vector<std::thread> threads;
     threads.reserve(threads_count);
     for (size_t t = 0; t < threads_count; ++t) {
-        threads.emplace_back([&failures, &submit_mutex] {
+        threads.emplace_back([&failures] {
             for (int i = 0; i < per_thread; ++i) {
                 auto cmd = commands().begin_single_time_commands();
                 if (!cmd) {
@@ -756,10 +755,9 @@ TEST_F(VKCommandManagerTest, RetiringFromManyThreadsWhileAllocatingFreesEveryBuf
                 }
                 cmd.end();
                 const vk::CommandBuffer recorded[] = { cmd };
-                Core::TimelinePoint point;
-                {
-                    std::lock_guard lock(submit_mutex);
-                    point = commands().submit(context().get_graphics_queue(), recorded);
+                const auto point = commands().submit(context().get_graphics_queue(), recorded);
+                if (!point) {
+                    failures.fetch_add(1);
                 }
                 commands().retire(cmd, point);
             }
@@ -979,6 +977,101 @@ TEST_F(VKCommandManagerTest, DeferredKeepAliveIsReleasedWhenTheBatchIsFlushedByS
     commands().collect();
 
     EXPECT_TRUE(watch.expired());
+}
+
+TEST_F(VKCommandManagerTest, SubmissionsFromManyThreadsEachSignalTheirOwnValue)
+{
+    constexpr size_t threads_count = 8;
+    constexpr size_t per_thread = 250;
+
+    const auto queue = context().get_graphics_queue();
+    const uint32_t timeline = commands().timeline_index(queue);
+    const uint64_t before = commands().submitted_value(timeline);
+
+    std::array<std::vector<uint64_t>, threads_count> values;
+    std::atomic<bool> go { false };
+
+    std::vector<std::thread> threads;
+    threads.reserve(threads_count);
+    for (size_t t = 0; t < threads_count; ++t) {
+        threads.emplace_back([&values, &go, queue, t] {
+            values[t].reserve(per_thread);
+            while (!go.load()) {
+                std::this_thread::yield();
+            }
+            for (size_t i = 0; i < per_thread; ++i) {
+                values[t].push_back(commands().submit(queue, {}).value);
+            }
+        });
+    }
+    go.store(true);
+    for (auto& thread : threads) {
+        thread.join();
+    }
+
+    std::vector<uint64_t> all;
+    for (const auto& group : values) {
+        EXPECT_TRUE(std::ranges::is_sorted(group));
+        all.insert(all.end(), group.begin(), group.end());
+    }
+    std::ranges::sort(all);
+
+    ASSERT_EQ(all.size(), threads_count * per_thread);
+    EXPECT_EQ(std::ranges::adjacent_find(all), all.end());
+    EXPECT_EQ(all.front(), before + 1);
+    EXPECT_EQ(all.back(), before + all.size());
+    EXPECT_EQ(commands().submitted_value(timeline), all.back());
+
+    commands().wait(commands().submitted());
+    EXPECT_GE(commands().completed_value(timeline), all.back());
+}
+
+TEST_F(VKCommandManagerTest, ASubmissionWaitsWhileItsQueueIsHeld)
+{
+    const auto queue = context().get_graphics_queue();
+
+    std::atomic<bool> started { false };
+    std::atomic<bool> done { false };
+    Core::TimelinePoint point;
+    std::thread submitting;
+
+    {
+        const auto hold = commands().hold_queue(queue);
+        submitting = std::thread([&] {
+            started.store(true);
+            point = commands().submit(queue, {});
+            done.store(true);
+        });
+        while (!started.load()) {
+            std::this_thread::yield();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        EXPECT_FALSE(done.load());
+    }
+
+    submitting.join();
+    EXPECT_TRUE(done.load());
+    ASSERT_TRUE(point);
+    commands().wait(point);
+}
+
+TEST_F(VKCommandManagerTest, HoldingOneQueueDoesNotStopSubmissionsToAnother)
+{
+    if (context().get_compute_queue() == context().get_graphics_queue()) {
+        GTEST_SKIP() << "Compute is aliased to graphics on this device";
+    }
+
+    Core::TimelinePoint point;
+    {
+        const auto hold = commands().hold_queue(context().get_graphics_queue());
+        std::thread submitting([&point] {
+            point = commands().submit(context().get_compute_queue(), {});
+        });
+        submitting.join();
+    }
+
+    ASSERT_TRUE(point);
+    commands().wait(point);
 }
 
 MAYAFLUX_TEST_WITH(TEST, VKCommandManagerUninitializedTest, CleanupWithoutInitializeIsSafe, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
