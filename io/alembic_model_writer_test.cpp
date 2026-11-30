@@ -202,12 +202,15 @@ TEST_F(AlembicModelWriterTest, MaterialsAndFaceSetsComeBack)
 
     Kakshya::MeshAssemblyMaterial material { .name = "paint" };
     material.facets.set(Kakshya::MeshAssemblySurface {
-        .base_color = glm::vec4(0.5F, 0.25F, 0.125F, 1.0F), .metallic = 0.75F, .double_sided = true });
+        .base_color = glm::vec4(0.5F, 0.25F, 0.125F, 1.0F), .metallic = 0.75F, .double_sided = true,
+        .normal_scale = 0.25F, .occlusion_strength = 0.5F, .unlit = true });
     material.facets.set(Kakshya::MeshAssemblyMaps {
         .base_color = Kakshya::MeshAssemblyTexture { .path = "paint.png",
             .wrap_u = Kakshya::MeshAssemblyWrap::Clamp,
             .mag_filter = Kakshya::MeshAssemblyFilter::Nearest,
-            .mip_filter = Kakshya::MeshAssemblyMipFilter::None } });
+            .mip_filter = Kakshya::MeshAssemblyMipFilter::None,
+            .transform = Kakshya::MeshAssemblyUvTransform {
+                .linear = { glm::vec2(2.0F, 0.5F), glm::vec2(-1.0F, 3.0F) }, .offset = { 0.25F, 0.5F } } } });
     material.facets.set(Kakshya::MeshAssemblyProperties {
         .entries = { { .key = "gloss", .value = std::vector<float> { 3.0F } } } });
     const auto painted = assembly->add_material(std::move(material));
@@ -232,12 +235,19 @@ TEST_F(AlembicModelWriterTest, MaterialsAndFaceSetsComeBack)
     EXPECT_EQ(surface->base_color, glm::vec4(0.5F, 0.25F, 0.125F, 1.0F));
     EXPECT_EQ(surface->metallic, 0.75F);
     EXPECT_TRUE(surface->double_sided);
+    EXPECT_EQ(surface->normal_scale, 0.25F);
+    EXPECT_EQ(surface->occlusion_strength, 0.5F);
+    EXPECT_TRUE(surface->unlit);
     const auto* maps = held.facets.get<Kakshya::MeshAssemblyMaps>();
     ASSERT_NE(maps, nullptr);
     EXPECT_EQ(maps->base_color->wrap_u, Kakshya::MeshAssemblyWrap::Clamp);
     EXPECT_EQ(maps->base_color->mag_filter, Kakshya::MeshAssemblyFilter::Nearest);
     EXPECT_FALSE(maps->base_color->min_filter.has_value());
     EXPECT_EQ(maps->base_color->mip_filter, Kakshya::MeshAssemblyMipFilter::None);
+    ASSERT_TRUE(maps->base_color->transform.has_value());
+    EXPECT_EQ(maps->base_color->transform->linear,
+        (glm::mat2 { glm::vec2(2.0F, 0.5F), glm::vec2(-1.0F, 3.0F) }));
+    EXPECT_EQ(maps->base_color->transform->offset, glm::vec2(0.25F, 0.5F));
     const auto* properties = held.facets.get<Kakshya::MeshAssemblyProperties>();
     ASSERT_NE(properties, nullptr);
     ASSERT_EQ(properties->entries.size(), 1U);

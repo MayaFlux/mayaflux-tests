@@ -68,11 +68,12 @@ inline std::shared_ptr<Buffers::LayerTable> red_green_through_set(uint32_t set)
 {
     const std::array<uint8_t, 8> pixels { 255, 0, 0, 255, 0, 255, 0, 255 };
     auto image = loom().create_2d(2, 1, Portal::Graphics::ImageFormat::RGBA8, pixels.data());
-    std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+    std::vector<glm::vec4> values(16, glm::vec4(0.0F));
     values[0] = glm::vec4(1.0F);
     values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
-    values[3] = { 0.0F, 0.0F, 1.0F, 1.0F };
-    values[4] = { 0.0F, 1.0F, 1.0F, 4.0F * static_cast<float>(set) };
+    values[3] = { 1.0F, 0.0F, 0.0F, 1.0F };
+    values[4] = { 0.0F, 0.0F, 5.0F, 4.0F * static_cast<float>(set) };
+    values[15] = { 1.0F, 1.0F, 0.0F, 0.0F };
     return Buffers::LayerTable::create({ { { image, nullptr, nullptr, nullptr, nullptr, nullptr }, values } });
 }
 

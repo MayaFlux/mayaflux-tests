@@ -109,13 +109,14 @@ namespace {
         ASSERT_NE(table, nullptr);
         EXPECT_EQ(table->entry_count(), 3U);
         EXPECT_EQ(table->images_per_entry(), 6U);
-        EXPECT_EQ(table->values_per_entry(), 15U);
+        EXPECT_EQ(table->values_per_entry(), 16U);
         for (uint32_t position = 0; position < table->images_per_entry(); ++position) {
             EXPECT_FALSE(table->location(2, position).has_value()) << position;
         }
         const auto blank = table->get_values(2);
         EXPECT_EQ(blank.at(0), glm::vec4(1.0F));
         EXPECT_EQ(blank.at(2).z, static_cast<float>(MeshAssemblyAlpha::Opaque));
+        EXPECT_EQ(blank.at(15), glm::vec4(1.0F, 1.0F, 0.0F, 0.0F));
     }
 
     TEST_F(ImportedLayerTableTest, FactorsComeFromTheSurface)
@@ -136,6 +137,17 @@ namespace {
         EXPECT_EQ(values.at(0), glm::vec4(0.5F, 0.25F, 0.125F, 0.75F));
         EXPECT_EQ(values.at(1), glm::vec4(1.0F, 2.0F, 3.0F, 0.25F));
         EXPECT_EQ(values.at(2), glm::vec4(0.3F, 0.6F, static_cast<float>(MeshAssemblyAlpha::Mask), 0.0F));
+    }
+
+    TEST_F(ImportedLayerTableTest, NormalScaleOcclusionStrengthAndUnlitFollowTheSurface)
+    {
+        MeshAssemblyMaterial material { .name = "shaded" };
+        material.facets.set(MeshAssemblySurface { .normal_scale = 0.25F, .occlusion_strength = 0.75F, .unlit = true });
+
+        const auto table = table_of(material);
+
+        ASSERT_NE(table, nullptr);
+        EXPECT_EQ(table->get_values(0).at(15), glm::vec4(0.25F, 0.75F, 1.0F, 0.0F));
     }
 
     struct DiffuseCase {
@@ -289,7 +301,9 @@ namespace {
     TEST_F(ImportedLayerTableTest, EveryPositionKeepsItsUvTransformAndWrap)
     {
         auto normal = carried("normal");
-        normal.transform = Kakshya::MeshAssemblyUvTransform { .offset = { 0.25F, 0.5F }, .scale = { 2.0F, 3.0F } };
+        normal.transform = Kakshya::MeshAssemblyUvTransform {
+            .linear = { glm::vec2(2.0F, 0.5F), glm::vec2(-1.0F, 3.0F) }, .offset = { 0.25F, 0.5F }
+        };
         normal.wrap_u = MeshAssemblyWrap::Clamp;
         normal.wrap_v = MeshAssemblyWrap::Mirror;
 
@@ -297,25 +311,10 @@ namespace {
 
         ASSERT_NE(table, nullptr);
         const auto values = table->get_values(0);
-        EXPECT_EQ(values.at(transform_value(k_normal)), glm::vec4(0.0F, -2.5F, 2.0F, 3.0F));
-        EXPECT_EQ(values.at(sampling_value(k_normal)), glm::vec4(0.0F, 1.0F, 2.0F, 0.0F));
-        EXPECT_EQ(values.at(transform_value(k_occlusion)), glm::vec4(0.0F, 0.0F, 1.0F, 1.0F));
+        EXPECT_EQ(values.at(transform_value(k_normal)), glm::vec4(2.0F, 0.5F, -1.0F, 3.0F));
+        EXPECT_EQ(values.at(sampling_value(k_normal)), glm::vec4(0.25F, 0.5F, 9.0F, 0.0F));
+        EXPECT_EQ(values.at(transform_value(k_occlusion)), glm::vec4(1.0F, 0.0F, 0.0F, 1.0F));
         EXPECT_EQ(values.at(sampling_value(k_occlusion)), glm::vec4(0.0F));
-    }
-
-    TEST_F(ImportedLayerTableTest, ATurnedGltfTransformComesBackToItsStoredOffset)
-    {
-        auto base = carried("colour");
-        base.transform = Kakshya::MeshAssemblyUvTransform {
-            .offset = { 0.292795F, -0.044955F }, .scale = { 1.0F, 1.0F }, .rotation = -0.5F
-        };
-
-        const auto table = table_of(mapped({ .base_color = base }));
-
-        ASSERT_NE(table, nullptr);
-        const auto placed = table->get_values(0).at(transform_value(k_base));
-        EXPECT_NEAR(placed.x, 0.1F, 1e-4F);
-        EXPECT_NEAR(placed.y, 0.2F, 1e-4F);
     }
 
     TEST_F(ImportedLayerTableTest, AResponseNothingStatesIsLeftToTheRendererUnlessAMapNeedsAFactor)
@@ -337,8 +336,11 @@ namespace {
         auto pixels = *base.image;
         *pixels.as_uint8() = { 10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255 };
         base.image = std::make_shared<const ImageData>(pixels);
-        base.transform = Kakshya::MeshAssemblyUvTransform { .offset = { 0.25F, 0.5F }, .scale = { 2.0F, 3.0F }, .rotation = 0.5F };
+        base.transform = Kakshya::MeshAssemblyUvTransform {
+            .linear = { glm::vec2(2.0F, 0.5F), glm::vec2(-1.0F, 3.0F) }, .offset = { 0.25F, 0.5F }
+        };
         base.wrap_u = MeshAssemblyWrap::Mirror;
+        base.wrap_v = MeshAssemblyWrap::Decal;
         base.uv_set = 5;
         auto material = mapped({ .base_color = base });
         material.facets.set(MeshAssemblySurface {
@@ -347,7 +349,10 @@ namespace {
             .roughness = 0.6F,
             .emissive = { 1.0F, 2.0F, 3.0F },
             .alpha = MeshAssemblyAlpha::Mask,
-            .double_sided = true });
+            .double_sided = true,
+            .normal_scale = 0.5F,
+            .occlusion_strength = 0.25F,
+            .unlit = true });
         const auto table = table_of(material);
         ASSERT_NE(table, nullptr);
 
@@ -362,15 +367,18 @@ namespace {
         EXPECT_EQ(surface->emissive, glm::vec3(1.0F, 2.0F, 3.0F));
         EXPECT_EQ(surface->alpha, MeshAssemblyAlpha::Mask);
         EXPECT_TRUE(surface->double_sided);
+        EXPECT_EQ(surface->normal_scale, 0.5F);
+        EXPECT_EQ(surface->occlusion_strength, 0.25F);
+        EXPECT_TRUE(surface->unlit);
         const auto* maps = read->facets.get<MeshAssemblyMaps>();
         ASSERT_TRUE(maps && maps->base_color && maps->base_color->image);
         EXPECT_EQ(*maps->base_color->image->as_uint8(), *pixels.as_uint8());
         EXPECT_EQ(maps->base_color->wrap_u, MeshAssemblyWrap::Mirror);
         EXPECT_EQ(maps->base_color->uv_set, 5U);
         ASSERT_TRUE(maps->base_color->transform.has_value());
-        EXPECT_NEAR(maps->base_color->transform->offset.x, 0.25F, 1e-4F);
-        EXPECT_NEAR(maps->base_color->transform->offset.y, 0.5F, 1e-4F);
-        EXPECT_EQ(maps->base_color->transform->scale, glm::vec2(2.0F, 3.0F));
+        EXPECT_EQ(maps->base_color->wrap_v, MeshAssemblyWrap::Decal);
+        EXPECT_EQ(maps->base_color->transform->offset, glm::vec2(0.25F, 0.5F));
+        EXPECT_EQ(maps->base_color->transform->linear, base.transform->linear);
         EXPECT_FALSE(maps->normal.has_value());
     }
 

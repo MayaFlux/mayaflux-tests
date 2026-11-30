@@ -85,7 +85,7 @@ namespace {
         /** A square of a blending material of one color. */
         std::shared_ptr<MeshBuffer> add_glass(float depth, const glm::vec4& color)
         {
-            std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+            std::vector<glm::vec4> values(16, glm::vec4(0.0F));
             values[0] = color;
             values[2] = { 0.0F, 1.0F, 2.0F, 0.0F };
             auto table = LayerTable::create({ { std::vector<std::shared_ptr<Core::VKImage>>(6), values } });

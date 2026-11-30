@@ -674,6 +674,47 @@ TEST_F(InstanceNetworkLayerTest, TheLitLayeredShaderLightsTheImageOfTheEntry)
     EXPECT_GT(right[0], right[1] + 60);
 }
 
+/** Two instances of a black surface that gives off green, one at a scalar of zero. */
+class InstanceNetworkSurfaceGlowTest
+    : public InstanceNetworkLayerTest,
+      public ::testing::WithParamInterface<std::pair<const char*, bool>> { };
+
+TEST_P(InstanceNetworkSurfaceGlowTest, EmissionFollowsTheInstanceScalarUnlessUnlit)
+{
+    const auto [fragment, unlit] = GetParam();
+    std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+    values[0] = { 0.0F, 0.0F, 0.0F, 1.0F };
+    values[1] = { 0.0F, 0.5F, 0.0F, 0.5F };
+    values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
+    values[15] = { 1.0F, 1.0F, unlit ? 1.0F : 0.0F, 0.0F };
+    make_pair();
+    table = Buffers::LayerTable::create({ { std::vector<std::shared_ptr<Core::VKImage>>(6), values } });
+    ASSERT_NE(table, nullptr);
+    network->get_slot(0).texture = 0U;
+    network->get_slot(0).scalar = 0.0F;
+    network->get_slot(1).scalar = 1.0F;
+    buffer->set_layer_table(table);
+    set_up_rendering(fragment);
+    if (!std::string_view(fragment).empty()) {
+        Nexus::InfluenceBlock dark;
+        dark.radius = 0.0F;
+        Nexus::bind_influence_block(buffer->get_render_processor())(dark);
+    }
+
+    const auto pixels = draw();
+
+    EXPECT_EQ(left_of(pixels)[1], 0U);
+    if (unlit) {
+        EXPECT_EQ(right_of(pixels)[1], 0U);
+    } else {
+        EXPECT_GT(right_of(pixels)[1], 60U);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Surfaces, InstanceNetworkSurfaceGlowTest,
+    ::testing::Values(std::pair { "", false }, std::pair { "", true },
+        std::pair { "instance_lit.frag.spv", false }, std::pair { "instance_lit.frag.spv", true }));
+
 #if defined(MAYAFLUX_TEST_NATIVE_WINDOWS)
 
 class InstanceNetworkBufferPresentationTest : public PresentingVulkanTest {

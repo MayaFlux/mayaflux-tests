@@ -7,7 +7,9 @@
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshData.hpp"
+#include "MayaFlux/Kinesis/Radiometry/Prefilter.hpp"
 #include "MayaFlux/Nexus/Pheme/FieldTargets.hpp"
+#include "MayaFlux/Nexus/Pheme/InfluenceList.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -322,7 +324,7 @@ namespace {
     std::shared_ptr<LayerTable> surface_table(const std::shared_ptr<Core::VKImage>& base,
         const glm::vec4& factor, Kakshya::MeshAssemblyAlpha alpha = Kakshya::MeshAssemblyAlpha::Opaque)
     {
-        std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
         values[0] = factor;
         values[1] = { 0.0F, 0.0F, 0.0F, 0.5F };
         values[2] = { 0.0F, 1.0F, static_cast<float>(alpha), 0.0F };
@@ -405,11 +407,11 @@ namespace {
         const auto [offset, wrap, drawn] = GetParam();
         const std::array<uint8_t, 8> pixels { 255, 0, 0, 255, 0, 255, 0, 255 };
         const auto image = LayerDraw::loom().create_2d(2, 1, Portal::Graphics::ImageFormat::RGBA8, pixels.data());
-        std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
         values[0] = glm::vec4(1.0F);
         values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
-        values[3] = { offset, 0.5F, 1.0F, 1.0F };
-        values[4] = { 0.0F, static_cast<float>(wrap), 0.0F, 0.0F };
+        values[3] = { 1.0F, 0.0F, 0.0F, 1.0F };
+        values[4] = { offset, 0.5F, static_cast<float>(wrap), 0.0F };
         const auto surfaces = LayerTable::create({ { { image, nullptr, nullptr, nullptr, nullptr, nullptr }, values } });
         ASSERT_NE(surfaces, nullptr);
         mesh->set_layer_table(surfaces);
@@ -429,7 +431,7 @@ namespace {
 
     TEST_F(MeshBufferLayerTest, TheEmissionOfASurfaceShowsWithoutAnyLight)
     {
-        std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
         values[0] = glm::vec4(1.0F);
         values[1] = { 0.0F, 0.5F, 0.0F, 0.5F };
         values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
@@ -447,18 +449,30 @@ namespace {
         EXPECT_GT(middle[1], middle[0] + 40);
     }
 
-    /** A light below or above a surface whose normal map leans up the image, which is -y here. */
+    /**
+     * A light beside a surface whose normal map leans up the image, which is -y here, under
+     * a UV matrix and normal scale of the map.
+     */
+    struct SurfaceNormalCase {
+        glm::mat2 linear;
+        float scale;
+        glm::vec2 light;
+        bool lit;
+    };
+
     class MeshBufferSurfaceNormalTest
         : public MeshBufferLayerTest,
-          public ::testing::WithParamInterface<std::pair<float, bool>> { };
+          public ::testing::WithParamInterface<SurfaceNormalCase> { };
 
-    TEST_P(MeshBufferSurfaceNormalTest, TheGreenOfANormalMapPointsUpTheImage)
+    TEST_P(MeshBufferSurfaceNormalTest, TheNormalMapLeansWithItsMatrixAndScale)
     {
-        const auto [light_y, lit] = GetParam();
-        std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+        const auto [linear, scale, light, lit] = GetParam();
+        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
         values[0] = glm::vec4(1.0F);
         values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
-        values[5] = values[3] = { 0.0F, 0.0F, 1.0F, 1.0F };
+        values[3] = { 1.0F, 0.0F, 0.0F, 1.0F };
+        values[5] = { linear[0], linear[1] };
+        values[15] = { scale, 1.0F, 0.0F, 0.0F };
         const auto surfaces = LayerTable::create({ { { LayerDraw::texel_image({ 255, 255, 255, 255 }),
                                                          LayerDraw::texel_image({ 128, 218, 218, 255 }),
                                                          nullptr, nullptr, nullptr, nullptr },
@@ -467,7 +481,7 @@ namespace {
         mesh->set_layer_table(surfaces);
         set_up_rendering("triangle_lit.frag.spv");
         Nexus::InfluenceBlock influence;
-        influence.position = { 0.0F, light_y, 0.1F };
+        influence.position = { light, 0.1F };
         influence.intensity = 5.0F;
         influence.radius = 20.0F;
         Nexus::bind_influence_block(mesh->get_render_processor())(influence);
@@ -481,8 +495,117 @@ namespace {
         }
     }
 
+    const glm::mat2 k_upright(1.0F);
+    const glm::mat2 k_stretched(2.0F, 0.0F, 0.0F, 3.0F);
+    const glm::mat2 k_mirrored(1.0F, 0.0F, 0.0F, -1.0F);
+    const glm::mat2 k_turned(0.0F, 1.0F, -1.0F, 0.0F);
+
     INSTANTIATE_TEST_SUITE_P(Sides, MeshBufferSurfaceNormalTest,
-        ::testing::Values(std::pair { -2.0F, true }, std::pair { 2.0F, false }));
+        ::testing::Values(
+            SurfaceNormalCase { k_upright, 1.0F, { 0.0F, -2.0F }, true },
+            SurfaceNormalCase { k_upright, 1.0F, { 0.0F, 2.0F }, false },
+            SurfaceNormalCase { k_upright, -1.0F, { 0.0F, -2.0F }, false },
+            SurfaceNormalCase { k_upright, -1.0F, { 0.0F, 2.0F }, true },
+            SurfaceNormalCase { k_stretched, 1.0F, { 0.0F, -2.0F }, true },
+            SurfaceNormalCase { k_stretched, 1.0F, { 0.0F, 2.0F }, false },
+            SurfaceNormalCase { k_mirrored, 1.0F, { 0.0F, 2.0F }, true },
+            SurfaceNormalCase { k_mirrored, 1.0F, { 0.0F, -2.0F }, false },
+            SurfaceNormalCase { k_turned, 1.0F, { -2.0F, 0.0F }, true },
+            SurfaceNormalCase { k_turned, 1.0F, { 2.0F, 0.0F }, false }));
+
+    /** A surface of a black or green colour that gives off green, in the dark. */
+    struct SurfaceGlowCase {
+        const char* fragment;
+        bool unlit;
+        float base_green;
+        uint8_t low;
+        uint8_t high;
+    };
+
+    class MeshBufferSurfaceGlowTest
+        : public MeshBufferLayerTest,
+          public ::testing::WithParamInterface<SurfaceGlowCase> { };
+
+    TEST_P(MeshBufferSurfaceGlowTest, OnlyALitSurfaceGivesOffLightAndAnUnlitOneShowsItsColor)
+    {
+        const auto [fragment, unlit, base_green, low, high] = GetParam();
+        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+        values[0] = { 0.0F, base_green, 0.0F, 1.0F };
+        values[1] = { 0.0F, 0.5F, 0.0F, 0.5F };
+        values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
+        values[15] = { 1.0F, 1.0F, unlit ? 1.0F : 0.0F, 0.0F };
+        const auto surfaces = LayerTable::create({ { std::vector<std::shared_ptr<Core::VKImage>>(6), values } });
+        ASSERT_NE(surfaces, nullptr);
+        mesh->set_layer_table(surfaces);
+        set_up_rendering(fragment);
+        if (!std::string_view(fragment).empty()) {
+            Nexus::InfluenceBlock dark;
+            dark.radius = 0.0F;
+            Nexus::bind_influence_block(mesh->get_render_processor())(dark);
+        }
+
+        const auto middle = middle_after_a_cycle();
+
+        EXPECT_GE(middle[1], low);
+        EXPECT_LE(middle[1], high);
+        EXPECT_EQ(middle[0], 0U);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Surfaces, MeshBufferSurfaceGlowTest,
+        ::testing::Values(
+            SurfaceGlowCase { "", false, 0.0F, 126, 129 },
+            SurfaceGlowCase { "", true, 0.0F, 0, 0 },
+            SurfaceGlowCase { "triangle_lit.frag.spv", false, 0.0F, 60, 255 },
+            SurfaceGlowCase { "triangle_lit.frag.spv", true, 0.0F, 0, 0 },
+            SurfaceGlowCase { "triangle_lit.frag.spv", true, 1.0F, 255, 255 }));
+
+    /** How strongly a black occlusion map holds back the light of the surroundings. */
+    class MeshBufferSurfaceOcclusionTest
+        : public MeshBufferLayerTest,
+          public ::testing::WithParamInterface<std::pair<float, bool>> { };
+
+    TEST_P(MeshBufferSurfaceOcclusionTest, TheStrengthDecidesHowFarTheMapApplies)
+    {
+        const auto [strength, lit] = GetParam();
+        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+        values[0] = glm::vec4(1.0F);
+        values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
+        values[13] = { 1.0F, 0.0F, 0.0F, 1.0F };
+        values[15] = { 1.0F, strength, 0.0F, 0.0F };
+        const auto surfaces = LayerTable::create({ { { nullptr, nullptr, nullptr, nullptr, nullptr,
+                                                         LayerDraw::texel_image({ 0, 0, 0, 255 }) },
+            values } });
+        ASSERT_NE(surfaces, nullptr);
+        mesh->set_layer_table(surfaces);
+        set_up_rendering("triangle_lit.frag.spv");
+
+        Kinesis::SurroundRadiance sky;
+        for (uint32_t level = 0; level < Kinesis::k_surround_levels; ++level) {
+            sky.levels[level].assign(
+                static_cast<size_t>(Kinesis::k_surround_width >> level) * (Kinesis::k_surround_height >> level),
+                glm::vec4(1.0F));
+        }
+        sky.albedo.assign(static_cast<size_t>(Kinesis::k_albedo_table_size) * Kinesis::k_albedo_table_size,
+            glm::vec4(0.0F));
+        sky.harmonics[0] = glm::vec4(1.0F);
+        auto lights = std::make_shared<Nexus::InfluenceList>();
+        lights->set_surround(sky);
+        lights->bind(mesh->get_render_processor());
+        Nexus::InfluenceBlock dark;
+        dark.radius = 0.0F;
+        Nexus::bind_influence_block(mesh->get_render_processor())(dark);
+
+        const auto middle = middle_after_a_cycle();
+
+        if (lit) {
+            EXPECT_GT(middle[1], 40U);
+        } else {
+            EXPECT_LT(middle[1], 10U);
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Strengths, MeshBufferSurfaceOcclusionTest,
+        ::testing::Values(std::pair { 0.0F, true }, std::pair { 1.0F, false }));
 
     TEST_F(MeshBufferLayerTest, TheUvStreamTakesASlotOfItsOwnBesideStateFields)
     {
@@ -546,7 +669,7 @@ namespace {
         }
         release(mesh);
         mesh = make_square(std::move(data));
-        std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
         values[0] = glm::vec4(1.0F);
         values[2] = { 0.0F, 1.0F, 0.0F, GetParam() ? 1.0F : 0.0F };
         const auto surfaces = LayerTable::create({ { { LayerDraw::texel_image({ 255, 255, 255, 255 }),

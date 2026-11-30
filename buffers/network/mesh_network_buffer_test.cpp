@@ -19,6 +19,9 @@
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Kinesis/Tendency/DualField.hpp"
 #include "MayaFlux/Kinesis/Tendency/ShaderCompat.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshSkin.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kriya/Realization/MeshAssemblyRealization.hpp"
 #include "MayaFlux/Nexus/Pheme/FieldTargets.hpp"
 #include "MayaFlux/Nexus/Pheme/Survey.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
@@ -47,6 +50,7 @@ namespace {
     using Nodes::GpuSync::MeshWriterNode;
     using Kinesis::FieldTarget;
     using Nodes::Network::GpuFieldOperator;
+    using Nodes::Network::MeshPartPlacement;
     using Nodes::Network::MeshNetwork;
 
     namespace fields {
@@ -895,6 +899,65 @@ namespace {
         EXPECT_EQ(sampler->second.type, vk::DescriptorType::eCombinedImageSampler);
     }
 
+    /** A realized skinned triangle whose one joint sits away from where it was bound. */
+    class MeshNetworkRestPoseTest
+        : public MeshNetworkBufferDeviceTest,
+          public ::testing::WithParamInterface<MeshPartPlacement> { };
+
+    TEST_P(MeshNetworkRestPoseTest, ASkinWithoutAMotionIsDrawnInTheAssemblysPose)
+    {
+        const glm::vec3 raised(0.0F, 0.5F, 0.0F);
+        auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
+        Kakshya::MeshSkin skin;
+        skin.inverse_bind = { glm::mat4(1.0F) };
+        skin.add_vertices(3, { { 0U, 1.0F } });
+        Kakshya::MeshAssemblySource source {
+            .geometry = *make_mesh(triangle(0.2F, glm::vec3(1.0F)), { 0, 1, 2 })->get_mesh_data(),
+            .name = "tri"
+        };
+        source.facets.set(std::make_shared<const Kakshya::MeshSkin>(std::move(skin)));
+        const auto held = assembly->add_source(std::move(source));
+        const auto joint = assembly->add_placement({ .name = "joint",
+            .local = glm::translate(glm::mat4(1.0F), raised) });
+        ASSERT_TRUE(joint.has_value());
+        const auto skeleton = assembly->add_skeleton({ *joint });
+        ASSERT_TRUE(skeleton.has_value());
+        ASSERT_TRUE(assembly->add_placement({ .name = "body", .source = held, .skeleton = *skeleton }).has_value());
+        Kriya::MeshAssemblyRealizeOptions options;
+        options.placement = [](const auto&) { return GetParam(); };
+        const auto realized = Kriya::MeshAssemblyRealization::create(assembly, options);
+        ASSERT_NE(realized, nullptr);
+        const auto& part = realized->parts().front();
+        const auto slot = static_cast<uint32_t>(part.rows.size() - 1);
+
+        network = part.network;
+        buffer = part.network_buffer;
+        network->process_batch(1);
+        service->initialize_buffer(buffer);
+        buffer->setup_processors(ProcessingToken::GRAPHICS_BACKEND);
+        window = std::make_shared<ScriptedWindow>(320, 240);
+        buffer->setup_rendering(MeshNetworkBuffer::RenderConfig { .target_window = window });
+        auto root = std::make_shared<Buffers::RootGraphicsBuffer>();
+        root->initialize();
+        root->add_child_buffer(buffer);
+        root->process_default();
+
+        const auto palette = buffer->get_slot_palette(slot);
+        ASSERT_EQ(palette.size(), 1U);
+        EXPECT_EQ(glm::vec3(palette[0][3]), raised);
+        const auto& rest = network->get_slot(slot).node->get_mesh_vertices();
+        const auto bytes = read_vertices(rest.size() * sizeof(Kakshya::MeshVertex));
+        for (size_t v = 0; v < rest.size(); ++v) {
+            Kakshya::MeshVertex drawn;
+            std::memcpy(&drawn, bytes.data() + v * sizeof(drawn), sizeof(drawn));
+            EXPECT_NEAR(drawn.position.x, rest[v].position.x + raised.x, 1e-5F) << v;
+            EXPECT_NEAR(drawn.position.y, rest[v].position.y + raised.y, 1e-5F) << v;
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Placements, MeshNetworkRestPoseTest,
+        ::testing::Values(MeshPartPlacement::Flat, MeshPartPlacement::Chained));
+
     class MeshNetworkLayerTest : public MeshNetworkBufferDeviceTest {
     protected:
         void SetUp() override
@@ -1114,6 +1177,43 @@ namespace {
         EXPECT_EQ(right[0], 255U);
         EXPECT_EQ(right[1], 0U);
     }
+
+    /** Two slots of a black surface that gives off green, in the dark. */
+    class MeshNetworkSurfaceGlowTest
+        : public MeshNetworkLayerTest,
+          public ::testing::WithParamInterface<std::pair<const char*, bool>> { };
+
+    TEST_P(MeshNetworkSurfaceGlowTest, EverySlotGivesOffItsEmissionUnlessUnlit)
+    {
+        const auto [fragment, unlit] = GetParam();
+        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+        values[0] = { 0.0F, 0.0F, 0.0F, 1.0F };
+        values[1] = { 0.0F, 0.5F, 0.0F, 0.5F };
+        values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
+        values[15] = { 1.0F, 1.0F, unlit ? 1.0F : 0.0F, 0.0F };
+        attach_joint_and_two_meshes();
+        table = Buffers::LayerTable::create({ { std::vector<std::shared_ptr<Core::VKImage>>(6), values } });
+        ASSERT_NE(table, nullptr);
+        network->set_slot_entry(1, 0);
+        if (!std::string_view(fragment).empty()) {
+            lit_by.emplace();
+            lit_by->radius = 0.0F;
+        }
+
+        const auto pixels = draw(fragment);
+
+        for (const uint32_t x : { 16U, 48U }) {
+            if (unlit) {
+                EXPECT_EQ(at(pixels, x, 32)[1], 0U) << x;
+            } else {
+                EXPECT_GT(at(pixels, x, 32)[1], 60U) << x;
+            }
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Surfaces, MeshNetworkSurfaceGlowTest,
+        ::testing::Values(std::pair { "", false }, std::pair { "", true },
+            std::pair { "mesh_network_lit.frag.spv", false }, std::pair { "mesh_network_lit.frag.spv", true }));
 
     TEST_F(MeshNetworkLayerTest, ANetworksTableDrawsABufferGivenNone)
     {
