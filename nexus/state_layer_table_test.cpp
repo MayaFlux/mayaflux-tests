@@ -149,7 +149,7 @@ namespace {
         const auto loaded = std::dynamic_pointer_cast<Buffers::MeshNetworkBuffer>(result.buffers.at("part"));
         ASSERT_NE(loaded, nullptr);
         ASSERT_NE(loaded->get_layer_table(), nullptr);
-        EXPECT_EQ(loaded->get_layer_table()->values_per_entry(), 16U);
+        EXPECT_EQ(loaded->get_layer_table()->values_per_entry(), 47U);
     }
 
     TEST_F(OrchestratorLayerTableTest, ASnapshotOfATableDrawnNetworkRestoresItsMaterials)

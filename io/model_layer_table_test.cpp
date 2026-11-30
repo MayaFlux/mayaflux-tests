@@ -108,8 +108,8 @@ namespace {
 
         ASSERT_NE(table, nullptr);
         EXPECT_EQ(table->entry_count(), 3U);
-        EXPECT_EQ(table->images_per_entry(), 6U);
-        EXPECT_EQ(table->values_per_entry(), 16U);
+        EXPECT_EQ(table->images_per_entry(), 18U);
+        EXPECT_EQ(table->values_per_entry(), 47U);
         for (uint32_t position = 0; position < table->images_per_entry(); ++position) {
             EXPECT_FALSE(table->location(2, position).has_value()) << position;
         }
@@ -380,6 +380,55 @@ namespace {
         EXPECT_EQ(maps->base_color->transform->offset, glm::vec2(0.25F, 0.5F));
         EXPECT_EQ(maps->base_color->transform->linear, base.transform->linear);
         EXPECT_FALSE(maps->normal.has_value());
+    }
+
+    TEST_F(ImportedLayerTableTest, TheLayersOfASurfaceAreReadBack)
+    {
+        const MeshAssemblySurface held {
+            .ior = 1.75F, .transmission = 0.875F, .thickness = 0.5F, .attenuation_distance = 2.0F,
+            .attenuation_color = { 0.25F, 0.5F, 0.75F }, .specular = 0.25F,
+            .specular_color = { 0.875F, 0.75F, 0.625F }, .clearcoat = 0.625F, .clearcoat_roughness = 0.125F,
+            .clearcoat_normal_scale = 0.375F, .sheen_color = { 0.125F, 0.25F, 0.375F },
+            .sheen_roughness = 0.75F, .anisotropy = 0.5F, .anisotropy_rotation = 1.25F,
+            .iridescence = 0.8125F, .iridescence_ior = 1.5625F, .iridescence_thickness_min = 200.0F,
+            .iridescence_thickness_max = 600.0F
+        };
+        auto through_second = carried("coat");
+        through_second.uv_set = 2;
+        auto material = mapped({ .transmission = carried("through"),
+            .clearcoat = through_second,
+            .iridescence_thickness = carried("film") });
+        material.facets.set(held);
+        const auto table = table_of(material);
+        ASSERT_NE(table, nullptr);
+        EXPECT_TRUE(table->transmits());
+
+        const auto read = IO::Detail::read_layer_material(*table, 0);
+
+        ASSERT_TRUE(read.has_value());
+        const auto* surface = read->facets.get<MeshAssemblySurface>();
+        const auto* maps = read->facets.get<MeshAssemblyMaps>();
+        ASSERT_TRUE(surface && maps && maps->transmission && maps->clearcoat && maps->iridescence_thickness);
+        EXPECT_EQ(surface->ior, held.ior);
+        EXPECT_EQ(surface->transmission, held.transmission);
+        EXPECT_EQ(surface->thickness, held.thickness);
+        EXPECT_EQ(surface->attenuation_distance, held.attenuation_distance);
+        EXPECT_EQ(surface->attenuation_color, held.attenuation_color);
+        EXPECT_EQ(surface->specular, held.specular);
+        EXPECT_EQ(surface->specular_color, held.specular_color);
+        EXPECT_EQ(surface->clearcoat, held.clearcoat);
+        EXPECT_EQ(surface->clearcoat_roughness, held.clearcoat_roughness);
+        EXPECT_EQ(surface->clearcoat_normal_scale, held.clearcoat_normal_scale);
+        EXPECT_EQ(surface->sheen_color, held.sheen_color);
+        EXPECT_EQ(surface->sheen_roughness, held.sheen_roughness);
+        EXPECT_EQ(surface->anisotropy, held.anisotropy);
+        EXPECT_EQ(surface->anisotropy_rotation, held.anisotropy_rotation);
+        EXPECT_EQ(surface->iridescence, held.iridescence);
+        EXPECT_EQ(surface->iridescence_ior, held.iridescence_ior);
+        EXPECT_EQ(surface->iridescence_thickness_min, held.iridescence_thickness_min);
+        EXPECT_EQ(surface->iridescence_thickness_max, held.iridescence_thickness_max);
+        EXPECT_EQ(maps->clearcoat->uv_set, 2U);
+        EXPECT_FALSE(maps->sheen_color.has_value());
     }
 
     TEST_F(ImportedLayerTableTest, SeparateResponseMapsAreReadBackPackedInGreenAndBlue)

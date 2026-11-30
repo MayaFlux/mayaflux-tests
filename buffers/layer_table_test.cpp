@@ -365,11 +365,13 @@ namespace {
 
         LayerDraw::expect_table_declared(config, *table);
         EXPECT_TRUE(config.bindings.contains("other"));
-        EXPECT_EQ(config.bindings.size(), 3U + LayerTable::k_arrays);
+        EXPECT_EQ(config.bindings.size(), 4U + LayerTable::k_arrays);
+        EXPECT_EQ(config.bindings.at("layerBackdrop").binding, LayerTable::k_backdrop_binding);
         EXPECT_EQ(config.bindings.at("extraUvs").binding, LayerTable::k_uv_stream_binding);
         EXPECT_EQ(config.bindings.at("millSources").binding, Portal::Graphics::PrimitiveMill::k_source_binding);
         EXPECT_EQ(config.specialization_constants.at(2U), 7U);
-        EXPECT_EQ(config.specialization_constants.size(), 3U);
+        EXPECT_EQ(config.specialization_constants.at(LayerTable::k_features_constant), 0U);
+        EXPECT_EQ(config.specialization_constants.size(), 4U);
     }
 
     TEST_F(LayerTableTest, DeclaringASecondTableReplacesTheAddressOfTheFirst)

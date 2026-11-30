@@ -60,6 +60,32 @@ inline std::shared_ptr<Buffers::LayerTable> red_green_none()
     });
 }
 
+/** The values of an imported surface that states nothing, as make_layer_table lays them out. */
+inline std::vector<glm::vec4> surface_values()
+{
+    std::vector<glm::vec4> values(47, glm::vec4(0.0F));
+    values[0] = glm::vec4(1.0F);
+    values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
+    for (size_t position = 0; position < 18; ++position) {
+        values[position < 6 ? 3 + 2 * position : 23 + 2 * (position - 6)] = { 1.0F, 0.0F, 0.0F, 1.0F };
+    }
+    values[15] = { 1.0F, 1.0F, 0.0F, 0.0F };
+    values[16] = { 1.5F, 0.0F, 0.0F, 1.0F };
+    values[17] = { 1.0F, 1.0F, 1.0F, 0.0F };
+    values[18] = { 0.0F, 1.0F, 0.0F, 0.0F };
+    values[20] = { 1.0F, 1.0F, 1.0F, 0.0F };
+    values[21] = { 1.3F, 100.0F, 400.0F, 0.0F };
+    return values;
+}
+
+/** The images of an imported surface, those given first and none after. */
+inline std::vector<std::shared_ptr<Core::VKImage>> surface_images(
+    std::vector<std::shared_ptr<Core::VKImage>> leading = {})
+{
+    leading.resize(18);
+    return leading;
+}
+
 /**
  * One imported surface entry whose base colour image, red then green, is read
  * through a UV set. Vertices left at their default coordinate read red.
@@ -68,13 +94,10 @@ inline std::shared_ptr<Buffers::LayerTable> red_green_through_set(uint32_t set)
 {
     const std::array<uint8_t, 8> pixels { 255, 0, 0, 255, 0, 255, 0, 255 };
     auto image = loom().create_2d(2, 1, Portal::Graphics::ImageFormat::RGBA8, pixels.data());
-    std::vector<glm::vec4> values(16, glm::vec4(0.0F));
-    values[0] = glm::vec4(1.0F);
-    values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
-    values[3] = { 1.0F, 0.0F, 0.0F, 1.0F };
-    values[4] = { 0.0F, 0.0F, 5.0F, 4.0F * static_cast<float>(set) };
-    values[15] = { 1.0F, 1.0F, 0.0F, 0.0F };
-    return Buffers::LayerTable::create({ { { image, nullptr, nullptr, nullptr, nullptr, nullptr }, values } });
+    auto values = surface_values();
+    values[4] = { 0.0F, 0.0F, 5.0F, set > 0 ? 4.0F : 0.0F };
+    values[22] = { static_cast<float>(set), 0.0F, 0.0F, 0.0F };
+    return Buffers::LayerTable::create({ { surface_images({ image }), values } });
 }
 
 /** Three further UV sets, of which only the third reads green. */

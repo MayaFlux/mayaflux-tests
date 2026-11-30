@@ -324,11 +324,11 @@ namespace {
     std::shared_ptr<LayerTable> surface_table(const std::shared_ptr<Core::VKImage>& base,
         const glm::vec4& factor, Kakshya::MeshAssemblyAlpha alpha = Kakshya::MeshAssemblyAlpha::Opaque)
     {
-        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+        auto values = LayerDraw::surface_values();
         values[0] = factor;
         values[1] = { 0.0F, 0.0F, 0.0F, 0.5F };
         values[2] = { 0.0F, 1.0F, static_cast<float>(alpha), 0.0F };
-        return LayerTable::create({ { { base, nullptr, nullptr, nullptr, nullptr, nullptr }, values } });
+        return LayerTable::create({ { LayerDraw::surface_images({ base }), values } });
     }
 
     TEST_F(MeshBufferLayerTest, TheBaseColorFactorOfASurfaceMultipliesItsImage)
@@ -407,12 +407,12 @@ namespace {
         const auto [offset, wrap, drawn] = GetParam();
         const std::array<uint8_t, 8> pixels { 255, 0, 0, 255, 0, 255, 0, 255 };
         const auto image = LayerDraw::loom().create_2d(2, 1, Portal::Graphics::ImageFormat::RGBA8, pixels.data());
-        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+        auto values = LayerDraw::surface_values();
         values[0] = glm::vec4(1.0F);
         values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
         values[3] = { 1.0F, 0.0F, 0.0F, 1.0F };
         values[4] = { offset, 0.5F, static_cast<float>(wrap), 0.0F };
-        const auto surfaces = LayerTable::create({ { { image, nullptr, nullptr, nullptr, nullptr, nullptr }, values } });
+        const auto surfaces = LayerTable::create({ { LayerDraw::surface_images({ image }), values } });
         ASSERT_NE(surfaces, nullptr);
         mesh->set_layer_table(surfaces);
         set_up_rendering();
@@ -431,11 +431,11 @@ namespace {
 
     TEST_F(MeshBufferLayerTest, TheEmissionOfASurfaceShowsWithoutAnyLight)
     {
-        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+        auto values = LayerDraw::surface_values();
         values[0] = glm::vec4(1.0F);
         values[1] = { 0.0F, 0.5F, 0.0F, 0.5F };
         values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
-        const auto surfaces = LayerTable::create({ { std::vector<std::shared_ptr<Core::VKImage>>(6), values } });
+        const auto surfaces = LayerTable::create({ { LayerDraw::surface_images(), values } });
         ASSERT_NE(surfaces, nullptr);
         mesh->set_layer_table(surfaces);
         set_up_rendering("triangle_lit.frag.spv");
@@ -467,15 +467,14 @@ namespace {
     TEST_P(MeshBufferSurfaceNormalTest, TheNormalMapLeansWithItsMatrixAndScale)
     {
         const auto [linear, scale, light, lit] = GetParam();
-        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+        auto values = LayerDraw::surface_values();
         values[0] = glm::vec4(1.0F);
         values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
         values[3] = { 1.0F, 0.0F, 0.0F, 1.0F };
         values[5] = { linear[0], linear[1] };
         values[15] = { scale, 1.0F, 0.0F, 0.0F };
-        const auto surfaces = LayerTable::create({ { { LayerDraw::texel_image({ 255, 255, 255, 255 }),
-                                                         LayerDraw::texel_image({ 128, 218, 218, 255 }),
-                                                         nullptr, nullptr, nullptr, nullptr },
+        const auto surfaces = LayerTable::create({ { LayerDraw::surface_images({ LayerDraw::texel_image({ 255, 255, 255, 255 }),
+                                                           LayerDraw::texel_image({ 128, 218, 218, 255 }) }),
             values } });
         ASSERT_NE(surfaces, nullptr);
         mesh->set_layer_table(surfaces);
@@ -529,12 +528,12 @@ namespace {
     TEST_P(MeshBufferSurfaceGlowTest, OnlyALitSurfaceGivesOffLightAndAnUnlitOneShowsItsColor)
     {
         const auto [fragment, unlit, base_green, low, high] = GetParam();
-        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+        auto values = LayerDraw::surface_values();
         values[0] = { 0.0F, base_green, 0.0F, 1.0F };
         values[1] = { 0.0F, 0.5F, 0.0F, 0.5F };
         values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
         values[15] = { 1.0F, 1.0F, unlit ? 1.0F : 0.0F, 0.0F };
-        const auto surfaces = LayerTable::create({ { std::vector<std::shared_ptr<Core::VKImage>>(6), values } });
+        const auto surfaces = LayerTable::create({ { LayerDraw::surface_images(), values } });
         ASSERT_NE(surfaces, nullptr);
         mesh->set_layer_table(surfaces);
         set_up_rendering(fragment);
@@ -567,13 +566,13 @@ namespace {
     TEST_P(MeshBufferSurfaceOcclusionTest, TheStrengthDecidesHowFarTheMapApplies)
     {
         const auto [strength, lit] = GetParam();
-        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+        auto values = LayerDraw::surface_values();
         values[0] = glm::vec4(1.0F);
         values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
         values[13] = { 1.0F, 0.0F, 0.0F, 1.0F };
         values[15] = { 1.0F, strength, 0.0F, 0.0F };
-        const auto surfaces = LayerTable::create({ { { nullptr, nullptr, nullptr, nullptr, nullptr,
-                                                         LayerDraw::texel_image({ 0, 0, 0, 255 }) },
+        const auto surfaces = LayerTable::create({ { LayerDraw::surface_images({ nullptr, nullptr, nullptr, nullptr, nullptr,
+                                                           LayerDraw::texel_image({ 0, 0, 0, 255 }) }),
             values } });
         ASSERT_NE(surfaces, nullptr);
         mesh->set_layer_table(surfaces);
@@ -606,6 +605,78 @@ namespace {
 
     INSTANTIATE_TEST_SUITE_P(Strengths, MeshBufferSurfaceOcclusionTest,
         ::testing::Values(std::pair { 0.0F, true }, std::pair { 1.0F, false }));
+
+    /** A value of a surface changed from stating nothing, and the feature that turns on. */
+    struct SurfaceLayerCase {
+        size_t value;
+        glm::vec4 held;
+        uint32_t feature;
+        glm::vec3 light { 0.05F, 0.02F, 0.6F };
+    };
+
+    class MeshBufferSurfaceLayerTest
+        : public MeshBufferLayerTest,
+          public ::testing::WithParamInterface<SurfaceLayerCase> {
+    protected:
+        /** The middle of a grey square under one light and a white sky, its surface holding values. */
+        std::array<uint8_t, 4> lit_surface(
+            const std::vector<glm::vec4>& values, uint32_t expected_features, const glm::vec3& from)
+        {
+            const auto surfaces = LayerTable::create({ { LayerDraw::surface_images(), values } });
+            EXPECT_NE(surfaces, nullptr);
+            EXPECT_EQ(surfaces->surface_features(), expected_features);
+            release(mesh);
+            auto square = facing_square();
+            auto& bytes = std::get<std::vector<uint8_t>>(square.vertex_variant);
+            for (size_t at = 0; at + sizeof(Kakshya::MeshVertex) <= bytes.size(); at += sizeof(Kakshya::MeshVertex)) {
+                const glm::vec3 normal(0.0F, 0.0F, 1.0F);
+                const glm::vec4 tangent(1.0F, 0.0F, 0.0F, 1.0F);
+                std::memcpy(bytes.data() + at + offsetof(Kakshya::MeshVertex, normal), &normal, sizeof(normal));
+                std::memcpy(bytes.data() + at + offsetof(Kakshya::MeshVertex, tangent), &tangent, sizeof(tangent));
+            }
+            mesh = make_square(std::move(square));
+            mesh->set_layer_table(surfaces);
+            set_up_rendering("triangle_lit.frag.spv");
+            Nexus::InfluenceBlock light;
+            light.position = from;
+            light.intensity = 1.2F;
+            light.radius = 20.0F;
+            Nexus::bind_influence_block(mesh->get_render_processor())(light);
+            root.reset();
+            const auto middle = middle_after_a_cycle();
+            root.reset();
+            return middle;
+        }
+    };
+
+    TEST_P(MeshBufferSurfaceLayerTest, ALayerChangesWhatTheSurfaceShows)
+    {
+        const auto [value, held, feature, from] = GetParam();
+        auto plain = LayerDraw::surface_values();
+        plain[0] = { 0.4F, 0.3F, 0.2F, 1.0F };
+        plain[2] = { 0.0F, 0.5F, 0.0F, 0.0F };
+        plain[18] = { 0.0F, 1.0F, 0.8F, 0.0F };
+        auto layered = plain;
+        layered[value] = held;
+
+        const auto without = lit_surface(plain, 0U, from);
+        const auto with = lit_surface(layered, feature, from);
+
+        EXPECT_GT(without[0], 0U);
+        const int difference = std::abs(with[0] - without[0]) + std::abs(with[1] - without[1])
+            + std::abs(with[2] - without[2]);
+        EXPECT_GT(difference, 4) << static_cast<int>(with[0]) << ' ' << static_cast<int>(with[1]) << ' '
+                                 << static_cast<int>(with[2]);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Layers, MeshBufferSurfaceLayerTest,
+        ::testing::Values(
+            SurfaceLayerCase { 16, { 2.4F, 0.0F, 0.0F, 1.0F }, 1U },
+            SurfaceLayerCase { 16, { 1.5F, 0.0F, 0.0F, 0.0F }, 1U },
+            SurfaceLayerCase { 17, { 1.0F, 1.0F, 1.0F, 1.0F }, 2U },
+            SurfaceLayerCase { 19, { 0.0F, 0.2F, 0.9F, 0.0F }, 4U, { 0.8F, 0.0F, 0.25F } },
+            SurfaceLayerCase { 18, { 0.0F, 1.0F, 0.0F, 1.0F }, 8U },
+            SurfaceLayerCase { 20, { 1.0F, 1.0F, 1.0F, 1.0F }, 16U }));
 
     TEST_F(MeshBufferLayerTest, TheUvStreamTakesASlotOfItsOwnBesideStateFields)
     {
@@ -669,12 +740,10 @@ namespace {
         }
         release(mesh);
         mesh = make_square(std::move(data));
-        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+        auto values = LayerDraw::surface_values();
         values[0] = glm::vec4(1.0F);
         values[2] = { 0.0F, 1.0F, 0.0F, GetParam() ? 1.0F : 0.0F };
-        const auto surfaces = LayerTable::create({ { { LayerDraw::texel_image({ 255, 255, 255, 255 }),
-                                                         nullptr, nullptr, nullptr, nullptr, nullptr },
-            values } });
+        const auto surfaces = LayerTable::create({ { LayerDraw::surface_images({ LayerDraw::texel_image({ 255, 255, 255, 255 }) }), values } });
         ASSERT_NE(surfaces, nullptr);
         mesh->set_layer_table(surfaces);
         set_up_rendering("triangle_lit.frag.spv");

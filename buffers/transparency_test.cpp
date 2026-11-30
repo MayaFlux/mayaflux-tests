@@ -65,7 +65,8 @@ namespace {
         }
 
         std::shared_ptr<MeshBuffer> add_square(
-            float depth, const glm::vec4& color, const std::shared_ptr<LayerTable>& table = nullptr)
+            float depth, const glm::vec4& color, const std::shared_ptr<LayerTable>& table = nullptr,
+            const std::string& fragment = {})
         {
             auto square = std::make_shared<MeshBuffer>(transparency_square(depth, color));
             service->initialize_buffer(square);
@@ -76,6 +77,7 @@ namespace {
 
             MeshBuffer::RenderConfig config;
             config.target_images = { target };
+            config.fragment_shader = fragment;
             square->setup_rendering(config);
             root->add_child_buffer(square);
             squares.push_back(square);
@@ -85,13 +87,29 @@ namespace {
         /** A square of a blending material of one color. */
         std::shared_ptr<MeshBuffer> add_glass(float depth, const glm::vec4& color)
         {
-            std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+            auto values = LayerDraw::surface_values();
             values[0] = color;
             values[2] = { 0.0F, 1.0F, 2.0F, 0.0F };
-            auto table = LayerTable::create({ { std::vector<std::shared_ptr<Core::VKImage>>(6), values } });
+            auto table = LayerTable::create({ { LayerDraw::surface_images(), values } });
             EXPECT_NE(table, nullptr);
             EXPECT_TRUE(table->blends());
             return add_square(depth, glm::vec4(1.0F), table);
+        }
+
+        /** A white lit square that passes all light, tinted by a volume of one color. */
+        std::shared_ptr<MeshBuffer> add_pane(float depth, const glm::vec4& tint = glm::vec4(1.0F),
+            float thickness = 0.0F, std::optional<float> alpha = std::nullopt)
+        {
+            auto values = LayerDraw::surface_values();
+            values[0].a = alpha.value_or(1.0F);
+            values[2] = { 0.0F, 0.0F, alpha ? 2.0F : 0.0F, 0.0F };
+            values[15].w = 1.0F;
+            values[16] = { 1.5F, thickness, thickness, 0.0F };
+            values[20] = tint;
+            auto table = LayerTable::create({ { LayerDraw::surface_images(), values } });
+            EXPECT_NE(table, nullptr);
+            EXPECT_TRUE(table->transmits());
+            return add_square(depth, glm::vec4(1.0F), table, "triangle_lit.frag.spv");
         }
 
         std::array<uint8_t, 4> middle()
@@ -200,6 +218,63 @@ namespace {
         overlay->set_render_config(config);
 
         expect_color(middle(), 0, 255, 0);
+    }
+
+    TEST_F(TransparencyDrawTest, ASurfaceThatPassesLightShowsWhatIsBehindIt)
+    {
+        add_square(0.8F, k_blue);
+        add_pane(0.2F);
+
+        expect_color(middle(), 0, 0, 244);
+        expect_color(middle(), 0, 0, 244);
+    }
+
+    TEST_F(TransparencyDrawTest, WhatPassesLightSeesDrawsAddedAfterIt)
+    {
+        add_pane(0.2F);
+        add_square(0.8F, k_green);
+
+        expect_color(middle(), 0, 255, 0);
+    }
+
+    TEST_F(TransparencyDrawTest, TheVolumeOfASurfaceTintsWhatPassesThroughIt)
+    {
+        add_square(0.8F, glm::vec4(1.0F));
+        add_pane(0.2F, { 1.0F, 0.5F, 0.0F, 0.0F }, 0.01F);
+
+        const auto pixel = middle();
+
+        EXPECT_GT(pixel[0], 200);
+        EXPECT_NEAR(pixel[1], pixel[0] / 2, 12);
+        EXPECT_LT(pixel[2], 8);
+    }
+
+    TEST_F(TransparencyDrawTest, WhatPassesLightBehindAnOpaqueSurfaceIsHidden)
+    {
+        add_square(0.5F, k_blue);
+        add_pane(0.9F);
+
+        expect_color(middle(), 0, 0, 255);
+    }
+
+    TEST_F(TransparencyDrawTest, ATransparentSurfaceLiesOverOneThatPassesLight)
+    {
+        add_square(0.9F, k_blue);
+        add_pane(0.5F);
+        add_glass(0.3F, k_half_red);
+
+        const auto pixel = middle();
+
+        EXPECT_NEAR(pixel[0], 128, 5);
+        EXPECT_NEAR(pixel[2], 122, 8);
+    }
+
+    TEST_F(TransparencyDrawTest, TheTranslucentTexelsOfASurfaceThatPassesLightAreDrawnOnce)
+    {
+        add_square(0.8F, k_blue);
+        add_pane(0.2F, glm::vec4(1.0F), 0.0F, 0.5F);
+
+        expect_color(middle(), 0, 0, 127);
     }
 
     TEST_F(TransparencyDrawTest, ATransparentSurfaceAloneLiesOverTheClearColor)

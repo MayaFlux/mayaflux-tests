@@ -203,17 +203,16 @@ namespace {
         /** An imported surface table with a transformed, float base and separate metalness and roughness. */
         static std::shared_ptr<LayerTable> surface_table()
         {
-            std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+            auto values = LayerDraw::surface_values();
             values[0] = { 0.3F, 0.4F, 0.5F, 1.0F };
             values[2] = { 0.7F, 0.2F, 0.0F, 1.0F };
-            for (size_t position = 0; position < 6; ++position) {
-                values[3 + 2 * position] = { 1.0F, 0.0F, 0.0F, 1.0F };
-            }
             values[3] = { 2.0F, 0.5F, -1.0F, 3.0F };
             values[4] = { 0.125F, 0.25F, 0.0F, 0.0F };
             values[15] = { 0.5F, 0.25F, 0.0F, 0.0F };
-            return LayerTable::create({ { { bright_image(), nullptr, LayerDraw::texel_image({ 7, 0, 0, 255 }),
-                                              LayerDraw::texel_image({ 0, 9, 0, 255 }), nullptr, nullptr },
+            values[17] = { 1.0F, 1.0F, 1.0F, 0.5F };
+            return LayerTable::create({ { LayerDraw::surface_images({ bright_image(), nullptr,
+                                              LayerDraw::texel_image({ 7, 0, 0, 255 }),
+                                              LayerDraw::texel_image({ 0, 9, 0, 255 }) }),
                 values } });
         }
 

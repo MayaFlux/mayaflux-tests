@@ -1186,13 +1186,13 @@ namespace {
     TEST_P(MeshNetworkSurfaceGlowTest, EverySlotGivesOffItsEmissionUnlessUnlit)
     {
         const auto [fragment, unlit] = GetParam();
-        std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+        auto values = LayerDraw::surface_values();
         values[0] = { 0.0F, 0.0F, 0.0F, 1.0F };
         values[1] = { 0.0F, 0.5F, 0.0F, 0.5F };
         values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
         values[15] = { 1.0F, 1.0F, unlit ? 1.0F : 0.0F, 0.0F };
         attach_joint_and_two_meshes();
-        table = Buffers::LayerTable::create({ { std::vector<std::shared_ptr<Core::VKImage>>(6), values } });
+        table = Buffers::LayerTable::create({ { LayerDraw::surface_images(), values } });
         ASSERT_NE(table, nullptr);
         network->set_slot_entry(1, 0);
         if (!std::string_view(fragment).empty()) {
