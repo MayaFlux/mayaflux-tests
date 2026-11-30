@@ -11,6 +11,7 @@
 #include "MayaFlux/IO/Model/AssimpModelWriter.hpp"
 #include "MayaFlux/IO/Model/ModelReader.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshSkin.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
@@ -345,7 +346,8 @@ namespace {
             .metallic = 0.3F,
             .roughness = 0.6F,
             .emissive = { 1.0F, 2.0F, 3.0F },
-            .alpha = MeshAssemblyAlpha::Mask });
+            .alpha = MeshAssemblyAlpha::Mask,
+            .double_sided = true });
         const auto table = table_of(material);
         ASSERT_NE(table, nullptr);
 
@@ -359,6 +361,7 @@ namespace {
         EXPECT_EQ(surface->roughness, 0.6F);
         EXPECT_EQ(surface->emissive, glm::vec3(1.0F, 2.0F, 3.0F));
         EXPECT_EQ(surface->alpha, MeshAssemblyAlpha::Mask);
+        EXPECT_TRUE(surface->double_sided);
         const auto* maps = read->facets.get<MeshAssemblyMaps>();
         ASSERT_TRUE(maps && maps->base_color && maps->base_color->image);
         EXPECT_EQ(*maps->base_color->image->as_uint8(), *pixels.as_uint8());
@@ -439,6 +442,40 @@ namespace {
                     << writer.get_last_error();
             }
         }
+    }
+
+    TEST_F(ImportedTangentTest, AMorphTargetThatKeepsItsNormalsIsWrittenWithoutThem)
+    {
+        std::vector<Kakshya::MeshVertex> base(3);
+        base[1].position = { 1.0F, 0.0F, 0.0F };
+        base[2].position = { 0.0F, 1.0F, 0.0F };
+        auto raised = base;
+        for (auto& vertex : raised) {
+            vertex.position.z = 1.0F;
+        }
+        auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
+        const std::vector<uint32_t> indices { 0, 1, 2 };
+        Kakshya::MeshAssemblySource source {
+            .geometry = Kakshya::MeshData::from_vertices(base, std::span<const uint32_t>(indices)).value(),
+            .name = "tri"
+        };
+        source.facets.set(Kakshya::MeshMorphTargets { { "raised", raised } });
+        const auto held = assembly->add_source(std::move(source));
+        std::ignore = assembly->add_placement({ .name = "tri", .source = held });
+        const auto path = (std::filesystem::current_path() / "morph.gltf").string();
+        IO::AssimpModelWriter writer;
+
+        ASSERT_TRUE(writer.write(path, std::shared_ptr<const Kakshya::MeshAssemblyContainer>(assembly)))
+            << writer.get_last_error();
+
+        std::ifstream file(path);
+        const std::string written { std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>() };
+        const auto targets = written.find("\"targets\"");
+        ASSERT_NE(targets, std::string::npos);
+        const std::string listed = written.substr(targets, written.find(']', targets) - targets);
+        EXPECT_NE(listed.find("POSITION"), std::string::npos) << listed;
+        EXPECT_EQ(listed.find("NORMAL"), std::string::npos) << listed;
+        EXPECT_EQ(listed.find("TANGENT"), std::string::npos) << listed;
     }
 
     class ImportedTexturePlaceTest

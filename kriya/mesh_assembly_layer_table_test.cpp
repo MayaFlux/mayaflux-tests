@@ -6,6 +6,7 @@
 #include "MayaFlux/Buffers/Network/InstanceNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyMotionFrames.hpp"
 #include "MayaFlux/Kriya/Realization/MeshAssemblyRealization.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
@@ -125,6 +126,69 @@ namespace {
             }
         }
         EXPECT_GT(instanced, 0U);
+    }
+
+    /** Row 0 a group that is hidden, rows 1 and 2 under it, row 2 shown again by its own entry, row 3 apart. */
+    std::shared_ptr<Kakshya::MeshAssemblyContainer> hidden_assembly(bool keyed = false)
+    {
+        auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
+        const auto shape = Kakshya::MeshData::from_positions(
+            std::vector<glm::vec3> { { 0.0F, 0.0F, 0.0F }, { 1.0F, 0.0F, 0.0F }, { 0.0F, 1.0F, 0.0F } },
+            std::vector<uint32_t> { 0, 1, 2 })
+                               .value();
+        const auto wall = assembly->add_source({ .geometry = shape, .name = "wall" });
+        const auto group = assembly->add_placement({ .name = "group" }).value();
+        std::ignore = assembly->add_placement({ .name = "under", .parent = group, .source = wall });
+        std::ignore = assembly->add_placement({ .name = "again", .parent = group, .source = wall });
+        std::ignore = assembly->add_placement({ .name = "apart", .source = wall });
+
+        Kakshya::MeshAssemblyVisibility visibility;
+        visibility.entries.push_back({ .row = group, .visible = false, .keys = {} });
+        if (keyed) {
+            visibility.entries.back().keys = Kinesis::TimedValues<float>::create({
+                .times = *Kinesis::TimeSampling::acyclic({ 0.0, 1.0 }),
+                .values = { 0.0F, 1.0F },
+                .default_mode = Kinesis::KeyInterpolation::Step });
+        }
+        visibility.entries.push_back({ .row = 2, .visible = true, .keys = {} });
+        auto facets = assembly->get_data().facets;
+        facets.set(std::move(visibility));
+        assembly->set_facets(std::move(facets));
+        return assembly;
+    }
+
+    TEST(AssemblyVisibilityTest, ARowWithoutAnEntryTakesItsNearestAncestors)
+    {
+        EXPECT_EQ(hidden_assembly()->hidden_rows(), (std::vector<uint8_t> { 1, 1, 0, 0 }));
+    }
+
+    TEST(AssemblyVisibilityTest, KeyedVisibilityIsReadAtItsTimeAndTheFirstShotWithoutOne)
+    {
+        const auto assembly = hidden_assembly(true);
+
+        EXPECT_EQ(assembly->hidden_rows(), (std::vector<uint8_t> { 1, 1, 0, 0 }));
+        EXPECT_EQ(assembly->hidden_rows(2.0), (std::vector<uint8_t> { 0, 0, 0, 0 }));
+    }
+
+    TEST(AssemblyVisibilityTest, ARealizationAndItsSinkShowOnlyWhatTheFrameShows)
+    {
+        const auto assembly = hidden_assembly();
+        const auto realized = MeshAssemblyRealization::create(assembly);
+        ASSERT_NE(realized, nullptr);
+        const auto& network = realized->parts().front().network;
+        ASSERT_NE(network, nullptr);
+        ASSERT_EQ(network->slot_count(), 3U);
+        EXPECT_FALSE(network->get_slot(0).visible);
+        EXPECT_TRUE(network->get_slot(1).visible);
+        EXPECT_TRUE(network->get_slot(2).visible);
+
+        auto frame = Kakshya::resolve_world(*assembly, assembly->local_transforms());
+        frame.hidden = { 0, 0, 0, 1 };
+        realized->placement_sink()(std::make_shared<const Kakshya::MeshAssemblyLocals>(std::move(frame)), {});
+
+        EXPECT_TRUE(network->get_slot(0).visible);
+        EXPECT_FALSE(network->get_slot(2).visible);
+        EXPECT_TRUE(network->get_slot(2).dirty);
     }
 
 } // namespace

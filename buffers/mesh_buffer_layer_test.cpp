@@ -480,5 +480,46 @@ namespace {
         ::testing::Values(std::pair { 0U, false }, std::pair { 3U, false },
             std::pair { 0U, true }, std::pair { 3U, true }));
 
+    /** A light in front of a square whose normal points away, double sided or not. */
+    class MeshBufferSurfaceSideTest
+        : public MeshBufferLayerTest,
+          public ::testing::WithParamInterface<bool> { };
+
+    TEST_P(MeshBufferSurfaceSideTest, OnlyADoubleSidedSurfaceTurnsItsNormalToTheViewer)
+    {
+        auto data = blue_square();
+        auto& bytes = std::get<std::vector<uint8_t>>(data.vertex_variant);
+        for (size_t at = 0; at + sizeof(Kakshya::MeshVertex) <= bytes.size(); at += sizeof(Kakshya::MeshVertex)) {
+            const glm::vec3 away(0.0F, 0.0F, -1.0F);
+            std::memcpy(bytes.data() + at + offsetof(Kakshya::MeshVertex, normal), &away, sizeof(away));
+        }
+        release(mesh);
+        mesh = make_square(std::move(data));
+        std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+        values[0] = glm::vec4(1.0F);
+        values[2] = { 0.0F, 1.0F, 0.0F, GetParam() ? 1.0F : 0.0F };
+        const auto surfaces = LayerTable::create({ { { LayerDraw::texel_image({ 255, 255, 255, 255 }),
+                                                         nullptr, nullptr, nullptr, nullptr, nullptr },
+            values } });
+        ASSERT_NE(surfaces, nullptr);
+        mesh->set_layer_table(surfaces);
+        set_up_rendering("triangle_lit.frag.spv");
+        Nexus::InfluenceBlock influence;
+        influence.position = { 0.0F, 0.0F, 1.0F };
+        influence.intensity = 3.0F;
+        influence.radius = 20.0F;
+        Nexus::bind_influence_block(mesh->get_render_processor())(influence);
+
+        const auto middle = middle_after_a_cycle();
+
+        if (GetParam()) {
+            EXPECT_GT(middle[1], 60U);
+        } else {
+            EXPECT_LT(middle[1], 20U);
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Sides, MeshBufferSurfaceSideTest, ::testing::Bool());
+
 } // namespace
 } // namespace MayaFlux::Test
