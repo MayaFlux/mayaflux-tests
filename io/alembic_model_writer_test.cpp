@@ -204,7 +204,10 @@ TEST_F(AlembicModelWriterTest, MaterialsAndFaceSetsComeBack)
     material.facets.set(Kakshya::MeshAssemblySurface {
         .base_color = glm::vec4(0.5F, 0.25F, 0.125F, 1.0F), .metallic = 0.75F, .double_sided = true });
     material.facets.set(Kakshya::MeshAssemblyMaps {
-        .base_color = Kakshya::MeshAssemblyTexture { .path = "paint.png", .wrap_u = Kakshya::MeshAssemblyWrap::Clamp } });
+        .base_color = Kakshya::MeshAssemblyTexture { .path = "paint.png",
+            .wrap_u = Kakshya::MeshAssemblyWrap::Clamp,
+            .mag_filter = Kakshya::MeshAssemblyFilter::Nearest,
+            .mip_filter = Kakshya::MeshAssemblyMipFilter::None } });
     material.facets.set(Kakshya::MeshAssemblyProperties {
         .entries = { { .key = "gloss", .value = std::vector<float> { 3.0F } } } });
     const auto painted = assembly->add_material(std::move(material));
@@ -232,6 +235,9 @@ TEST_F(AlembicModelWriterTest, MaterialsAndFaceSetsComeBack)
     const auto* maps = held.facets.get<Kakshya::MeshAssemblyMaps>();
     ASSERT_NE(maps, nullptr);
     EXPECT_EQ(maps->base_color->wrap_u, Kakshya::MeshAssemblyWrap::Clamp);
+    EXPECT_EQ(maps->base_color->mag_filter, Kakshya::MeshAssemblyFilter::Nearest);
+    EXPECT_FALSE(maps->base_color->min_filter.has_value());
+    EXPECT_EQ(maps->base_color->mip_filter, Kakshya::MeshAssemblyMipFilter::None);
     const auto* properties = held.facets.get<Kakshya::MeshAssemblyProperties>();
     ASSERT_NE(properties, nullptr);
     ASSERT_EQ(properties->entries.size(), 1U);
