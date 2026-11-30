@@ -126,7 +126,7 @@ namespace {
 
     TEST_F(GpuFieldOperatorTest, ReportsStrideInWords)
     {
-        EXPECT_EQ(op.query_state("stride_words"), 17.0);
+        EXPECT_EQ(op.query_state("stride_words"), 18.0);
     }
 
     TEST_F(GpuFieldOperatorTest, ReportsBindingCountThroughQueryState)

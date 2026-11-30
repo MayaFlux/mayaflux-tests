@@ -817,7 +817,7 @@ namespace {
 
     void expect_vertex_columns(const IO::SpatialSample& sample)
     {
-        for (const auto* name : { "color", "scalar", "uv", "normal", "tangent", "cluster" }) {
+        for (const auto* name : { "color", "scalar", "uv", "normal", "tangent", "group", "cluster" }) {
             const auto* found = find_attribute(sample, name);
             ASSERT_NE(found, nullptr) << name;
             EXPECT_EQ(found->scope, Kakshya::SpatialScope::Varying) << name;

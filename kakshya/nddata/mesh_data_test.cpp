@@ -21,7 +21,7 @@ namespace {
     using Kakshya::RegionGroup;
     using Kakshya::VertexLayout;
 
-    constexpr size_t k_stride = 68;
+    constexpr size_t k_stride = 72;
 
     std::vector<uint8_t> make_vertices(size_t count, uint32_t stride = k_stride)
     {
@@ -1007,7 +1007,7 @@ namespace {
         EXPECT_TRUE(mesh->is_valid());
         EXPECT_EQ(mesh->vertex_count(), 4U);
         EXPECT_EQ(mesh->face_count(), 2U);
-        EXPECT_EQ(mesh->layout.stride_bytes, 68U);
+        EXPECT_EQ(mesh->layout.stride_bytes, 72U);
         EXPECT_EQ(triangles_of(*mesh), k_square_triangles);
         const auto vertex = vertex_at(*mesh, 2);
         EXPECT_EQ(vertex.position, positions[2]);

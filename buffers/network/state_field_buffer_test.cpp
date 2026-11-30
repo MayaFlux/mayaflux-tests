@@ -42,7 +42,7 @@ namespace {
     } // namespace fields
 
     constexpr uint32_t k_state_field_buffer_records = 64;
-    constexpr uint32_t k_state_field_buffer_stride_words = 17;
+    constexpr uint32_t k_state_field_buffer_stride_words = 18;
     constexpr float k_state_field_buffer_cell_size = 0.5F;
 
     /**

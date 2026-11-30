@@ -129,7 +129,7 @@ TEST(FormaPlotWaveformTest, SpecDeclaresALineStripAndItsCapacityArithmetic)
     const auto spec = Plot::Series {}.y(Role::SPATIAL_Y).as_waveform().done();
 
     EXPECT_EQ(spec.topology, Portal::Graphics::PrimitiveTopology::LINE_STRIP);
-    EXPECT_EQ(spec.capacity_for(10), 12U * 68U);
+    EXPECT_EQ(spec.capacity_for(10), 12U * 72U);
 }
 
 TEST(FormaPlotWaveformTest, AnExplicitXSeriesProvidesTheSamplePositions)
@@ -333,7 +333,7 @@ TEST(FormaPlotScatterTest, SpecDeclaresAPointListAndItsCapacityArithmetic)
     const auto spec = Plot::Series {}.y(Role::SPATIAL_Y).as_scatter().done();
 
     EXPECT_EQ(spec.topology, Portal::Graphics::PrimitiveTopology::POINT_LIST);
-    EXPECT_EQ(spec.capacity_for(7), 7U * 68U);
+    EXPECT_EQ(spec.capacity_for(7), 7U * 72U);
 }
 
 // =============================================================================
@@ -389,7 +389,7 @@ TEST(FormaPlotBarsTest, SpecDeclaresATriangleListAndItsCapacityArithmetic)
     const auto spec = Plot::Series {}.y(Role::SPATIAL_Y).as_bars().done();
 
     EXPECT_EQ(spec.topology, Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST);
-    EXPECT_EQ(spec.capacity_for(4), 4U * 6U * 68U);
+    EXPECT_EQ(spec.capacity_for(4), 4U * 6U * 72U);
 }
 
 // =============================================================================
@@ -512,7 +512,7 @@ TEST(FormaPlotFilledWaveformTest, SpecDeclaresATriangleStripAndItsCapacityArithm
     const auto spec = Plot::Series {}.y(Role::SPATIAL_Y).as_filled_waveform().done();
 
     EXPECT_EQ(spec.topology, Portal::Graphics::PrimitiveTopology::TRIANGLE_STRIP);
-    EXPECT_EQ(spec.capacity_for(10), 10U * 2U * 68U + 128U);
+    EXPECT_EQ(spec.capacity_for(10), 10U * 2U * 72U + 128U);
 }
 
 // =============================================================================

@@ -155,9 +155,9 @@ namespace {
         EXPECT_STREQ(op->get_vertex_type_name(), GetParam().type_name);
         EXPECT_EQ(op->get_vertex_count(), 5U);
         EXPECT_EQ(op->get_point_count(), 5U);
-        EXPECT_EQ(op->get_vertex_layout().stride_bytes, 68U);
+        EXPECT_EQ(op->get_vertex_layout().stride_bytes, 72U);
         EXPECT_EQ(op->get_vertex_layout().vertex_count, 5U);
-        EXPECT_EQ(op->get_vertex_data().size(), 5U * 68U);
+        EXPECT_EQ(op->get_vertex_data().size(), 5U * 72U);
     }
 
     TEST_P(FieldOperatorVertexKindTest, InitializeMarksDirtyAndKeepsTheSourceBytes)

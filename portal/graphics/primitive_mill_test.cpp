@@ -182,7 +182,8 @@ namespace {
             PrimitiveMillFormatCase { "TextureCoords", DataModality::TEXTURE_COORDS_2D, vk::Format::eR32G32Sfloat },
             PrimitiveMillFormatCase { "Audio", DataModality::AUDIO_1D, vk::Format::eR64Sfloat },
             PrimitiveMillFormatCase { "Spectral", DataModality::SPECTRAL_2D, vk::Format::eR32G32Sfloat },
-            PrimitiveMillFormatCase { "Scalar", DataModality::SCALAR_F32, vk::Format::eR32Sfloat }),
+            PrimitiveMillFormatCase { "Scalar", DataModality::SCALAR_F32, vk::Format::eR32Sfloat },
+            PrimitiveMillFormatCase { "UnsignedScalar", DataModality::SCALAR_U32, vk::Format::eR32Uint }),
         [](const ::testing::TestParamInfo<PrimitiveMillFormatCase>& info) { return std::string(info.param.name); });
 
     MAYAFLUX_TEST_WITH(TEST, VertexLayoutTranslatorTest, TranslateGivesOneBindingAndOneAttributePerAttributeInOrder, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
@@ -225,7 +226,7 @@ namespace {
         EXPECT_EQ(VertexLayoutTranslator::get_modality_size_bytes(DataModality::TEXTURE_COORDS_2D), 8U);
         EXPECT_EQ(VertexLayoutTranslator::get_modality_size_bytes(DataModality::SCALAR_F32), 4U);
         EXPECT_EQ(VertexLayoutTranslator::get_modality_size_bytes(DataModality::AUDIO_1D), 8U);
-        EXPECT_EQ(VertexLayoutTranslator::get_modality_size_bytes(DataModality::VERTICES_3D), 68U);
+        EXPECT_EQ(VertexLayoutTranslator::get_modality_size_bytes(DataModality::VERTICES_3D), 72U);
     }
 
     MAYAFLUX_TEST_WITH(TEST, VertexLayoutTranslatorTest, DescriptionsNameTheAttributeShape, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))

@@ -848,9 +848,10 @@ namespace {
         const auto layout = buffer->get_vertex_layout();
         ASSERT_TRUE(layout.has_value());
         EXPECT_EQ(layout->stride_bytes, sizeof(MeshVertex) + 2 * sizeof(float));
-        ASSERT_EQ(layout->attributes.size(), 8U);
-        EXPECT_EQ(layout->attributes[6].offset_in_vertex, sizeof(MeshVertex));
-        EXPECT_EQ(layout->attributes[7].offset_in_vertex, sizeof(MeshVertex) + sizeof(float));
+        ASSERT_EQ(layout->attributes.size(), 9U);
+        EXPECT_EQ(layout->attributes[6].offset_in_vertex, offsetof(MeshVertex, group));
+        EXPECT_EQ(layout->attributes[7].offset_in_vertex, sizeof(MeshVertex));
+        EXPECT_EQ(layout->attributes[8].offset_in_vertex, sizeof(MeshVertex) + sizeof(float));
         EXPECT_EQ(layout->vertex_count, 6U);
 
         struct MilledSourceVertex {

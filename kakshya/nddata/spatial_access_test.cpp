@@ -112,6 +112,26 @@ namespace {
         EXPECT_EQ(records[1].tangent, glm::vec4(1, 0, 0, 1));
     }
 
+    TEST(SpatialAccessTest, AGroupAttributeReachesEveryVertexAndItsAbsenceGivesTheConfigsGroup)
+    {
+        auto config = distinct_defaults();
+        config.default_group = 11;
+        auto frame = points(2);
+
+        const auto bare = Kakshya::as_spatial_vertex_access(frame, config);
+        ASSERT_TRUE(bare.has_value());
+        EXPECT_EQ(records_of(*bare)[1].group, 11U);
+
+        frame.attributes.push_back(attribute<uint32_t>("group", SpatialScope::Varying, { 2U, 4000000000U }));
+        const auto grouped = Kakshya::as_spatial_vertex_access(frame, config);
+
+        ASSERT_TRUE(grouped.has_value());
+        const auto records = records_of(*grouped);
+        EXPECT_EQ(records[0].group, 2U);
+        EXPECT_EQ(records[1].group, 4000000000U);
+        EXPECT_EQ(records[0].tangent, glm::vec4(config.default_tangent, 1.0F));
+    }
+
     TEST(SpatialAccessTest, ThreeComponentColourAndTangentCompleteToFour)
     {
         auto frame = points(1);

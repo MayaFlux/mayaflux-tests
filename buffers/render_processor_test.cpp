@@ -510,7 +510,7 @@ void main() { color = texture(tex, vec2(0.5)); }
 
     MAYAFLUX_TEST_WITH(TEST_F, RenderProcessorPresentationTest, TriangulationStateSpecializesEachCreatedPipeline, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::display, ::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_present>() }))
     {
-        prepare_draw(k_plain_vertex, true, 0, k_specialized_fragment, 3 * 68);
+        prepare_draw(k_plain_vertex, true, 0, k_specialized_fragment, 3 * 72);
         auto layout = Kakshya::VertexLayout::for_points();
         layout.vertex_count = 3;
         child->set_vertex_layout(layout);

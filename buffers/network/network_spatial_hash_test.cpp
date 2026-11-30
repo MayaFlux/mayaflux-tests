@@ -16,7 +16,7 @@ namespace {
         EXPECT_EQ(config.cell_count(), 64U);
         EXPECT_EQ(config.cell_size, k_cell);
         EXPECT_EQ(config.particle_count, k_particles);
-        EXPECT_EQ(config.stride_words, 17U);
+        EXPECT_EQ(config.stride_words, 18U);
         EXPECT_EQ(config.position_word_offset, 0U);
     }
 

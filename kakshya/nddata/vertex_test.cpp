@@ -24,7 +24,7 @@ namespace {
     using Kakshya::VertexInsertion;
     using Kakshya::VertexLayout;
 
-    constexpr size_t k_record = 68;
+    constexpr size_t k_record = 72;
 
     float read_float(const void* base, size_t offset)
     {
@@ -72,8 +72,8 @@ namespace {
     {
         const VertexLayout& layout = GetParam().layout;
 
-        EXPECT_EQ(layout.stride_bytes, 68U);
-        ASSERT_EQ(layout.attributes.size(), 6U);
+        EXPECT_EQ(layout.stride_bytes, 72U);
+        ASSERT_EQ(layout.attributes.size(), 7U);
 
         EXPECT_EQ(layout.attributes[0].component_modality, DataModality::VERTEX_POSITIONS_3D);
         EXPECT_EQ(layout.attributes[0].offset_in_vertex, 0U);
@@ -88,6 +88,9 @@ namespace {
         EXPECT_EQ(layout.attributes[4].offset_in_vertex, 40U);
         EXPECT_EQ(layout.attributes[5].component_modality, DataModality::VERTEX_TANGENTS_4D);
         EXPECT_EQ(layout.attributes[5].offset_in_vertex, 52U);
+        EXPECT_EQ(layout.attributes[6].component_modality, DataModality::SCALAR_U32);
+        EXPECT_EQ(layout.attributes[6].offset_in_vertex, 68U);
+        EXPECT_EQ(layout.attributes[6].name, "group");
     }
 
     TEST_P(VertexLayoutFactoryTest, StartsWithoutVertices)
@@ -99,7 +102,7 @@ namespace {
     {
         const VertexLayout& layout = GetParam().layout;
 
-        EXPECT_EQ(layout.attributes.back().offset_in_vertex + sizeof(glm::vec4), layout.stride_bytes);
+        EXPECT_EQ(layout.attributes.back().offset_in_vertex + sizeof(uint32_t), layout.stride_bytes);
     }
 
     INSTANTIATE_TEST_SUITE_P(Factories, VertexLayoutFactoryTest,
@@ -233,10 +236,10 @@ namespace {
 
     TEST(VertexFormatsTest, VertexTypesShareTheCanonicalSize)
     {
-        EXPECT_EQ(sizeof(Vertex), 68U);
-        EXPECT_EQ(sizeof(PointVertex), 68U);
-        EXPECT_EQ(sizeof(LineVertex), 68U);
-        EXPECT_EQ(sizeof(MeshVertex), 68U);
+        EXPECT_EQ(sizeof(Vertex), 72U);
+        EXPECT_EQ(sizeof(PointVertex), 72U);
+        EXPECT_EQ(sizeof(LineVertex), 72U);
+        EXPECT_EQ(sizeof(MeshVertex), 72U);
     }
 
     TEST(VertexFormatsTest, LayoutIsDeducedFromTheVertexType)
@@ -249,10 +252,10 @@ namespace {
 
     TEST(VertexFormatsTest, DeducedLayoutsCoverEveryAttributeOfTheirType)
     {
-        EXPECT_EQ(Kakshya::vertex_layout_for<PointVertex>().attributes.size(), 6U);
-        EXPECT_EQ(Kakshya::vertex_layout_for<LineVertex>().attributes.size(), 6U);
-        EXPECT_EQ(Kakshya::vertex_layout_for<MeshVertex>().attributes.size(), 6U);
-        EXPECT_EQ(Kakshya::vertex_layout_for<Vertex>().attributes.size(), 6U);
+        EXPECT_EQ(Kakshya::vertex_layout_for<PointVertex>().attributes.size(), 7U);
+        EXPECT_EQ(Kakshya::vertex_layout_for<LineVertex>().attributes.size(), 7U);
+        EXPECT_EQ(Kakshya::vertex_layout_for<MeshVertex>().attributes.size(), 7U);
+        EXPECT_EQ(Kakshya::vertex_layout_for<Vertex>().attributes.size(), 7U);
     }
 
     TEST(VertexFormatsTest, DefaultVertexIsWhiteOpaqueZUpWithXTangent)
@@ -286,6 +289,62 @@ namespace {
         EXPECT_EQ(mid.color, v.color);
         EXPECT_EQ(mid.normal, v.normal);
         EXPECT_EQ(mid.tangent, v.tangent);
+    }
+
+    TEST(VertexFormatsTest, VerticesBelongToTheFirstGroupUnlessTold)
+    {
+        EXPECT_EQ(Vertex {}.group, 0U);
+        EXPECT_EQ(PointVertex {}.group, 0U);
+        EXPECT_EQ(LineVertex {}.group, 0U);
+        EXPECT_EQ(MeshVertex {}.group, 0U);
+    }
+
+    TEST(VertexFormatsTest, EveryProjectionKeepsTheGroup)
+    {
+        Vertex v {};
+        v.group = 0xFFFF0007U;
+
+        EXPECT_EQ(Kakshya::to_point_vertex(v).group, v.group);
+        EXPECT_EQ(Kakshya::to_line_vertex(v).group, v.group);
+        EXPECT_EQ(Kakshya::to_mesh_vertex(v).group, v.group);
+    }
+
+    TEST(VertexAccessGroupTest, TheSeventhChannelIsTheGroupAndItsDefaultComesFromTheConfig)
+    {
+        std::vector<DataVariant> channels { std::vector<glm::vec3> { { 1, 2, 3 }, { 4, 5, 6 } } };
+        VertexAccessConfig config;
+        config.default_group = 9;
+
+        const auto defaulted = Kakshya::as_point_vertex_access(channels, config);
+        ASSERT_TRUE(defaulted.has_value());
+        EXPECT_EQ(read_vec<uint32_t>(defaulted->data_ptr, 68), 9U);
+        EXPECT_EQ(read_vec<uint32_t>(defaulted->data_ptr, k_record + 68), 9U);
+
+        channels.emplace_back(std::vector<glm::vec4>(2, glm::vec4(1.0F)));
+        channels.emplace_back(std::vector<float>(2, 1.0F));
+        channels.emplace_back(std::vector<glm::vec2>(2));
+        channels.emplace_back(std::vector<glm::vec3>(2, glm::vec3(0, 0, 1)));
+        channels.emplace_back(std::vector<glm::vec4>(2, glm::vec4(1, 0, 0, 1)));
+        channels.emplace_back(std::vector<uint32_t> { 3U, 4000000000U });
+
+        const auto given = Kakshya::as_line_vertex_access(channels, config);
+        ASSERT_TRUE(given.has_value());
+        EXPECT_EQ(read_vec<uint32_t>(given->data_ptr, 68), 3U);
+        EXPECT_EQ(read_vec<uint32_t>(given->data_ptr, k_record + 68), 4000000000U);
+    }
+
+    TEST(VertexInsertionGroupTest, TheGroupComesBackAsUnsignedIntegers)
+    {
+        auto vertices = sample_vertices();
+        vertices[0].group = 5;
+        vertices[1].group = 0x80000001U;
+        std::vector<DataVariant> channels;
+        VertexInsertion insertion(channels);
+
+        ASSERT_TRUE(insertion.insert_interleaved(bytes_of(vertices), VertexLayout::for_meshes()));
+
+        ASSERT_EQ(channels.size(), 7U);
+        EXPECT_EQ(std::get<std::vector<uint32_t>>(channels[6]), (std::vector<uint32_t> { 5U, 0x80000001U }));
     }
 
     TEST(VertexFormatsTest, PointProjectionHasADefaultSizeRange)
@@ -624,7 +683,7 @@ namespace {
     TEST(VertexInsertionDecodeTest, NoAttributesCannotBeDecoded)
     {
         VertexLayout layout;
-        layout.stride_bytes = 68;
+        layout.stride_bytes = 72;
 
         EXPECT_FALSE(VertexInsertion::can_decode(layout));
     }
@@ -653,7 +712,7 @@ namespace {
 
         ASSERT_TRUE(insertion.insert_interleaved(bytes_of(vertices), VertexLayout::for_meshes()));
 
-        ASSERT_EQ(channels.size(), 6U);
+        ASSERT_EQ(channels.size(), 7U);
         const auto& positions = std::get<std::vector<glm::vec3>>(channels[0]);
         const auto& colors = std::get<std::vector<glm::vec4>>(channels[1]);
         const auto& weights = std::get<std::vector<float>>(channels[2]);
@@ -682,8 +741,8 @@ namespace {
 
         EXPECT_EQ(insertion.vertex_count(), 2U);
         EXPECT_EQ(insertion.layout().vertex_count, 2U);
-        EXPECT_EQ(insertion.layout().stride_bytes, 68U);
-        EXPECT_EQ(insertion.layout().attributes.size(), 6U);
+        EXPECT_EQ(insertion.layout().stride_bytes, 72U);
+        EXPECT_EQ(insertion.layout().attributes.size(), 7U);
     }
 
     TEST(VertexInsertionTest, VertexCountComesFromTheBytesNotTheLayout)
@@ -706,7 +765,7 @@ namespace {
 
         ASSERT_TRUE(insertion.insert_interleaved(bytes_of({ sample_vertices()[0] }), VertexLayout::for_meshes()));
 
-        EXPECT_EQ(channels.size(), 6U);
+        EXPECT_EQ(channels.size(), 7U);
         EXPECT_EQ(std::get<std::vector<glm::vec3>>(channels[0]).size(), 1U);
         EXPECT_EQ(insertion.vertex_count(), 1U);
     }
@@ -774,7 +833,7 @@ namespace {
 
         EXPECT_FALSE(insertion.insert_interleaved(bytes_of(sample_vertices()), bad));
 
-        EXPECT_EQ(channels.size(), 6U);
+        EXPECT_EQ(channels.size(), 7U);
         EXPECT_EQ(insertion.vertex_count(), 2U);
     }
 
@@ -821,7 +880,7 @@ namespace {
         for (const VertexLayout& layout : { VertexLayout::for_points(), VertexLayout::for_lines(), VertexLayout::for_meshes() }) {
             ASSERT_TRUE(insertion.insert_interleaved(bytes, layout));
 
-            ASSERT_EQ(channels.size(), 6U);
+            ASSERT_EQ(channels.size(), 7U);
             EXPECT_TRUE(std::holds_alternative<std::vector<glm::vec3>>(channels[0]));
             EXPECT_TRUE(std::holds_alternative<std::vector<glm::vec4>>(channels[1]));
             EXPECT_TRUE(std::holds_alternative<std::vector<float>>(channels[2]));
@@ -838,7 +897,7 @@ namespace {
 
         ASSERT_TRUE(insertion.insert_interleaved(std::vector<uint8_t>(k_record, 0), VertexLayout::for_raw()));
 
-        EXPECT_EQ(channels.size(), 6U);
+        EXPECT_EQ(channels.size(), 7U);
     }
 
     // ---------------------------------------------------------------------

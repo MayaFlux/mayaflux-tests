@@ -38,7 +38,7 @@ namespace {
     } // namespace fields
 
     constexpr uint32_t k_network_field_wiring_count = 64;
-    constexpr size_t k_stride_words = 17;
+    constexpr size_t k_stride_words = 18;
 
     std::string name_of(const std::shared_ptr<Buffers::BufferProcessor>& processor)
     {
