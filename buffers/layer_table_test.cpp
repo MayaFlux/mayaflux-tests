@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
+#include "../support/dds_support.hpp"
 #include "../support/layer_draw_support.hpp"
 #include "../support/vulkan_test_support.hpp"
 
@@ -126,20 +127,77 @@ namespace {
         }
     }
 
-    TEST_F(LayerTableTest, AnArrayTakesItsLargestSourceUnlessCapped)
+    TEST_F(LayerTableTest, EachSizeGetsItsOwnArrayUnlessCappedTogether)
     {
         const auto small = solid(2, { 1, 0, 0, 255 });
         const auto large = solid(8, { 2, 0, 0, 255 });
 
         const auto whole = LayerTable::create({ { { small }, {} }, { { large }, {} } });
         ASSERT_NE(whole, nullptr);
-        EXPECT_EQ(whole->arrays()[0]->get_width(), 8U);
-        EXPECT_EQ(whole->arrays()[0]->get_height(), 8U);
+        EXPECT_EQ(whole->arrays()[0]->get_width(), 2U);
+        EXPECT_EQ(whole->arrays()[1]->get_width(), 8U);
+        EXPECT_EQ(whole->location(1, 0), (std::pair<uint32_t, uint32_t> { 1, 0 }));
 
-        const auto capped = LayerTable::create({ { { small }, {} }, { { large }, {} } }, 4);
+        const auto capped = LayerTable::create({ { { small }, {} }, { { large }, {} } }, 2);
         ASSERT_NE(capped, nullptr);
-        EXPECT_EQ(capped->arrays()[0]->get_width(), 4U);
-        EXPECT_EQ(capped->arrays()[0]->get_height(), 4U);
+        EXPECT_EQ(capped->arrays()[0]->get_width(), 2U);
+        EXPECT_EQ(capped->location(1, 0), (std::pair<uint32_t, uint32_t> { 0, 1 }));
+    }
+
+    TEST_F(LayerTableTest, MoreSizesThanArraysShareOneArrayAtTheLargest)
+    {
+        std::vector<LayerTable::Entry> entries;
+        for (uint32_t extent = 1; extent <= LayerTable::k_arrays + 1; ++extent) {
+            entries.push_back({ { solid(extent, { 1, 0, 0, 255 }) }, {} });
+        }
+
+        const auto table = LayerTable::create(entries);
+        ASSERT_NE(table, nullptr);
+        EXPECT_EQ(table->arrays()[0]->get_width(), LayerTable::k_arrays + 1);
+        EXPECT_EQ(table->arrays()[0]->get_array_layers(), LayerTable::k_arrays + 1);
+    }
+
+    TEST_F(LayerTableTest, AnArrayHoldsAFullMipChain)
+    {
+        const auto table = LayerTable::create({ { { solid(8, { 9, 9, 9, 255 }) }, {} } });
+        ASSERT_NE(table, nullptr);
+        EXPECT_EQ(table->arrays()[0]->get_mip_levels(), 4U);
+    }
+
+    TEST_F(LayerTableTest, BlockCompressedSourcesAreCopiedWithTheirLevels)
+    {
+        if (!loom().supports_block_compression()) {
+            GTEST_SKIP() << "the device samples no BC formats";
+        }
+        const auto file = bc1_file(8, 8, { 0xF800, 0xF800, 0xF800, 0xF800 });
+        const auto source = loom().create_2d(8, 8, ImageFormat::BC1, file.data() + 128, 4);
+        ASSERT_NE(source, nullptr);
+
+        const auto table = LayerTable::create({ { { source }, {} } });
+        ASSERT_NE(table, nullptr);
+        EXPECT_EQ(table->arrays()[0]->get_format(), source->get_format());
+        EXPECT_EQ(table->arrays()[0]->get_mip_levels(), 4U);
+
+        const auto pixels = table->download_image(0, 0);
+        ASSERT_TRUE(pixels.has_value());
+        ASSERT_NE(pixels->as_uint8(), nullptr);
+        EXPECT_EQ((*pixels->as_uint8())[0], 255U);
+        EXPECT_EQ((*pixels->as_uint8())[1], 0U);
+    }
+
+    TEST_F(LayerTableTest, ABlockCompressedSourceOverTheCapIsDecompressed)
+    {
+        if (!loom().supports_block_compression()) {
+            GTEST_SKIP() << "the device samples no BC formats";
+        }
+        const auto file = bc1_file(8, 8, { 0x07E0 });
+        const auto source = loom().create_2d(8, 8, ImageFormat::BC1, file.data() + 128);
+        ASSERT_NE(source, nullptr);
+
+        const auto table = LayerTable::create({ { { source }, {} } }, 4);
+        ASSERT_NE(table, nullptr);
+        EXPECT_EQ(table->arrays()[0]->get_format(), vk::Format::eR8G8B8A8Unorm);
+        EXPECT_EQ(table->arrays()[0]->get_width(), 4U);
     }
 
     TEST_F(LayerTableTest, EachLayerHoldsItsSourcePixels)
