@@ -10,6 +10,7 @@
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/Network/InstanceNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
+#include "MayaFlux/IO/FileWriter.hpp"
 #include "MayaFlux/IO/Image/EXRWriter.hpp"
 #include "MayaFlux/IO/Model/AssimpModelWriter.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
@@ -18,6 +19,7 @@
 #include "MayaFlux/Nexus/State/Bindings.hpp"
 #include "MayaFlux/Nexus/State/Decoder.hpp"
 #include "MayaFlux/Nexus/State/Encoder.hpp"
+#include "MayaFlux/Nexus/Tapestry.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 #include "MayaFlux/Nodes/Network/MeshNetwork.hpp"
@@ -78,6 +80,20 @@ namespace {
             vertex.position.y += 0.5F;
         }
         return std::make_shared<const Kakshya::MeshMorphTargets>(Kakshya::MeshMorphTargets { { "raise", shape } });
+    }
+
+    /** The folders of a directory that are not among those already known. */
+    std::set<std::filesystem::path> added_folders(
+        const std::filesystem::path& directory, const std::set<std::filesystem::path>& known)
+    {
+        std::set<std::filesystem::path> folders;
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(directory, ec)) {
+            if (entry.is_directory() && !known.contains(entry.path())) {
+                folders.insert(entry.path());
+            }
+        }
+        return folders;
     }
 
     class SnapshotRestoreTest : public NetworkBufferDeviceTest {
@@ -323,6 +339,49 @@ namespace {
         ASSERT_NE(loaded->get_morphs(), nullptr);
         EXPECT_EQ(loaded->get_morph_weights(), mesh->get_morph_weights());
         expect_drawn_alike(mesh, loaded);
+    }
+
+    TEST_F(SnapshotRestoreTest, ARelativeNameLoadsWhatItSaved)
+    {
+        const std::string name = "mf_snapshot_relative_test";
+        const auto written = std::filesystem::path(IO::resolve_write_path(name));
+        std::filesystem::remove_all(written);
+        Nexus::Tapestry source { frames.scheduler, events, buffers };
+        Nexus::Tapestry loaded { frames.scheduler, events, buffers };
+        auto bindings = std::make_shared<Nexus::State::Bindings>();
+        bindings->buffers["held"] = std::make_shared<MeshBuffer>(restore_square());
+        Nexus::StateEncoder encoder(bindings);
+        ASSERT_TRUE(encoder.encode(source, name)) << encoder.last_error();
+
+        Nexus::StateDecoder decoder;
+        const auto result = decoder.reconstruct(loaded, name);
+
+        EXPECT_TRUE(result.buffers.contains("held")) << decoder.last_error();
+        std::filesystem::remove_all(written);
+    }
+
+    TEST_F(SnapshotRestoreTest, ARelativeNameOfAFabricLoadsWhatItSaved)
+    {
+        const std::string name = "mf_snapshot_relative_fabric_test";
+        const auto written = std::filesystem::path(IO::resolve_write_path(name + ".json"));
+        const auto before = added_folders(written.parent_path(), {});
+        Nexus::Fabric source { frames.scheduler, events, buffers, 1.0F };
+        Nexus::Fabric loaded { frames.scheduler, events, buffers, 1.0F };
+        auto bindings = std::make_shared<Nexus::State::Bindings>();
+        bindings->buffers["held"] = std::make_shared<MeshBuffer>(restore_square());
+        source.wire(std::make_shared<Nexus::Emitter>()).finalise();
+        Nexus::StateEncoder encoder(bindings);
+        ASSERT_TRUE(encoder.encode(source, name)) << encoder.last_error();
+
+        Nexus::StateDecoder decoder;
+        const auto result = decoder.reconstruct(loaded, name);
+
+        EXPECT_TRUE(result.buffers.contains("held")) << decoder.last_error();
+        for (const auto& folder : added_folders(written.parent_path(), before)) {
+            std::filesystem::remove_all(folder);
+        }
+        std::filesystem::remove(written);
+        std::filesystem::remove(written.parent_path() / (name + ".exr"));
     }
 
     /** Whether the skinned slot names its joint's slot or is given a palette. */
