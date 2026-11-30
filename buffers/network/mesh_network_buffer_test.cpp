@@ -932,12 +932,12 @@ namespace {
         }
 
         /** A joint ahead of two triangles, left then right, each on its own table entry. */
-        void attach_joint_and_two_meshes()
+        void attach_joint_and_two_meshes(const glm::vec3& color = glm::vec3(1.0F))
         {
             auto net = std::make_shared<MeshNetwork>();
             net->add_slot("joint", nullptr);
-            net->add_slot("left", make_mesh(triangle(0.2F, { 0, 0, 1 }), { 0, 1, 2 }), 0U);
-            net->add_slot("right", make_mesh(triangle(0.8F, { 0, 0, 1 }), { 0, 1, 2 }), 0U);
+            net->add_slot("left", make_mesh(triangle(0.2F, color), { 0, 1, 2 }), 0U);
+            net->add_slot("right", make_mesh(triangle(0.8F, color), { 0, 1, 2 }), 0U);
             net->get_slot(1).local_transform[3] = glm::vec4(-0.5F, 0.0F, 0.0F, 1.0F);
             net->get_slot(2).local_transform[3] = glm::vec4(0.5F, 0.0F, 0.0F, 1.0F);
             net->process_batch(1);
@@ -1115,9 +1115,47 @@ namespace {
         EXPECT_EQ(right[1], 0U);
     }
 
-    TEST_F(MeshNetworkLayerTest, ASlotWhoseEntryHasNoImageDrawsItsVertexColor)
+    TEST_F(MeshNetworkLayerTest, ANetworksTableDrawsABufferGivenNone)
     {
         attach_joint_and_two_meshes();
+        network->set_layer_table(table);
+        window = std::make_shared<ScriptedWindow>(320, 240);
+        buffer->setup_rendering(MeshNetworkBuffer::RenderConfig { .target_window = window });
+
+        EXPECT_EQ(buffer->get_layer_table(), table);
+        EXPECT_TRUE(buffer->get_render_processor()->get_config().bindings.contains("slotEntries"));
+    }
+
+    TEST_F(MeshNetworkLayerTest, ASlotTextureOfTheCallersSetsTheNetworksTableAside)
+    {
+        attach_joint_and_two_meshes();
+        network->set_layer_table(table);
+        network->set_slot_texture(1, solid({ 9, 9, 9, 255 }));
+        window = std::make_shared<ScriptedWindow>(320, 240);
+        buffer->setup_rendering(MeshNetworkBuffer::RenderConfig { .target_window = window });
+
+        EXPECT_EQ(buffer->get_layer_table(), nullptr);
+        EXPECT_TRUE(buffer->get_render_processor()->get_config().bindings.contains("diffuseTex"));
+    }
+
+    TEST_F(MeshNetworkLayerTest, ANamedTextureBindingGivesEachSlotItsEntrysImage)
+    {
+        attach_joint_and_two_meshes();
+        network->set_layer_table(table);
+        window = std::make_shared<ScriptedWindow>(320, 240);
+        MeshNetworkBuffer::RenderConfig config;
+        config.target_window = window;
+        config.default_texture_binding = "diffuseTex";
+        buffer->setup_rendering(config);
+
+        EXPECT_EQ(buffer->get_layer_table(), nullptr);
+        EXPECT_NE(network->get_slot(1).diffuse_texture, nullptr);
+        EXPECT_NE(network->get_slot(2).diffuse_texture, nullptr);
+    }
+
+    TEST_F(MeshNetworkLayerTest, ASlotWhoseEntryHasNoImageDrawsItsVertexColor)
+    {
+        attach_joint_and_two_meshes({ 0.0F, 0.0F, 1.0F });
         network->set_slot_entry(2, 2);
         buffer->process_default();
 

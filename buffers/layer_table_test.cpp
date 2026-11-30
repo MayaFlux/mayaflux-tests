@@ -217,6 +217,26 @@ namespace {
         EXPECT_EQ(bytes[19], 24U);
     }
 
+    TEST_F(LayerTableTest, AnEntrysImageIsCopiedOutWithItsLevelsInItsLinearFormat)
+    {
+        const auto source = solid(8, { 40, 50, 60, 255 }, ImageFormat::RGBA8_SRGB);
+        const auto table = LayerTable::create({ { { source, nullptr }, {} } });
+        ASSERT_NE(table, nullptr);
+
+        const auto copy = table->copy_image(0, 0);
+
+        ASSERT_NE(copy, nullptr);
+        EXPECT_EQ(copy->get_format(), vk::Format::eR8G8B8A8Unorm);
+        EXPECT_EQ(copy->get_mip_levels(), 4U);
+        const auto pixels = loom().download_image(copy);
+        ASSERT_TRUE(pixels.has_value());
+        ASSERT_NE(pixels->as_uint8(), nullptr);
+        EXPECT_EQ((*pixels->as_uint8())[0], 40U);
+        EXPECT_EQ((*pixels->as_uint8())[2], 60U);
+        EXPECT_EQ(table->copy_image(0, 1), nullptr);
+        loom().release_image(copy);
+    }
+
     TEST_F(LayerTableTest, AMissingImageOrAPositionPastTheEndHasNoLocation)
     {
         const auto table = LayerTable::create({ { { nullptr, solid(2, { 1, 0, 0, 255 }) }, {} } });

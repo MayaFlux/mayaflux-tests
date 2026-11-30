@@ -17,8 +17,8 @@ namespace {
     using Buffers::LayerTable;
     using Buffers::MeshBuffer;
 
-    /** A blue square facing +z, by default over the middle of the view. */
-    Kakshya::MeshData blue_square(float center = 0.0F, float half = 0.5F)
+    /** A square facing +z, by default white and over the middle of the view. */
+    Kakshya::MeshData facing_square(float center = 0.0F, float half = 0.5F, const glm::vec4& color = glm::vec4(1.0F))
     {
         std::vector<Kakshya::MeshVertex> vertices(4);
         vertices[0].position = { center - half, -half, 0.0F };
@@ -26,7 +26,7 @@ namespace {
         vertices[2].position = { center + half, half, 0.0F };
         vertices[3].position = { center - half, half, 0.0F };
         for (auto& vertex : vertices) {
-            vertex.color = { 0.0F, 0.0F, 1.0F, 1.0F };
+            vertex.color = color;
         }
         const std::vector<uint32_t> indices { 0, 1, 2, 0, 2, 3 };
         return Kakshya::MeshData::from_vertices(vertices, std::span<const uint32_t>(indices)).value();
@@ -43,7 +43,7 @@ namespace {
             table = LayerDraw::red_green_none();
             ASSERT_NE(table, nullptr);
 
-            mesh = make_square(blue_square());
+            mesh = make_square(facing_square());
             ASSERT_NE(mesh, nullptr);
         }
 
@@ -225,7 +225,7 @@ namespace {
     {
         const auto green_table = LayerTable::create({ { { LayerDraw::texel_image({ 0, 255, 0, 255 }) }, {} } });
         ASSERT_NE(green_table, nullptr);
-        const auto other = make_square(blue_square(0.75F, 0.2F));
+        const auto other = make_square(facing_square(0.75F, 0.2F));
         mesh->set_layer_table(table);
         set_up_rendering();
         other->set_layer_table(green_table);
@@ -245,8 +245,57 @@ namespace {
         release(other);
     }
 
+    TEST_F(MeshBufferLayerTest, TheVertexColorMultipliesTheImageOfTheEntry)
+    {
+        release(mesh);
+        mesh = make_square(facing_square(0.0F, 0.5F, { 0.0F, 0.0F, 1.0F, 1.0F }));
+        mesh->set_layer_table(table);
+        set_up_rendering();
+
+        EXPECT_EQ(middle_after_a_cycle(), (std::array<uint8_t, 4> { 0, 0, 0, 255 }));
+    }
+
+    TEST_F(MeshBufferLayerTest, ADefaultTableDrawsWithTheBuiltInShaders)
+    {
+        mesh->set_default_layer_table(table, 1);
+        EXPECT_EQ(mesh->get_layer_table(), table);
+
+        set_up_rendering();
+
+        EXPECT_EQ(mesh->get_layer_table(), table);
+        EXPECT_EQ(mesh->get_render_config().fragment_shader, "mesh_layered.frag.spv");
+        EXPECT_EQ(middle_after_a_cycle(), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+    }
+
+    TEST_F(MeshBufferLayerTest, ADefaultTableGivesANamedTextureBindingTheEntrysImage)
+    {
+        mesh->set_default_layer_table(table, 1);
+        target = LayerDraw::square_target();
+        MeshBuffer::RenderConfig config;
+        config.target_images = { target };
+        config.default_texture_binding = "diffuseTex";
+        mesh->setup_rendering(config);
+
+        EXPECT_EQ(mesh->get_layer_table(), nullptr);
+        EXPECT_TRUE(mesh->has_diffuse_texture());
+        EXPECT_EQ(middle_after_a_cycle(), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+    }
+
+    TEST_F(MeshBufferLayerTest, ACallersTextureIsDrawnInPlaceOfADefaultTable)
+    {
+        mesh->bind_diffuse_texture(LayerDraw::texel_image({ 0, 0, 255, 255 }));
+        mesh->set_default_layer_table(table);
+
+        set_up_rendering();
+
+        EXPECT_EQ(mesh->get_layer_table(), nullptr);
+        EXPECT_EQ(middle_after_a_cycle(), (std::array<uint8_t, 4> { 0, 0, 255, 255 }));
+    }
+
     TEST_F(MeshBufferLayerTest, AnEntryWithoutAnImageDrawsTheVertexColor)
     {
+        release(mesh);
+        mesh = make_square(facing_square(0.0F, 0.5F, { 0.0F, 0.0F, 1.0F, 1.0F }));
         mesh->set_layer_table(table, 2);
         set_up_rendering();
 
@@ -292,6 +341,8 @@ namespace {
 
     TEST_F(MeshBufferLayerTest, TheBaseColorFactorOfASurfaceMultipliesTheVertexColorWithoutAnImage)
     {
+        release(mesh);
+        mesh = make_square(facing_square(0.0F, 0.5F, { 0.0F, 0.0F, 1.0F, 1.0F }));
         const auto surfaces = surface_table(nullptr, { 1.0F, 1.0F, 0.0F, 1.0F });
         ASSERT_NE(surfaces, nullptr);
         mesh->set_layer_table(surfaces);
@@ -487,7 +538,7 @@ namespace {
 
     TEST_P(MeshBufferSurfaceSideTest, OnlyADoubleSidedSurfaceTurnsItsNormalToTheViewer)
     {
-        auto data = blue_square();
+        auto data = facing_square();
         auto& bytes = std::get<std::vector<uint8_t>>(data.vertex_variant);
         for (size_t at = 0; at + sizeof(Kakshya::MeshVertex) <= bytes.size(); at += sizeof(Kakshya::MeshVertex)) {
             const glm::vec3 away(0.0F, 0.0F, -1.0F);
