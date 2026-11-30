@@ -1,0 +1,459 @@
+#include "gtest/gtest.h"
+#include "../support/test_metadata.hpp"
+
+#include "../buffers/network/network_buffer_fixture.hpp"
+#include "../support/frame_scheduler.hpp"
+#include "../support/layer_draw_support.hpp"
+#include "../support/scoped_working_dir.hpp"
+
+#include "MayaFlux/Buffers/BufferManager.hpp"
+#include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
+#include "MayaFlux/Buffers/Network/InstanceNetworkBuffer.hpp"
+#include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
+#include "MayaFlux/IO/Image/EXRWriter.hpp"
+#include "MayaFlux/IO/Model/AssimpModelWriter.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshSkin.hpp"
+#include "MayaFlux/Kakshya/Utils/PixelStorage.hpp"
+#include "MayaFlux/Nexus/State/Bindings.hpp"
+#include "MayaFlux/Nexus/State/Decoder.hpp"
+#include "MayaFlux/Nexus/State/Encoder.hpp"
+#include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
+#include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
+#include "MayaFlux/Nodes/Network/MeshNetwork.hpp"
+#include "MayaFlux/Vruta/EventManager.hpp"
+
+MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+
+namespace MayaFlux::Test {
+namespace {
+
+    using Buffers::InstanceNetworkBuffer;
+    using Buffers::LayerTable;
+    using Buffers::MeshBuffer;
+    using Buffers::MeshNetworkBuffer;
+    using Kakshya::ImageFormat;
+
+    /** A square over the middle of the view, its texture upright. */
+    Kakshya::MeshData restore_square()
+    {
+        const std::array<glm::vec2, 4> corners { { { 0.0F, 0.0F }, { 1.0F, 0.0F }, { 1.0F, 1.0F }, { 0.0F, 1.0F } } };
+        std::vector<Kakshya::MeshVertex> vertices(4);
+        for (size_t i = 0; i < corners.size(); ++i) {
+            vertices[i].position = glm::vec3(corners[i] - glm::vec2(0.5F), 0.0F);
+            vertices[i].color = glm::vec4(1.0F);
+            vertices[i].uv = corners[i];
+            vertices[i].normal = { 0.0F, 0.0F, 1.0F };
+        }
+        const std::vector<uint32_t> indices { 0, 1, 2, 0, 2, 3 };
+        return Kakshya::MeshData::from_vertices(vertices, std::span<const uint32_t>(indices)).value();
+    }
+
+    std::shared_ptr<Nodes::GpuSync::MeshWriterNode> restore_node()
+    {
+        auto node = std::make_shared<Nodes::GpuSync::MeshWriterNode>();
+        node->set_mesh(restore_square());
+        node->compute_frame();
+        return node;
+    }
+
+    glm::mat4 shifted(float x, float y = 0.0F)
+    {
+        return glm::translate(glm::mat4(1.0F), glm::vec3(x, y, 0.0F));
+    }
+
+    std::shared_ptr<const Kakshya::MeshSkin> one_joint_skin(Kakshya::MeshSkinBlend blend)
+    {
+        auto skin = std::make_shared<Kakshya::MeshSkin>();
+        skin->inverse_bind = { glm::mat4(1.0F) };
+        skin->add_vertices(4, { { 0U, 1.0F } });
+        skin->blend = blend;
+        return skin;
+    }
+
+    std::shared_ptr<const Kakshya::MeshMorphTargets> raised_morph()
+    {
+        auto shape = restore_node()->get_mesh_vertices();
+        for (auto& vertex : shape) {
+            vertex.position.y += 0.5F;
+        }
+        return std::make_shared<const Kakshya::MeshMorphTargets>(Kakshya::MeshMorphTargets { { "raise", shape } });
+    }
+
+    class SnapshotRestoreTest : public NetworkBufferDeviceTest {
+    protected:
+        void SetUp() override
+        {
+            NetworkBufferDeviceTest::SetUp();
+            if (IsSkipped())
+                return;
+            LayerDraw::start_drawing(backend());
+            IO::EXRWriter::register_with_registry();
+            IO::AssimpModelWriter::register_with_registry();
+            cwd.emplace();
+        }
+
+        void TearDown() override
+        {
+            root.reset();
+            target.reset();
+            cwd.reset();
+            LayerDraw::stop_drawing();
+            NetworkBufferDeviceTest::TearDown();
+        }
+
+        /** Save buffers by name and load them again. */
+        Nexus::State::BufferNames restored(
+            const std::map<std::string, std::shared_ptr<Buffers::VKBuffer>>& saved)
+        {
+            const auto base = (std::filesystem::current_path() / "snap").string();
+            auto bindings = std::make_shared<Nexus::State::Bindings>();
+            for (const auto& [name, buffer] : saved) {
+                bindings->buffers[name] = buffer;
+            }
+            Nexus::Fabric source { frames.scheduler, events, buffers, 1.0F };
+            Nexus::Fabric loaded { frames.scheduler, events, buffers, 1.0F };
+            source.wire(std::make_shared<Nexus::Emitter>()).finalise();
+            Nexus::StateEncoder encoder(bindings);
+            EXPECT_TRUE(encoder.encode(source, base)) << encoder.last_error();
+            Nexus::StateDecoder decoder;
+            auto result = decoder.reconstruct(loaded, base);
+            for (const auto& warning : result.warnings) {
+                ADD_FAILURE() << warning;
+            }
+            return result.buffers;
+        }
+
+        template <typename Buffer>
+        std::shared_ptr<Buffer> restored_one(const std::shared_ptr<Buffer>& saved)
+        {
+            const auto loaded = restored({ { "held", saved } });
+            if (!loaded.contains("held")) {
+                ADD_FAILURE() << "nothing restored";
+                return nullptr;
+            }
+            return std::dynamic_pointer_cast<Buffer>(loaded.at("held"));
+        }
+
+        /** What a buffer draws over two cycles. */
+        template <typename Buffer>
+        std::vector<uint8_t> drawn(const std::shared_ptr<Buffer>& buffer)
+        {
+            service->initialize_buffer(buffer);
+            buffer->setup_processors(Buffers::ProcessingToken::GRAPHICS_BACKEND);
+            buffer->process_default();
+            target = LayerDraw::square_target();
+            typename Buffer::RenderConfig config;
+            config.target_images = { target };
+            buffer->setup_rendering(config);
+            root = std::make_shared<Buffers::RootGraphicsBuffer>();
+            root->initialize();
+            root->add_child_buffer(buffer);
+            LayerDraw::draw_cycle(root, target);
+            return LayerDraw::draw_cycle(root, target);
+        }
+
+        static size_t shown(const std::vector<uint8_t>& pixels)
+        {
+            size_t count = 0;
+            for (size_t i = 0; i < pixels.size(); i += 4) {
+                count += pixels[i] > 0 || pixels[i + 1] > 0 || pixels[i + 2] > 0 ? 1 : 0;
+            }
+            return count;
+        }
+
+        template <typename Buffer>
+        void expect_drawn_alike(const std::shared_ptr<Buffer>& saved, const std::shared_ptr<Buffer>& loaded)
+        {
+            ASSERT_NE(loaded, nullptr);
+            const auto before = drawn(saved);
+            const auto after = drawn(loaded);
+            EXPECT_GT(shown(before), 0U);
+            EXPECT_EQ(before, after);
+        }
+
+        /** An 8 pixel square float image, brighter than one, differing in every texel. */
+        static std::shared_ptr<Core::VKImage> bright_image()
+        {
+            std::vector<float> pixels(8U * 8U * 4U);
+            for (size_t i = 0; i < pixels.size(); ++i) {
+                pixels[i] = i % 4 == 3 ? 1.0F : 0.001F * static_cast<float>(i) + (i % 4 == 0 ? 2.5F : 0.0F);
+            }
+            return LayerDraw::loom().create_2d(8, 8, ImageFormat::RGBA32F, pixels.data());
+        }
+
+        /** An imported surface table with a transformed, float base and separate metalness and roughness. */
+        static std::shared_ptr<LayerTable> surface_table()
+        {
+            std::vector<glm::vec4> values(16, glm::vec4(0.0F));
+            values[0] = { 0.3F, 0.4F, 0.5F, 1.0F };
+            values[2] = { 0.7F, 0.2F, 0.0F, 1.0F };
+            for (size_t position = 0; position < 6; ++position) {
+                values[3 + 2 * position] = { 1.0F, 0.0F, 0.0F, 1.0F };
+            }
+            values[3] = { 2.0F, 0.5F, -1.0F, 3.0F };
+            values[4] = { 0.125F, 0.25F, 0.0F, 0.0F };
+            values[15] = { 0.5F, 0.25F, 0.0F, 0.0F };
+            return LayerTable::create({ { { bright_image(), nullptr, LayerDraw::texel_image({ 7, 0, 0, 255 }),
+                                              LayerDraw::texel_image({ 0, 9, 0, 255 }), nullptr, nullptr },
+                values } });
+        }
+
+        static void expect_same_table(const LayerTable& saved, const LayerTable& loaded)
+        {
+            ASSERT_EQ(loaded.entry_count(), saved.entry_count());
+            ASSERT_EQ(loaded.images_per_entry(), saved.images_per_entry());
+            ASSERT_EQ(loaded.values_per_entry(), saved.values_per_entry());
+            for (uint32_t entry = 0; entry < saved.entry_count(); ++entry) {
+                EXPECT_EQ(loaded.get_values(entry), saved.get_values(entry)) << entry;
+                for (uint32_t position = 0; position < saved.images_per_entry(); ++position) {
+                    const auto held = saved.download_image(entry, position, true);
+                    const auto read = loaded.download_image(entry, position, true);
+                    ASSERT_EQ(read.has_value(), held.has_value()) << entry << ' ' << position;
+                    if (!held) {
+                        continue;
+                    }
+                    EXPECT_EQ(read->format, held->format);
+                    EXPECT_EQ(read->mip_levels, held->mip_levels);
+                    EXPECT_EQ(read->pixels, held->pixels) << entry << ' ' << position;
+                    EXPECT_EQ(loaded.sampler_of(entry, position), saved.sampler_of(entry, position));
+                }
+            }
+        }
+
+        std::optional<ScopedWorkingDir> cwd;
+        FrameScheduler frames;
+        std::shared_ptr<Vruta::EventManager> events = std::make_shared<Vruta::EventManager>();
+        std::shared_ptr<Buffers::BufferManager> buffers = std::make_shared<Buffers::BufferManager>();
+        std::shared_ptr<Portal::Graphics::ImageTarget> target;
+        std::shared_ptr<Buffers::RootGraphicsBuffer> root;
+    };
+
+    TEST_F(SnapshotRestoreTest, AMeshKeepsItsTableAndEntry)
+    {
+        auto mesh = std::make_shared<MeshBuffer>(restore_square());
+        const auto table = surface_table();
+        ASSERT_NE(table, nullptr);
+        mesh->set_layer_table(table, 0);
+
+        const auto loaded = restored_one(mesh);
+
+        ASSERT_NE(loaded, nullptr);
+        ASSERT_NE(loaded->get_layer_table(), nullptr);
+        expect_same_table(*table, *loaded->get_layer_table());
+        expect_drawn_alike(mesh, loaded);
+    }
+
+    TEST_F(SnapshotRestoreTest, ATableOfACallersLayoutIsKeptAndSharedAsItWas)
+    {
+        const auto table = LayerTable::create({
+            { { LayerDraw::texel_image({ 200, 0, 0, 255 }) }, { glm::vec4(1.0F, 2.0F, 3.0F, 4.0F) } },
+            { { LayerDraw::texel_image({ 0, 200, 0, 255 }) }, { glm::vec4(-1.0F) } },
+        });
+        ASSERT_NE(table, nullptr);
+        auto first = std::make_shared<MeshBuffer>(restore_square());
+        auto second = std::make_shared<MeshBuffer>(restore_square());
+        first->set_layer_table(table, 0);
+        second->set_layer_table(table, 1);
+
+        const auto loaded = restored({ { "first", first }, { "second", second } });
+
+        const auto one = std::dynamic_pointer_cast<MeshBuffer>(loaded.at("first"));
+        const auto two = std::dynamic_pointer_cast<MeshBuffer>(loaded.at("second"));
+        ASSERT_TRUE(one && two);
+        EXPECT_EQ(one->get_layer_table(), two->get_layer_table());
+        EXPECT_EQ(two->get_layer_entry(), 1U);
+        expect_same_table(*table, *one->get_layer_table());
+    }
+
+    TEST_F(SnapshotRestoreTest, ABlockCompressedImageKeepsItsBlocksAtEveryLevel)
+    {
+        if (!LayerDraw::loom().supports_block_compression()) {
+            GTEST_SKIP() << "the device samples no block compressed images";
+        }
+        std::vector<uint8_t> blocks(Kakshya::compressed_image_bytes(ImageFormat::BC1, 8, 8, 4));
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            blocks[i] = static_cast<uint8_t>(3 * i + 1);
+        }
+        const auto image = LayerDraw::loom().create_2d(8, 8, ImageFormat::BC1_SRGB, blocks.data(), 4);
+        const auto table = LayerTable::create({ { { image }, {} } });
+        ASSERT_NE(table, nullptr);
+        auto mesh = std::make_shared<MeshBuffer>(restore_square());
+        mesh->set_layer_table(table);
+
+        const auto loaded = restored_one(mesh);
+
+        ASSERT_NE(loaded, nullptr);
+        const auto read = loaded->get_layer_table()->download_image(0, 0, true);
+        ASSERT_TRUE(read.has_value());
+        EXPECT_EQ(read->format, ImageFormat::BC1_SRGB);
+        EXPECT_EQ(read->mip_levels, 4U);
+        ASSERT_NE(read->as_uint8(), nullptr);
+        EXPECT_EQ(*read->as_uint8(), blocks);
+    }
+
+    TEST_F(SnapshotRestoreTest, AMeshKeepsADiffuseTextureOfFloats)
+    {
+        auto mesh = std::make_shared<MeshBuffer>(restore_square());
+        const auto image = bright_image();
+        mesh->bind_diffuse_texture(image);
+
+        const auto loaded = restored_one(mesh);
+
+        ASSERT_NE(loaded, nullptr);
+        const auto read = LayerDraw::loom().download_image(loaded->get_diffuse_texture());
+        const auto held = LayerDraw::loom().download_image(image);
+        ASSERT_TRUE(read && held);
+        EXPECT_EQ(read->format, held->format);
+        EXPECT_EQ(read->pixels, held->pixels);
+    }
+
+    TEST_F(SnapshotRestoreTest, ADeformedMeshComesBackDeformed)
+    {
+        auto mesh = std::make_shared<MeshBuffer>(restore_square());
+        mesh->set_skin(one_joint_skin(Kakshya::MeshSkinBlend::DualQuaternion), { shifted(0.25F) });
+        mesh->set_morphs(raised_morph());
+
+        const auto loaded = restored_one(mesh);
+
+        ASSERT_NE(loaded, nullptr);
+        ASSERT_NE(loaded->get_skin(), nullptr);
+        EXPECT_EQ(loaded->get_skin()->blend, Kakshya::MeshSkinBlend::DualQuaternion);
+        EXPECT_EQ(loaded->get_palette(), (std::vector<glm::mat4> { shifted(0.25F) }));
+        ASSERT_NE(loaded->get_morphs(), nullptr);
+        EXPECT_EQ(loaded->get_morph_weights(), mesh->get_morph_weights());
+        expect_drawn_alike(mesh, loaded);
+    }
+
+    /** Whether the skinned slot names its joint's slot or is given a palette. */
+    class SnapshotRestoreNetworkTest
+        : public SnapshotRestoreTest,
+          public ::testing::WithParamInterface<bool> { };
+
+    TEST_P(SnapshotRestoreNetworkTest, ADeformedNetworkComesBackDeformed)
+    {
+        auto network = std::make_shared<Nodes::Network::MeshNetwork>();
+        const auto joint = network->add_slot("joint", nullptr);
+        const auto body = network->add_slot("body", restore_node());
+        const auto hidden = network->add_slot("hidden", restore_node(), body);
+        network->get_slot(joint).local_transform = shifted(0.25F);
+        network->get_slot(hidden).visible = false;
+        auto& slot = network->get_slot(body);
+        slot.skin = one_joint_skin(Kakshya::MeshSkinBlend::Linear);
+        slot.morphs = raised_morph();
+        slot.morph_weights = { 0.5F };
+        if (GetParam()) {
+            slot.joints = { joint };
+        } else {
+            slot.palette = { shifted(-0.25F) };
+        }
+        network->process_batch(1);
+        auto buffer = std::make_shared<MeshNetworkBuffer>(network);
+
+        const auto loaded = restored_one(buffer);
+
+        ASSERT_NE(loaded, nullptr);
+        const auto read = loaded->get_network();
+        ASSERT_EQ(read->slot_count(), 3U);
+        EXPECT_EQ(read->get_slot(joint).name, "joint");
+        EXPECT_EQ(read->get_slot(hidden).parent_index, std::optional<uint32_t> { body });
+        EXPECT_FALSE(read->get_slot(hidden).visible);
+        EXPECT_EQ(read->get_slot(joint).local_transform, shifted(0.25F));
+        ASSERT_NE(read->get_slot(body).skin, nullptr);
+        EXPECT_EQ(read->get_slot(body).joints, network->get_slot(body).joints);
+        EXPECT_EQ(read->get_slot(body).palette, network->get_slot(body).palette);
+        EXPECT_EQ(read->get_slot(body).morph_weights, (std::vector<float> { 0.5F }));
+        read->process_batch(1);
+        expect_drawn_alike(buffer, loaded);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Joints, SnapshotRestoreNetworkTest, ::testing::Bool());
+
+    TEST_F(SnapshotRestoreTest, ANetworkKeepsItsTableSlotEntriesAndTransforms)
+    {
+        auto network = std::make_shared<Nodes::Network::MeshNetwork>();
+        network->add_slot("left", restore_node());
+        network->add_slot("right", restore_node());
+        network->get_slot(0).local_transform = shifted(-0.4F);
+        network->get_slot(1).local_transform = shifted(0.4F);
+        network->set_slot_entry(0, 1);
+        network->set_slot_entry(1, 0);
+        network->process_batch(1);
+        const auto table = LayerTable::create({
+            { { LayerDraw::texel_image({ 200, 0, 0, 255 }) }, {} },
+            { { LayerDraw::texel_image({ 0, 200, 0, 255 }) }, {} },
+        });
+        ASSERT_NE(table, nullptr);
+        auto buffer = std::make_shared<MeshNetworkBuffer>(network);
+        buffer->set_layer_table(table);
+
+        const auto loaded = restored_one(buffer);
+
+        ASSERT_NE(loaded, nullptr);
+        ASSERT_NE(loaded->get_layer_table(), nullptr);
+        expect_same_table(*table, *loaded->get_layer_table());
+        EXPECT_EQ(loaded->get_network()->get_slot(0).entry, 1U);
+        loaded->get_network()->process_batch(1);
+        expect_drawn_alike(buffer, loaded);
+    }
+
+    TEST_F(SnapshotRestoreTest, ANetworkKeepsItsSlotTextures)
+    {
+        auto network = std::make_shared<Nodes::Network::MeshNetwork>();
+        network->add_slot("left", restore_node());
+        network->add_slot("right", restore_node());
+        network->get_slot(0).local_transform = shifted(-0.4F);
+        network->get_slot(1).local_transform = shifted(0.4F);
+        network->set_slot_texture(0, LayerDraw::texel_image({ 200, 0, 0, 255 }));
+        network->set_slot_texture(1, LayerDraw::texel_image({ 0, 0, 200, 255 }));
+        network->process_batch(1);
+        auto buffer = std::make_shared<MeshNetworkBuffer>(network);
+
+        const auto loaded = restored_one(buffer);
+
+        ASSERT_NE(loaded, nullptr);
+        ASSERT_NE(loaded->get_network()->get_slot(0).diffuse_texture, nullptr);
+        ASSERT_NE(loaded->get_network()->get_slot(1).diffuse_texture, nullptr);
+        loaded->get_network()->process_batch(1);
+        expect_drawn_alike(buffer, loaded);
+    }
+
+    /** Whether instances draw from a layer table or a texture array. */
+    class SnapshotRestoreInstanceTest
+        : public SnapshotRestoreTest,
+          public ::testing::WithParamInterface<bool> { };
+
+    TEST_P(SnapshotRestoreInstanceTest, InstancesKeepWhatTheySample)
+    {
+        const std::vector<std::shared_ptr<Core::VKImage>> images {
+            LayerDraw::texel_image({ 200, 0, 0, 255 }), LayerDraw::texel_image({ 0, 200, 0, 255 })
+        };
+        auto network = std::make_shared<Nodes::Network::InstanceNetwork>();
+        const auto node = restore_node();
+        network->add_slot("left", node);
+        network->add_slot("right", node);
+        network->get_slot(0).transform = shifted(-0.4F);
+        network->get_slot(1).transform = shifted(0.4F);
+        network->get_slot(0).texture = 1U;
+        network->get_slot(1).texture = 0U;
+        auto buffer = std::make_shared<InstanceNetworkBuffer>(network);
+        if (GetParam()) {
+            const auto table = LayerTable::create({ { { images[0] }, {} }, { { images[1] }, {} } });
+            ASSERT_NE(table, nullptr);
+            buffer->set_layer_table(table);
+        } else {
+            buffer->bind_instance_textures(images);
+        }
+
+        const auto loaded = restored_one(buffer);
+
+        ASSERT_NE(loaded, nullptr);
+        EXPECT_EQ(loaded->get_layer_table() != nullptr, GetParam());
+        EXPECT_EQ(loaded->get_instance_textures().size(), GetParam() ? 0U : 2U);
+        expect_drawn_alike(buffer, loaded);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Sources, SnapshotRestoreInstanceTest, ::testing::Bool());
+
+} // namespace
+} // namespace MayaFlux::Test
