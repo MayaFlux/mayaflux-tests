@@ -5,6 +5,7 @@
 #include "network/network_buffer_fixture.hpp"
 
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshData.hpp"
 #include "MayaFlux/Nexus/Pheme/FieldTargets.hpp"
 
@@ -267,6 +268,170 @@ namespace {
         EXPECT_GT(middle[0], 120U);
         EXPECT_GT(middle[0], middle[1] + 60);
     }
+
+    /** One entry laid out as an imported material, with a base colour image or none. */
+    std::shared_ptr<LayerTable> surface_table(const std::shared_ptr<Core::VKImage>& base,
+        const glm::vec4& factor, Kakshya::MeshAssemblyAlpha alpha = Kakshya::MeshAssemblyAlpha::Opaque)
+    {
+        std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+        values[0] = factor;
+        values[1] = { 0.0F, 0.0F, 0.0F, 0.5F };
+        values[2] = { 0.0F, 1.0F, static_cast<float>(alpha), 0.0F };
+        return LayerTable::create({ { { base, nullptr, nullptr, nullptr, nullptr, nullptr }, values } });
+    }
+
+    TEST_F(MeshBufferLayerTest, TheBaseColorFactorOfASurfaceMultipliesItsImage)
+    {
+        const auto surfaces = surface_table(LayerDraw::texel_image({ 255, 255, 255, 255 }), { 0.0F, 1.0F, 0.0F, 1.0F });
+        ASSERT_NE(surfaces, nullptr);
+        mesh->set_layer_table(surfaces);
+        set_up_rendering();
+
+        EXPECT_EQ(middle_after_a_cycle(), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+    }
+
+    TEST_F(MeshBufferLayerTest, TheBaseColorFactorOfASurfaceMultipliesTheVertexColorWithoutAnImage)
+    {
+        const auto surfaces = surface_table(nullptr, { 1.0F, 1.0F, 0.0F, 1.0F });
+        ASSERT_NE(surfaces, nullptr);
+        mesh->set_layer_table(surfaces);
+        set_up_rendering();
+
+        EXPECT_EQ(middle_after_a_cycle(), (std::array<uint8_t, 4> { 0, 0, 0, 255 }));
+    }
+
+    struct SurfaceAlphaCase {
+        Kakshya::MeshAssemblyAlpha mode;
+        float alpha;
+        bool drawn;
+    };
+
+    class MeshBufferSurfaceAlphaTest
+        : public MeshBufferLayerTest,
+          public ::testing::WithParamInterface<SurfaceAlphaCase> { };
+
+    TEST_P(MeshBufferSurfaceAlphaTest, TheAlphaModeDecidesWhetherTheSurfaceIsDrawn)
+    {
+        const auto [mode, alpha, drawn] = GetParam();
+        const auto surfaces = surface_table(
+            LayerDraw::texel_image({ 255, 255, 255, 255 }), { 0.0F, 1.0F, 0.0F, alpha }, mode);
+        ASSERT_NE(surfaces, nullptr);
+        mesh->set_layer_table(surfaces);
+        set_up_rendering();
+
+        const auto middle = middle_after_a_cycle();
+
+        if (drawn) {
+            EXPECT_GT(middle[1], 40U);
+        } else {
+            EXPECT_EQ(middle[1], 0U);
+        }
+        if (mode != Kakshya::MeshAssemblyAlpha::Blend && drawn) {
+            EXPECT_EQ(middle, (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Modes, MeshBufferSurfaceAlphaTest,
+        ::testing::Values(
+            SurfaceAlphaCase { Kakshya::MeshAssemblyAlpha::Opaque, 0.25F, true },
+            SurfaceAlphaCase { Kakshya::MeshAssemblyAlpha::Mask, 0.25F, false },
+            SurfaceAlphaCase { Kakshya::MeshAssemblyAlpha::Mask, 0.75F, true },
+            SurfaceAlphaCase { Kakshya::MeshAssemblyAlpha::Blend, 0.25F, true }));
+
+    /** One entry sampling a red then green image through a UV offset and wrap mode. */
+    struct SurfacePlaceCase {
+        float offset;
+        Kakshya::MeshAssemblyWrap wrap;
+        std::array<uint8_t, 4> drawn;
+    };
+
+    class MeshBufferSurfacePlaceTest
+        : public MeshBufferLayerTest,
+          public ::testing::WithParamInterface<SurfacePlaceCase> { };
+
+    TEST_P(MeshBufferSurfacePlaceTest, TheUvTransformAndWrapOfAPositionDecideWhatIsSampled)
+    {
+        const auto [offset, wrap, drawn] = GetParam();
+        const std::array<uint8_t, 8> pixels { 255, 0, 0, 255, 0, 255, 0, 255 };
+        const auto image = LayerDraw::loom().create_2d(2, 1, Portal::Graphics::ImageFormat::RGBA8, pixels.data());
+        std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+        values[0] = glm::vec4(1.0F);
+        values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
+        values[3] = { offset, 0.5F, 1.0F, 1.0F };
+        values[4] = { 0.0F, static_cast<float>(wrap), 0.0F, 0.0F };
+        const auto surfaces = LayerTable::create({ { { image, nullptr, nullptr, nullptr, nullptr, nullptr }, values } });
+        ASSERT_NE(surfaces, nullptr);
+        mesh->set_layer_table(surfaces);
+        set_up_rendering();
+
+        EXPECT_EQ(middle_after_a_cycle(), drawn);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Places, MeshBufferSurfacePlaceTest,
+        ::testing::Values(
+            SurfacePlaceCase { 0.25F, Kakshya::MeshAssemblyWrap::Repeat, { 255, 0, 0, 255 } },
+            SurfacePlaceCase { 0.75F, Kakshya::MeshAssemblyWrap::Repeat, { 0, 255, 0, 255 } },
+            SurfacePlaceCase { 1.25F, Kakshya::MeshAssemblyWrap::Repeat, { 255, 0, 0, 255 } },
+            SurfacePlaceCase { 1.25F, Kakshya::MeshAssemblyWrap::Clamp, { 0, 255, 0, 255 } },
+            SurfacePlaceCase { 1.25F, Kakshya::MeshAssemblyWrap::Mirror, { 0, 255, 0, 255 } },
+            SurfacePlaceCase { 1.25F, Kakshya::MeshAssemblyWrap::Decal, { 255, 255, 255, 255 } }));
+
+    TEST_F(MeshBufferLayerTest, TheEmissionOfASurfaceShowsWithoutAnyLight)
+    {
+        std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+        values[0] = glm::vec4(1.0F);
+        values[1] = { 0.0F, 0.5F, 0.0F, 0.5F };
+        values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
+        const auto surfaces = LayerTable::create({ { std::vector<std::shared_ptr<Core::VKImage>>(6), values } });
+        ASSERT_NE(surfaces, nullptr);
+        mesh->set_layer_table(surfaces);
+        set_up_rendering("triangle_lit.frag.spv");
+        Nexus::InfluenceBlock dark;
+        dark.radius = 0.0F;
+        Nexus::bind_influence_block(mesh->get_render_processor())(dark);
+
+        const auto middle = middle_after_a_cycle();
+
+        EXPECT_GT(middle[1], 60U);
+        EXPECT_GT(middle[1], middle[0] + 40);
+    }
+
+    /** A light below or above a surface whose normal map leans up the image, which is -y here. */
+    class MeshBufferSurfaceNormalTest
+        : public MeshBufferLayerTest,
+          public ::testing::WithParamInterface<std::pair<float, bool>> { };
+
+    TEST_P(MeshBufferSurfaceNormalTest, TheGreenOfANormalMapPointsUpTheImage)
+    {
+        const auto [light_y, lit] = GetParam();
+        std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+        values[0] = glm::vec4(1.0F);
+        values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
+        values[5] = values[3] = { 0.0F, 0.0F, 1.0F, 1.0F };
+        const auto surfaces = LayerTable::create({ { { LayerDraw::texel_image({ 255, 255, 255, 255 }),
+                                                         LayerDraw::texel_image({ 128, 218, 218, 255 }),
+                                                         nullptr, nullptr, nullptr, nullptr },
+            values } });
+        ASSERT_NE(surfaces, nullptr);
+        mesh->set_layer_table(surfaces);
+        set_up_rendering("triangle_lit.frag.spv");
+        Nexus::InfluenceBlock influence;
+        influence.position = { 0.0F, light_y, 0.1F };
+        influence.intensity = 5.0F;
+        influence.radius = 20.0F;
+        Nexus::bind_influence_block(mesh->get_render_processor())(influence);
+
+        const auto middle = middle_after_a_cycle();
+
+        if (lit) {
+            EXPECT_GT(middle[1], 40U);
+        } else {
+            EXPECT_LT(middle[1], 20U);
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Sides, MeshBufferSurfaceNormalTest,
+        ::testing::Values(std::pair { -2.0F, true }, std::pair { 2.0F, false }));
 
 } // namespace
 } // namespace MayaFlux::Test
