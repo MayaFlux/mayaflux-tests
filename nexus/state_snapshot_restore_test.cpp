@@ -18,6 +18,8 @@
 #include "MayaFlux/Kakshya/Utils/PixelStorage.hpp"
 #include "MayaFlux/Nexus/State/Bindings.hpp"
 #include "MayaFlux/Nexus/State/Decoder.hpp"
+#include "MayaFlux/Nexus/Pheme/FieldTargets.hpp"
+#include "MayaFlux/Nexus/Principals/Locus.hpp"
 #include "MayaFlux/Nexus/State/Encoder.hpp"
 #include "MayaFlux/Nexus/Tapestry.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
@@ -383,6 +385,99 @@ namespace {
         std::filesystem::remove(written);
         std::filesystem::remove(written.parent_path() / (name + ".exr"));
     }
+
+    TEST_F(SnapshotRestoreTest, ACameraDrawsALoadedBufferOnceItIsDrawing)
+    {
+        const auto base = (std::filesystem::current_path() / "viewed").string();
+        auto mesh = std::make_shared<MeshBuffer>(restore_square());
+        drawn(mesh);
+        auto bindings = std::make_shared<Nexus::State::Bindings>();
+        bindings->buffers["seen"] = mesh;
+        Nexus::Fabric source { frames.scheduler, events, buffers, 1.0F };
+        Nexus::Fabric loaded { frames.scheduler, events, buffers, 1.0F };
+        auto camera = std::make_shared<Nexus::Locus>(Kinesis::NavigationConfig {}, 1.0F,
+            [](const Nexus::PerceptionContext&) { }, [](const Nexus::InfluenceContext&) { });
+        source.wire(camera).finalise();
+        camera->add_view_target(mesh->get_render_processor());
+        Nexus::StateEncoder encoder(bindings);
+        ASSERT_TRUE(encoder.encode(source, base)) << encoder.last_error();
+
+        Nexus::StateDecoder decoder;
+        const auto result = decoder.reconstruct(loaded, base);
+
+        EXPECT_TRUE(result.warnings.empty()) << (result.warnings.empty() ? std::string {} : result.warnings.front());
+        const auto restored_camera = std::dynamic_pointer_cast<Nexus::Locus>(loaded.get_agent(loaded.all_ids().front()));
+        ASSERT_NE(restored_camera, nullptr);
+        const auto held = std::dynamic_pointer_cast<MeshBuffer>(result.buffers.at("seen"));
+        ASSERT_NE(held, nullptr);
+        EXPECT_TRUE(restored_camera->view_targets().empty());
+        EXPECT_EQ(restored_camera->awaited_view_buffers().size(), 1U);
+
+        Nexus::StateEncoder again(std::make_shared<Nexus::State::Bindings>(
+            Nexus::State::Bindings { .buffers = result.buffers }));
+        const auto resaved = (std::filesystem::current_path() / "resaved").string();
+        ASSERT_TRUE(again.encode(loaded, resaved)) << again.last_error();
+        Nexus::Fabric third { frames.scheduler, events, buffers, 1.0F };
+        const auto second = Nexus::StateDecoder {}.reconstruct(third, resaved);
+        const auto third_camera = std::dynamic_pointer_cast<Nexus::Locus>(third.get_agent(third.all_ids().front()));
+        ASSERT_NE(third_camera, nullptr);
+        EXPECT_EQ(third_camera->awaited_view_buffers().size(), 1U);
+
+        drawn(held);
+        loaded.commit();
+
+        EXPECT_TRUE(restored_camera->awaited_view_buffers().empty());
+        ASSERT_EQ(restored_camera->view_targets().size(), 1U);
+        EXPECT_EQ(restored_camera->view_targets().front(), held->get_render_processor());
+    }
+
+    /** Whether the untextured slot of a partly textured network is drawn lit. */
+    class PartlyTexturedNetworkTest
+        : public SnapshotRestoreTest,
+          public ::testing::WithParamInterface<bool> { };
+
+    TEST_P(PartlyTexturedNetworkTest, ASlotWithoutATextureShowsItsVertexColor)
+    {
+        auto network = std::make_shared<Nodes::Network::MeshNetwork>();
+        network->add_slot("bare", restore_node());
+        network->add_slot("painted", restore_node());
+        network->get_slot(0).local_transform = shifted(-0.5F);
+        network->get_slot(1).local_transform = shifted(0.5F);
+        network->set_slot_texture(1, LayerDraw::texel_image({ 255, 0, 0, 255 }));
+        network->process_batch(1);
+        auto buffer = std::make_shared<MeshNetworkBuffer>(network);
+        service->initialize_buffer(buffer);
+        buffer->setup_processors(Buffers::ProcessingToken::GRAPHICS_BACKEND);
+        buffer->process_default();
+        target = LayerDraw::square_target();
+        MeshNetworkBuffer::RenderConfig config;
+        config.target_images = { target };
+        if (GetParam()) {
+            config.fragment_shader = "mesh_network_textured_lit.frag.spv";
+        }
+        buffer->setup_rendering(config);
+        if (GetParam()) {
+            Nexus::InfluenceBlock light;
+            light.position = { 0.0F, 0.0F, 1.0F };
+            light.intensity = 3.0F;
+            light.radius = 20.0F;
+            Nexus::bind_influence_block(buffer->get_render_processor())(light);
+        }
+        root = std::make_shared<Buffers::RootGraphicsBuffer>();
+        root->initialize();
+        root->add_child_buffer(buffer);
+
+        const auto pixels = LayerDraw::draw_cycle(root, target);
+
+        const auto left = LayerDraw::texel_at(pixels, LayerDraw::k_extent / 4, LayerDraw::k_extent / 2);
+        const auto right = LayerDraw::texel_at(pixels, 3 * LayerDraw::k_extent / 4, LayerDraw::k_extent / 2);
+        EXPECT_GT(left[1], 40U);
+        EXPECT_GT(right[0], 40U);
+        EXPECT_EQ(right[1], right[2]);
+        EXPECT_LT(right[1], right[0]);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Lighting, PartlyTexturedNetworkTest, ::testing::Bool());
 
     /** Whether the skinned slot names its joint's slot or is given a palette. */
     class SnapshotRestoreNetworkTest
