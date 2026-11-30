@@ -576,8 +576,7 @@ namespace {
         const uint32_t slot = add(glm::translate(glm::mat4(1.0F), { 10.0F, 0.0F, 0.0F }));
         auto skin = std::make_shared<Kakshya::MeshSkin>();
         skin->inverse_bind = { glm::mat4(1.0F) };
-        skin->influence_joints.assign(4, glm::uvec4(0U));
-        skin->influence_weights.assign(4, glm::vec4(0.5F, 0.0F, 0.0F, 0.0F));
+        skin->add_vertices(4, { { 0U, 0.5F } });
         network->get_slot(slot).skin = skin;
         const auto instances = buffer();
         const auto anchor = Nexus::track_anchor(instances, slot);
@@ -713,8 +712,7 @@ namespace {
         const auto buffer = std::make_shared<Buffers::MeshBuffer>(triangle_mesh());
         auto skin = std::make_shared<Kakshya::MeshSkin>();
         skin->inverse_bind = { glm::mat4(1.0F) };
-        skin->influence_joints.assign(3, glm::uvec4(0U));
-        skin->influence_weights.assign(3, glm::vec4(1.0F, 0.0F, 0.0F, 0.0F));
+        skin->add_vertices(3, { { 0U, 1.0F } });
         buffer->set_skin(skin, { glm::translate(glm::mat4(1.0F), { 0.0F, 0.0F, 2.0F }) });
 
         const auto anchor = Nexus::track_anchor(buffer)();
@@ -735,8 +733,7 @@ namespace {
         }
         auto skin = std::make_shared<Kakshya::MeshSkin>();
         skin->inverse_bind = { glm::mat4(1.0F) };
-        skin->influence_joints.assign(3, glm::uvec4(0U));
-        skin->influence_weights.assign(3, glm::vec4(1.0F, 0.0F, 0.0F, 0.0F));
+        skin->add_vertices(3, { { 0U, 1.0F } });
         buffer->set_skin(skin, { glm::scale(glm::mat4(1.0F), glm::vec3(2.0F)) });
         buffer->set_morphs(std::make_shared<const Kakshya::MeshMorphTargets>(
             Kakshya::MeshMorphTargets { { "lift", shape } }));

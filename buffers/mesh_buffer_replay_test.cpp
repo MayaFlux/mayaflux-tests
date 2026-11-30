@@ -51,8 +51,7 @@ namespace {
             for (size_t j = 0; j < joints; ++j) {
                 skin.inverse_bind.push_back(glm::mat4(1.0F));
             }
-            skin.influence_joints.assign(vertices, glm::uvec4(0));
-            skin.influence_weights.assign(vertices, glm::vec4(1.0F, 0.0F, 0.0F, 0.0F));
+            skin.add_vertices(vertices, { { 0U, 1.0F } });
             return std::make_shared<const Kakshya::MeshSkin>(std::move(skin));
         }
 
@@ -62,9 +61,9 @@ namespace {
         {
             glm::mat4 blended(0.0F);
             float total = 0.0F;
-            for (glm::length_t c = 0; c < 4; ++c) {
-                const float weight = skin.influence_weights[index][c];
-                blended += weight * palette[skin.influence_joints[index][c]];
+            for (size_t i = 0; i < skin.joints_of(index).size(); ++i) {
+                const float weight = skin.weights_of(index)[i];
+                blended += weight * palette[skin.joints_of(index)[i]];
                 total += weight;
             }
             blended += (1.0F - total) * glm::mat4(1.0F);
@@ -502,14 +501,87 @@ namespace {
         expect_matches_oracle(vertices, *skin, palette);
     }
 
+    TEST_F(MeshBufferReplayDeviceTest, AVertexFollowsMoreThanFourJointsAndVerticesDifferInHowMany)
+    {
+        constexpr size_t k_joints = 11;
+        const auto vertices = replay_triangles(1);
+        make(*replay_frame(vertices, replay_indices(1)));
+        Kakshya::MeshSkin many;
+        many.inverse_bind.assign(k_joints, glm::mat4(1.0F));
+        std::vector<std::pair<uint32_t, float>> all;
+        for (uint32_t joint = 0; joint < k_joints; ++joint) {
+            all.emplace_back(joint, 1.0F / static_cast<float>(k_joints));
+        }
+        many.add_vertex(all);
+        many.add_vertex({});
+        many.add_vertex(std::span(all).last(1));
+        const auto skin = std::make_shared<const Kakshya::MeshSkin>(std::move(many));
+        mesh->set_skin(skin);
+        attach_mesh();
+        render_mesh();
+
+        std::vector<glm::mat4> palette;
+        for (size_t joint = 0; joint < k_joints; ++joint) {
+            palette.push_back(glm::translate(glm::mat4(1.0F), glm::vec3(static_cast<float>(joint), 0.0F, 0.0F)));
+        }
+        ASSERT_TRUE(mesh->set_palette(palette));
+        run_cycles(1);
+
+        expect_matches_oracle(vertices, *skin, palette);
+        const auto read_vertices = read_mesh_vertices(vertices.size());
+        EXPECT_NEAR(read_vertices[0].position.x, vertices[0].position.x + 5.0F, 1e-4F);
+        EXPECT_NEAR(read_vertices[1].position.x, vertices[1].position.x, 1e-5F);
+        EXPECT_NEAR(read_vertices[2].position.x, vertices[2].position.x + 10.0F / 11.0F, 1e-4F);
+    }
+
+    /** A turn about x, alone or of a stretched mesh, shared half and half with a joint at rest. */
+    class MeshBufferDualQuaternionTest
+        : public MeshBufferReplayDeviceTest,
+          public ::testing::WithParamInterface<std::pair<float, float>> { };
+
+    TEST_P(MeshBufferDualQuaternionTest, ASharedTurnIsHalfTheAngleAtTheMeanStretch)
+    {
+        const auto [degrees, stretch] = GetParam();
+        const auto vertices = replay_triangles(1);
+        make(*replay_frame(vertices, replay_indices(1)));
+        Kakshya::MeshSkin twisted;
+        twisted.inverse_bind.assign(2, glm::mat4(1.0F));
+        twisted.blend = Kakshya::MeshSkinBlend::DualQuaternion;
+        twisted.add_vertices(3, { { 0U, 0.5F }, { 1U, 0.5F } });
+        mesh->set_skin(std::make_shared<const Kakshya::MeshSkin>(std::move(twisted)));
+        attach_mesh();
+        render_mesh();
+
+        const glm::vec3 axis(1.0F, 0.0F, 0.0F);
+        const glm::mat4 turned = glm::rotate(glm::mat4(1.0F), glm::radians(degrees), axis)
+            * glm::scale(glm::mat4(1.0F), glm::vec3(stretch));
+        ASSERT_TRUE(mesh->set_palette({ glm::mat4(1.0F), turned }));
+        run_cycles(1);
+
+        const glm::mat4 expected = glm::rotate(glm::mat4(1.0F), glm::radians(0.5F * degrees), axis)
+            * glm::scale(glm::mat4(1.0F), glm::vec3(0.5F * (1.0F + stretch)));
+        const auto read_vertices = read_mesh_vertices(vertices.size());
+        for (size_t v = 0; v < vertices.size(); ++v) {
+            const glm::vec3 position(expected * glm::vec4(vertices[v].position, 1.0F));
+            EXPECT_LT(glm::distance(read_vertices[v].position, position), 1e-4F) << v;
+            const glm::vec3 normal = glm::normalize(glm::mat3(expected) * vertices[v].normal);
+            EXPECT_LT(glm::distance(read_vertices[v].normal, normal), 1e-4F) << v;
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Turns, MeshBufferDualQuaternionTest,
+        ::testing::Values(std::pair { 90.0F, 1.0F }, std::pair { 170.0F, 1.0F },
+            std::pair { -170.0F, 1.0F }, std::pair { 120.0F, 2.0F }));
+
     TEST_F(MeshBufferReplayDeviceTest, AVertexBlendsItsJointsAndKeepsTheRestOfItsWeightInPlace)
     {
         const auto vertices = replay_triangles(1);
         make(*replay_frame(vertices, replay_indices(1)));
         Kakshya::MeshSkin blend;
         blend.inverse_bind = { glm::mat4(1.0F), glm::mat4(1.0F) };
-        blend.influence_joints = { glm::uvec4(0, 1, 0, 0), glm::uvec4(0), glm::uvec4(0) };
-        blend.influence_weights = { glm::vec4(0.5F, 0.5F, 0.0F, 0.0F), glm::vec4(0.25F, 0.0F, 0.0F, 0.0F), glm::vec4(0.0F) };
+        blend.add_vertices(1, { { 0U, 0.5F }, { 1U, 0.5F } });
+        blend.add_vertices(1, { { 0U, 0.25F } });
+        blend.add_vertex({});
         const auto skin = std::make_shared<const Kakshya::MeshSkin>(std::move(blend));
         mesh->set_skin(skin);
         attach_mesh();

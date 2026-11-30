@@ -7,10 +7,13 @@
 #include "../../support/scripted_window.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
+#include <glm/gtc/matrix_transform.hpp>
+
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Network/InstanceNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshSkin.hpp"
 #include "MayaFlux/Nodes/Graphics/GeometryLeafNode.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
 #include "MayaFlux/Nexus/Pheme/FieldTargets.hpp"
@@ -362,7 +365,8 @@ protected:
     }
 
     /** Two instances of a white square, left showing entry 1 and right entry 0. */
-    void make_pair(const std::shared_ptr<Nodes::GpuSync::GeometryWriterNode>& shape = indexed_quad_template())
+    void make_pair(const std::shared_ptr<Nodes::GpuSync::GeometryWriterNode>& shape = indexed_quad_template(),
+        const std::shared_ptr<const Kakshya::MeshSkin>& skin = nullptr)
     {
         network = std::make_shared<InstanceNetwork>();
         network->add_slot("left", shape);
@@ -371,6 +375,10 @@ protected:
         network->get_slot(1).transform[3] = glm::vec4(0.5F, 0.0F, 0.0F, 1.0F);
         network->get_slot(0).texture = 1U;
         network->get_slot(1).texture = 0U;
+        for (uint32_t slot = 0; skin && slot < 2; ++slot) {
+            network->get_slot(slot).skin = skin;
+            network->get_slot(slot).palette.assign(skin->joint_count(), glm::mat4(1.0F));
+        }
 
         buffer = std::make_shared<InstanceNetworkBuffer>(network);
         service->initialize_buffer(buffer);
@@ -514,6 +522,98 @@ TEST_F(InstanceNetworkLayerTest, TheTintMultipliesTheImageAndColorsAnEntryWithou
     EXPECT_NEAR(left_of(pixels)[1], 128, 1);
     EXPECT_EQ(right_of(pixels), (std::array<uint8_t, 4> { 0, 0, 255, 255 }));
 }
+
+/** Whether the draw is milled. */
+class InstanceNetworkSkinTest
+    : public InstanceNetworkLayerTest,
+      public ::testing::WithParamInterface<bool> {
+protected:
+    void SetUp() override
+    {
+        InstanceNetworkLayerTest::SetUp();
+        if (IsSkipped())
+            return;
+        Portal::Graphics::get_compute_press().shutdown();
+        ASSERT_TRUE(Portal::Graphics::get_compute_press().initialize());
+    }
+
+    void TearDown() override
+    {
+        InstanceNetworkLayerTest::TearDown();
+        Portal::Graphics::get_compute_press().shutdown();
+    }
+
+    /** The two squares, every vertex following the joints by equal weights. */
+    void make_skinned_pair(size_t joints, Kakshya::MeshSkinBlend blend = Kakshya::MeshSkinBlend::Linear)
+    {
+        Kakshya::MeshSkin skin;
+        skin.inverse_bind.assign(joints, glm::mat4(1.0F));
+        skin.blend = blend;
+        std::vector<std::pair<uint32_t, float>> influences;
+        for (uint32_t joint = 0; joint < joints; ++joint) {
+            influences.emplace_back(joint, 1.0F / static_cast<float>(joints));
+        }
+        for (int v = 0; v < 4; ++v) {
+            skin.add_vertex(influences);
+        }
+        make_pair(indexed_quad_template(), std::make_shared<const Kakshya::MeshSkin>(std::move(skin)));
+    }
+
+    std::vector<uint8_t> draw_skinned()
+    {
+        target = LayerDraw::square_target();
+        InstanceNetworkBuffer::RenderConfig config;
+        config.target_images = { target };
+        config.triangulate = GetParam();
+        buffer->set_layer_table(table);
+        buffer->setup_rendering(config);
+        return draw();
+    }
+
+    static std::array<uint8_t, 4> beside_left(const std::vector<uint8_t>& pixels)
+    {
+        return LayerDraw::texel_at(pixels, LayerDraw::k_extent / 4 + 4, LayerDraw::k_extent / 2);
+    }
+
+    const glm::mat4 turn = glm::rotate(glm::mat4(1.0F), glm::radians(150.0F), glm::vec3(0.0F, 0.0F, 1.0F));
+};
+
+TEST_P(InstanceNetworkSkinTest, EveryInfluenceMovesAnInstanceByItsOwnPalette)
+{
+    constexpr size_t k_joints = 6;
+    make_skinned_pair(k_joints);
+    network->get_slot(0).palette.back() = glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 0.6F * k_joints, 0.0F));
+
+    const auto pixels = draw_skinned();
+
+    EXPECT_EQ(left_of(pixels)[1], 0U);
+    EXPECT_EQ(LayerDraw::texel_at(pixels, LayerDraw::k_extent / 4, LayerDraw::k_extent / 5),
+        (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+    EXPECT_EQ(right_of(pixels), (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
+}
+
+TEST_P(InstanceNetworkSkinTest, SummedMatricesShrinkATwist)
+{
+    make_skinned_pair(2);
+    network->get_slot(0).palette[1] = turn;
+
+    const auto pixels = draw_skinned();
+
+    EXPECT_EQ(left_of(pixels)[1], 255U);
+    EXPECT_EQ(beside_left(pixels)[1], 0U);
+}
+
+TEST_P(InstanceNetworkSkinTest, DualQuaternionsKeepTheSizeOfATwist)
+{
+    make_skinned_pair(2, Kakshya::MeshSkinBlend::DualQuaternion);
+    network->get_slot(0).palette[1] = turn;
+
+    const auto pixels = draw_skinned();
+
+    EXPECT_EQ(beside_left(pixels)[1], 255U);
+}
+
+INSTANTIATE_TEST_SUITE_P(Milling, InstanceNetworkSkinTest, ::testing::Bool());
 
 class InstanceNetworkUvSetTest
     : public InstanceNetworkLayerTest,

@@ -1196,7 +1196,7 @@ namespace {
         return count;
     }
 
-    ShaderSpec skin_asm_spec(uint32_t workgroup = 256, std::size_t push_constants = 5,
+    ShaderSpec skin_asm_spec(uint32_t workgroup = 256, std::size_t push_constants = 6,
         GpuDataFormat joints = GpuDataFormat::UINT32, GpuDataFormat push_format = GpuDataFormat::UINT32,
         bool with_vertices = true)
     {
@@ -1210,8 +1210,9 @@ namespace {
             assemble.ssbo("vertices", BindingDirection::InOut, GpuDataFormat::FLOAT32);
         }
         assemble.ssbo("deltas", BindingDirection::Input, GpuDataFormat::FLOAT32)
-            .ssbo("morph_weights", BindingDirection::Input, GpuDataFormat::FLOAT32);
-        constexpr std::array<std::string_view, 6> names { "first_vertex", "vertex_count", "stride_words", "palette_base", "target_count", "extra" };
+            .ssbo("morph_weights", BindingDirection::Input, GpuDataFormat::FLOAT32)
+            .ssbo("ranges", BindingDirection::Input, GpuDataFormat::UINT32);
+        constexpr std::array<std::string_view, 7> names { "first_vertex", "vertex_count", "stride_words", "palette_base", "target_count", "dual_quaternion", "extra" };
         for (std::size_t i = 0; i < push_constants; ++i) {
             assemble.pc(std::string(names[i]), push_format);
         }
@@ -1221,30 +1222,32 @@ namespace {
     TEST(SkinAsmTest, TheEntryPointListsEveryBindingAndThePushConstantsInTheInterface)
     {
         EXPECT_TRUE(contains_all(emit_spirv_asm(skin_asm_spec()),
-            { { "OpEntryPoint GLCompute %main \"main\" %gid_var %buf_rest %buf_joints %buf_weights %buf_palette %buf_vertices %buf_deltas %buf_morph_weights %pc", "all seven bindings and the block" },
+            { { "OpEntryPoint GLCompute %main \"main\" %gid_var %buf_rest %buf_joints %buf_weights %buf_palette %buf_vertices %buf_deltas %buf_morph_weights %buf_ranges %pc", "all eight bindings and the block" },
                 { "OpExecutionMode %main LocalSize 256 1 1", "the workgroup size of the spec" },
                 { "%main = OpFunction", "an entry point" } }));
     }
 
-    TEST(SkinAsmTest, ThreadsPastTheVertexCountAreGuardedAndMorphTargetsAreLooped)
+    TEST(SkinAsmTest, ThreadsPastTheVertexCountAreGuardedAndMorphTargetsAndInfluencesAreLooped)
     {
         const std::string text = emit_spirv_asm(skin_asm_spec());
 
-        EXPECT_EQ(skin_count(text, "OpULessThan"), 2U);
+        EXPECT_EQ(skin_count(text, "OpULessThan"), 4U);
+        EXPECT_EQ(skin_count(text, "OpLoopMerge"), 3U);
         EXPECT_TRUE(contains_all(text,
             { { "OpSelectionMerge %sk_end None", "a structured guard" },
                 { "OpBranchConditional", "the guard branches" },
                 { "%sk_end = OpLabel", "every thread rejoins" } }));
     }
 
-    TEST(SkinAsmTest, EachVertexReadsTenRestWordsFourJointsFourWeightsAndTwelveMatrixElementsOfEachJoint)
+    TEST(SkinAsmTest, EachBlendReadsAJointAndWeightPerInfluenceAndItsWordsOfThePalette)
     {
         const std::string text = emit_spirv_asm(skin_asm_spec());
 
         EXPECT_EQ(skin_count(text, "OpAccessChain %pelem_rest"), 10U);
-        EXPECT_EQ(skin_count(text, "OpAccessChain %pelem_joints"), 4U);
-        EXPECT_EQ(skin_count(text, "OpAccessChain %pelem_weights"), 4U);
-        EXPECT_EQ(skin_count(text, "OpAccessChain %pelem_palette"), 48U);
+        EXPECT_EQ(skin_count(text, "OpAccessChain %pelem_ranges"), 2U);
+        EXPECT_EQ(skin_count(text, "OpAccessChain %pelem_joints"), 2U);
+        EXPECT_EQ(skin_count(text, "OpAccessChain %pelem_weights"), 2U);
+        EXPECT_EQ(skin_count(text, "OpAccessChain %pelem_palette"), 12U + 16U);
     }
 
     TEST(SkinAsmTest, ItWritesPositionNormalAndTangentAndNothingElse)
@@ -1270,16 +1273,16 @@ namespace {
     {
         const std::string text = emit_spirv_asm(skin_asm_spec());
 
-        EXPECT_EQ(skin_count(text, "InverseSqrt"), 2U);
-        EXPECT_EQ(skin_count(text, "OpFOrdGreaterThan"), 2U);
-        EXPECT_EQ(skin_count(text, "OpSelect %f32"), 3U);
+        EXPECT_EQ(skin_count(text, "InverseSqrt"), 3U);
+        EXPECT_EQ(skin_count(text, "OpFOrdGreaterThan"), 3U);
+        EXPECT_EQ(skin_count(text, "OpSelect %f32"), 6U);
     }
 
     TEST(SkinAsmTest, TheHandednessFlipsWithTheSignOfTheDeterminant)
     {
         const std::string text = emit_spirv_asm(skin_asm_spec());
 
-        EXPECT_EQ(skin_count(text, "OpFOrdLessThan"), 1U);
+        EXPECT_EQ(skin_count(text, "OpFOrdLessThan"), 3U);
         EXPECT_TRUE(contains_all(text, { { "%sk_fn1 = OpConstant %f32 -1.0", "the mirrored sign" } }));
     }
 
@@ -1305,15 +1308,15 @@ namespace {
 
     TEST(SkinAsmTest, AMalformedSpecEmitsNoEntryPoint)
     {
-        EXPECT_TRUE(contains_none(emit_spirv_asm(skin_asm_spec(256, 5, GpuDataFormat::UINT32, GpuDataFormat::UINT32, false)),
-            { { "%main = OpFunction", "seven bindings are needed" } }));
-        EXPECT_TRUE(contains_none(emit_spirv_asm(skin_asm_spec(256, 5, GpuDataFormat::FLOAT32)),
+        EXPECT_TRUE(contains_none(emit_spirv_asm(skin_asm_spec(256, 6, GpuDataFormat::UINT32, GpuDataFormat::UINT32, false)),
+            { { "%main = OpFunction", "eight bindings are needed" } }));
+        EXPECT_TRUE(contains_none(emit_spirv_asm(skin_asm_spec(256, 6, GpuDataFormat::FLOAT32)),
             { { "%main = OpFunction", "the joints are words" } }));
-        EXPECT_TRUE(contains_none(emit_spirv_asm(skin_asm_spec(256, 4)),
-            { { "%main = OpFunction", "five push constants are needed" } }));
-        EXPECT_TRUE(contains_none(emit_spirv_asm(skin_asm_spec(256, 6)),
-            { { "%main = OpFunction", "five push constants and no more" } }));
-        EXPECT_TRUE(contains_none(emit_spirv_asm(skin_asm_spec(256, 5, GpuDataFormat::UINT32, GpuDataFormat::FLOAT32)),
+        EXPECT_TRUE(contains_none(emit_spirv_asm(skin_asm_spec(256, 5)),
+            { { "%main = OpFunction", "six push constants are needed" } }));
+        EXPECT_TRUE(contains_none(emit_spirv_asm(skin_asm_spec(256, 7)),
+            { { "%main = OpFunction", "six push constants and no more" } }));
+        EXPECT_TRUE(contains_none(emit_spirv_asm(skin_asm_spec(256, 6, GpuDataFormat::UINT32, GpuDataFormat::FLOAT32)),
             { { "%main = OpFunction", "the push constants are words" } }));
         EXPECT_TRUE(contains_none(emit_spirv_asm(skin_asm_spec(0)),
             { { "%main = OpFunction", "a group has at least one invocation" } }));

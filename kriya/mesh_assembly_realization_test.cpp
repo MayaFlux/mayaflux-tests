@@ -839,8 +839,7 @@ namespace {
         auto assembly = std::make_shared<MeshAssemblyContainer>();
         Kakshya::MeshSkin skin;
         skin.inverse_bind = { glm::mat4(1.0F) };
-        skin.influence_joints.assign(3, glm::uvec4(0));
-        skin.influence_weights.assign(3, glm::vec4(1.0F, 0.0F, 0.0F, 0.0F));
+        skin.add_vertices(3, { { 0U, 1.0F } });
         Facets facets;
         facets.set(std::make_shared<const Kakshya::MeshSkin>(std::move(skin)));
         const auto skinned = assembly->add_source({ .geometry = level_triangle(), .name = "skinned", .facets = std::move(facets) });

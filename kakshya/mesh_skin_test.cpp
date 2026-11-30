@@ -15,8 +15,7 @@ namespace {
     {
         MeshSkin skin;
         skin.inverse_bind = { glm::mat4(1.0F), glm::mat4(1.0F) };
-        skin.influence_joints.assign(vertices, glm::uvec4(0, 1, 0, 0));
-        skin.influence_weights.assign(vertices, glm::vec4(0.5F, 0.5F, 0.0F, 0.0F));
+        skin.add_vertices(vertices, { { 0U, 0.5F }, { 1U, 0.5F } });
         return skin;
     }
 
@@ -46,15 +45,48 @@ namespace {
         EXPECT_FALSE(MeshSkin {}.valid());
     }
 
-    TEST(MeshSkinTest, AWeightedComponentMustNameAJointButAnUnusedOneNeedNot)
+    TEST(MeshSkinTest, AWeightedEntryMustNameAJointButAnUnweightedOneNeedNot)
     {
         auto names_nothing = two_joint_skin(2);
-        names_nothing.influence_joints[1] = glm::uvec4(0, 5, 0, 0);
+        names_nothing.influence_joints[1] = 5U;
         auto unused = two_joint_skin(2);
-        unused.influence_joints[1] = glm::uvec4(0, 1, 9, 9);
+        unused.influence_joints[1] = 9U;
+        unused.influence_weights[1] = 0.0F;
 
         EXPECT_FALSE(names_nothing.valid());
         EXPECT_TRUE(unused.valid());
+    }
+
+    TEST(MeshSkinTest, AVertexHoldsAsManyInfluencesAsItIsGiven)
+    {
+        MeshSkin skin;
+        skin.inverse_bind.assign(9, glm::mat4(1.0F));
+        std::vector<std::pair<uint32_t, float>> many;
+        for (uint32_t joint = 0; joint < 9; ++joint) {
+            many.emplace_back(joint, 1.0F / 9.0F);
+        }
+        skin.add_vertex(many);
+        skin.add_vertex({});
+        skin.add_vertices(1, { { 2U, 0.0F }, { 3U, 1.0F } });
+
+        EXPECT_TRUE(skin.valid(3));
+        EXPECT_EQ(skin.joints_of(0).size(), 9U);
+        EXPECT_EQ(skin.joints_of(0)[8], 8U);
+        EXPECT_TRUE(skin.joints_of(1).empty());
+        ASSERT_EQ(skin.weights_of(2).size(), 1U);
+        EXPECT_EQ(skin.joints_of(2)[0], 3U);
+        EXPECT_TRUE(skin.joints_of(3).empty());
+    }
+
+    TEST(MeshSkinTest, RangesThatDoNotFollowTheInfluencesMakeASkinInvalid)
+    {
+        auto backwards = two_joint_skin(2);
+        backwards.influence_offsets[1] = 5U;
+        auto late = two_joint_skin(2);
+        late.influence_offsets.front() = 1U;
+
+        EXPECT_FALSE(backwards.valid());
+        EXPECT_FALSE(late.valid());
     }
 
     TEST(MeshSkinTest, ASourceKeepsItsSkinInItsFacetsAndTheContainerFindsIt)

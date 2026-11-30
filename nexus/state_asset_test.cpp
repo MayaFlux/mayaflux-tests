@@ -209,8 +209,8 @@ namespace {
 
         auto skin = std::make_shared<Kakshya::MeshSkin>();
         skin->inverse_bind = { glm::mat4(1.0F) };
-        skin->influence_joints.assign(3, glm::uvec4(0U));
-        skin->influence_weights.assign(3, glm::vec4(1.0F, 0.0F, 0.0F, 0.0F));
+        skin->add_vertices(3, { { 0U, 1.0F } });
+        skin->blend = Kakshya::MeshSkinBlend::DualQuaternion;
         auto shape = node->get_mesh_vertices();
         for (auto& vertex : shape) {
             vertex.position.z += 1.0F;
@@ -241,7 +241,9 @@ namespace {
         ASSERT_NE(loaded, nullptr);
         const auto& slot = loaded->get_network()->get_slot(0);
         ASSERT_NE(slot.skin, nullptr);
+        EXPECT_EQ(slot.skin->blend, Kakshya::MeshSkinBlend::DualQuaternion);
         EXPECT_EQ(slot.skin->joint_count(), 1U);
+        EXPECT_EQ(slot.skin->blend, Kakshya::MeshSkinBlend::DualQuaternion);
         ASSERT_NE(slot.morphs, nullptr);
         EXPECT_EQ(slot.morphs->size(), 1U);
         EXPECT_EQ(slot.morph_weights, (std::vector<float> { 0.5F }));
@@ -272,8 +274,7 @@ namespace {
         auto skin = std::make_shared<Kakshya::MeshSkin>();
         skin->inverse_bind = { at(1.0F), at(2.0F), at(3.0F), at(4.0F) };
         for (const uint32_t joint : joint_of) {
-            skin->influence_joints.emplace_back(joint, 0U, 0U, 0U);
-            skin->influence_weights.emplace_back(1.0F, 0.0F, 0.0F, 0.0F);
+            skin->add_vertices(1, { { joint, 1.0F } });
         }
 
         auto network = std::make_shared<Nodes::Network::InstanceNetwork>();
@@ -303,7 +304,7 @@ namespace {
         ASSERT_NE(mesh, nullptr);
         const auto& read = mesh->get_mesh_vertices();
         ASSERT_EQ(read.size(), 3U);
-        ASSERT_EQ(slot.skin->influence_joints.size(), 3U);
+        ASSERT_EQ(slot.skin->vertex_count(), 3U);
 
         for (size_t v = 0; v < read.size(); ++v) {
             const auto corner = std::ranges::find_if(corners, [&](const glm::vec3& position) {
@@ -311,7 +312,7 @@ namespace {
             });
             ASSERT_NE(corner, corners.end());
             const uint32_t expected = joint_of[static_cast<size_t>(corner - corners.begin())];
-            const uint32_t joint = slot.skin->influence_joints[v].x;
+            const uint32_t joint = slot.skin->joints_of(v)[0];
 
             ASSERT_LT(joint, 4U);
             EXPECT_FLOAT_EQ(slot.skin->inverse_bind[joint][3].x, static_cast<float>(expected + 1U));
