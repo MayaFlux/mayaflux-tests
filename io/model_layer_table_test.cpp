@@ -7,7 +7,7 @@
 #include "MayaFlux/Buffers/Textures/LayerTable.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/IO/Detail/IOTransitions.hpp"
-#include "MayaFlux/IO/Image/STBImageWriter.hpp"
+#include "MayaFlux/IO/Image/FFmpegImageWriter.hpp"
 #include "MayaFlux/IO/Model/AssimpModelWriter.hpp"
 #include "MayaFlux/IO/Model/ModelReader.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
@@ -486,7 +486,7 @@ namespace {
     {
         const std::filesystem::path at = std::filesystem::current_path() / GetParam();
         std::filesystem::create_directories(at.parent_path());
-        IO::STBImageWriter writer;
+        IO::FFmpegImageWriter writer;
         ASSERT_TRUE(writer.write(at.string(), ImageData::allocate(2, 2, 4, ImageFormat::RGBA8).value()))
             << writer.get_last_error();
 

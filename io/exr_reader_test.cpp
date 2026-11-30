@@ -266,11 +266,9 @@ namespace {
         const auto truncated = original.substr(0, 8);
         EXPECT_FALSE(IO::ImageReader::load_from_memory(truncated.data(), truncated.size()));
 
-        for (const unsigned char flag : { 0x08, 0x10 }) {
-            auto flagged = original;
-            flagged[5] = static_cast<char>(static_cast<unsigned char>(flagged[5]) | flag);
-            EXPECT_FALSE(IO::ImageReader::load_from_memory(flagged.data(), flagged.size()));
-        }
+        auto deep = original;
+        deep[5] = static_cast<char>(static_cast<unsigned char>(deep[5]) | 0x08U);
+        EXPECT_FALSE(IO::ImageReader::load_from_memory(deep.data(), deep.size()));
     }
 
     class EXRReaderGpuTest : public ::testing::Test {

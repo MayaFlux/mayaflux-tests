@@ -11,7 +11,7 @@
 #include "MayaFlux/Kriya/MotionReflow.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
 #include "MayaFlux/Buffers/Network/RecordedGeometryBuffer.hpp"
-#include "MayaFlux/IO/Image/STBImageWriter.hpp"
+#include "MayaFlux/IO/Image/FFmpegImageWriter.hpp"
 #include "MayaFlux/Buffers/Textures/TextureBuffer.hpp"
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
@@ -1445,7 +1445,7 @@ namespace {
 
     MAYAFLUX_TEST_WITH(TEST_F, NexusStateDeviceTest, ATextureSnapshotLoadsBackWithItsSize, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
     {
-        IO::STBImageWriter::register_with_registry();
+        IO::FFmpegImageWriter::register_with_registry();
         auto& loom = Portal::Graphics::get_texture_manager();
         loom.shutdown();
         ASSERT_TRUE(loom.initialize(std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) { })));
