@@ -203,6 +203,20 @@ namespace {
             AlphaCase { MeshAssemblyAlpha::Opaque, true, MeshAssemblyAlpha::Mask },
             AlphaCase { MeshAssemblyAlpha::Blend, true, MeshAssemblyAlpha::Blend }));
 
+    TEST_F(ImportedLayerTableTest, AnOpacityMapReplacesALegacyOpacityOfZero)
+    {
+        auto material = mapped({ .base_color = carried("colour"), .opacity = carried("mask") });
+        material.facets.set(MeshAssemblySurface { .base_color = { 0.5F, 0.5F, 0.5F, 0.0F } });
+        Kakshya::MeshAssemblyProperties properties;
+        properties.entries.push_back({ .key = "$clr.diffuse", .value = std::vector<float> { 0.5F, 0.5F, 0.5F } });
+        material.facets.set(properties);
+
+        const auto table = table_of(material);
+
+        ASSERT_NE(table, nullptr);
+        EXPECT_EQ(table->get_values(0).at(0), glm::vec4(1.0F));
+    }
+
     struct PrecisionCase {
         ImageFormat source;
         vk::Format colour;
@@ -324,6 +338,7 @@ namespace {
         base.image = std::make_shared<const ImageData>(pixels);
         base.transform = Kakshya::MeshAssemblyUvTransform { .offset = { 0.25F, 0.5F }, .scale = { 2.0F, 3.0F }, .rotation = 0.5F };
         base.wrap_u = MeshAssemblyWrap::Mirror;
+        base.uv_set = 5;
         auto material = mapped({ .base_color = base });
         material.facets.set(MeshAssemblySurface {
             .base_color = { 0.5F, 0.25F, 0.125F, 1.0F },
@@ -348,6 +363,7 @@ namespace {
         ASSERT_TRUE(maps && maps->base_color && maps->base_color->image);
         EXPECT_EQ(*maps->base_color->image->as_uint8(), *pixels.as_uint8());
         EXPECT_EQ(maps->base_color->wrap_u, MeshAssemblyWrap::Mirror);
+        EXPECT_EQ(maps->base_color->uv_set, 5U);
         ASSERT_TRUE(maps->base_color->transform.has_value());
         EXPECT_NEAR(maps->base_color->transform->offset.x, 0.25F, 1e-4F);
         EXPECT_NEAR(maps->base_color->transform->offset.y, 0.5F, 1e-4F);

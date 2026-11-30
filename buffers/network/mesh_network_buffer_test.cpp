@@ -974,7 +974,7 @@ namespace {
         }
 
         /** Draw one cycle into a 64 pixel square target and read it back. */
-        std::vector<uint8_t> draw(const std::string& fragment = {})
+        std::vector<uint8_t> draw(const std::string& fragment = {}, bool milled = false)
         {
             target = loom().create_image_target({ .width = 64, .height = 64, .depth = true });
             EXPECT_NE(target, nullptr);
@@ -982,6 +982,7 @@ namespace {
             MeshNetworkBuffer::RenderConfig config;
             config.target_images = { target };
             config.fragment_shader = fragment;
+            config.triangulate = milled;
             buffer->set_layer_table(table);
             buffer->setup_rendering(config);
             if (lit_by) {
@@ -1064,6 +1065,29 @@ namespace {
 
         EXPECT_EQ(uploaded_entries(), (std::vector<uint32_t> { 1, 2 }));
     }
+
+    class MeshNetworkUvSetTest
+        : public MeshNetworkLayerTest,
+          public ::testing::WithParamInterface<bool> { };
+
+    TEST_P(MeshNetworkUvSetTest, EachSlotReadsAMapThroughItsOwnSets)
+    {
+        attach_joint_and_two_meshes();
+        table = LayerDraw::red_green_through_set(3);
+        ASSERT_NE(table, nullptr);
+        network->set_slot_entry(1, 0);
+        auto red = std::make_shared<Kakshya::MeshAssemblyVertexSets>();
+        red->uvs.assign(3, std::vector<glm::vec2>(3, { 0.25F, 0.5F }));
+        network->get_slot(1).vertex_sets = red;
+        network->get_slot(2).vertex_sets = LayerDraw::green_third_set(3);
+
+        const auto pixels = draw({}, GetParam());
+
+        EXPECT_EQ(at(pixels, 16, 32), (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
+        EXPECT_EQ(at(pixels, 48, 32), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Milling, MeshNetworkUvSetTest, ::testing::Bool());
 
     TEST_F(MeshNetworkLayerTest, ATableGivenAfterRenderingIsSetUpIsNotTaken)
     {

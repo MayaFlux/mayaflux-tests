@@ -515,6 +515,48 @@ TEST_F(InstanceNetworkLayerTest, TheTintMultipliesTheImageAndColorsAnEntryWithou
     EXPECT_EQ(right_of(pixels), (std::array<uint8_t, 4> { 0, 0, 255, 255 }));
 }
 
+class InstanceNetworkUvSetTest
+    : public InstanceNetworkLayerTest,
+      public ::testing::WithParamInterface<bool> {
+protected:
+    void SetUp() override
+    {
+        InstanceNetworkLayerTest::SetUp();
+        if (IsSkipped())
+            return;
+        Portal::Graphics::get_compute_press().shutdown();
+        ASSERT_TRUE(Portal::Graphics::get_compute_press().initialize());
+    }
+
+    void TearDown() override
+    {
+        InstanceNetworkLayerTest::TearDown();
+        Portal::Graphics::get_compute_press().shutdown();
+    }
+};
+
+TEST_P(InstanceNetworkUvSetTest, EveryInstanceReadsAMapThroughTheSetsOfTheTemplate)
+{
+    make_pair();
+    table = LayerDraw::red_green_through_set(3);
+    ASSERT_NE(table, nullptr);
+    network->get_slot(0).texture = 0U;
+    network->get_slot(0).vertex_sets = LayerDraw::green_third_set(4);
+    buffer->set_layer_table(table);
+    target = LayerDraw::square_target();
+    InstanceNetworkBuffer::RenderConfig config;
+    config.target_images = { target };
+    config.triangulate = GetParam();
+    buffer->setup_rendering(config);
+
+    const auto pixels = draw();
+
+    EXPECT_EQ(left_of(pixels), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+    EXPECT_EQ(right_of(pixels), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+}
+
+INSTANTIATE_TEST_SUITE_P(Milling, InstanceNetworkUvSetTest, ::testing::Bool());
+
 TEST_F(InstanceNetworkLayerTest, TheLitLayeredShaderLightsTheImageOfTheEntry)
 {
     make_pair();

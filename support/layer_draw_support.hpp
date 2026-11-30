@@ -8,6 +8,7 @@
 #include "MayaFlux/Buffers/Shaders/ShaderProcessor.hpp"
 #include "MayaFlux/Buffers/Textures/LayerTable.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
 #include "MayaFlux/Portal/Graphics/SamplerForge.hpp"
@@ -57,6 +58,34 @@ inline std::shared_ptr<Buffers::LayerTable> red_green_none()
         { { texel_image({ 0, 255, 0, 255 }) }, {} },
         { { nullptr }, {} },
     });
+}
+
+/**
+ * One imported surface entry whose base colour image, red then green, is read
+ * through a UV set. Vertices left at their default coordinate read red.
+ */
+inline std::shared_ptr<Buffers::LayerTable> red_green_through_set(uint32_t set)
+{
+    const std::array<uint8_t, 8> pixels { 255, 0, 0, 255, 0, 255, 0, 255 };
+    auto image = loom().create_2d(2, 1, Portal::Graphics::ImageFormat::RGBA8, pixels.data());
+    std::vector<glm::vec4> values(15, glm::vec4(0.0F));
+    values[0] = glm::vec4(1.0F);
+    values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
+    values[3] = { 0.0F, 0.0F, 1.0F, 1.0F };
+    values[4] = { 0.0F, 1.0F, 1.0F, 4.0F * static_cast<float>(set) };
+    return Buffers::LayerTable::create({ { { image, nullptr, nullptr, nullptr, nullptr, nullptr }, values } });
+}
+
+/** Three further UV sets, of which only the third reads green. */
+inline std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> green_third_set(size_t vertices)
+{
+    auto sets = std::make_shared<Kakshya::MeshAssemblyVertexSets>();
+    sets->uvs = {
+        std::vector<glm::vec2>(vertices, { 0.25F, 0.5F }),
+        std::vector<glm::vec2>(vertices, { 0.25F, 0.5F }),
+        std::vector<glm::vec2>(vertices, { 0.75F, 0.5F }),
+    };
+    return sets;
 }
 
 inline std::shared_ptr<Portal::Graphics::ImageTarget> square_target()
@@ -120,7 +149,7 @@ inline bool reads_records_of(const Buffers::ShaderConfig& config, const Buffers:
         return false;
     }
     const uint64_t address = (static_cast<uint64_t>(high->second) << 32U) | low->second;
-    return address == table.records()->get_device_address();
+    return address == table.records_address();
 }
 
 /** What a shader config declares for a table: its records address and its arrays. */
@@ -128,7 +157,7 @@ inline void expect_table_declared(const Buffers::ShaderConfig& config, const Buf
 {
     using Buffers::LayerTable;
 
-    EXPECT_NE(table.records()->get_device_address(), 0U);
+    EXPECT_NE(table.records_address(), 0U);
     EXPECT_TRUE(reads_records_of(config, table));
     for (uint32_t i = 0; i < LayerTable::k_arrays; ++i) {
         const auto name = "layerArray" + std::to_string(i);

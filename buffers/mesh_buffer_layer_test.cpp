@@ -433,5 +433,52 @@ namespace {
     INSTANTIATE_TEST_SUITE_P(Sides, MeshBufferSurfaceNormalTest,
         ::testing::Values(std::pair { -2.0F, true }, std::pair { 2.0F, false }));
 
+    TEST_F(MeshBufferLayerTest, TheUvStreamTakesASlotOfItsOwnBesideStateFields)
+    {
+        ASSERT_TRUE(mesh->declare_state("kept", 64, sizeof(float), false));
+        const auto kept = mesh->get_buffer_resources().back_buffers.front().buffer;
+        mesh->set_layer_table(table);
+        set_up_rendering();
+
+        const std::vector<uint32_t> larger(64, 0U);
+        ASSERT_TRUE(LayerTable::upload_extra_uvs(mesh, larger));
+
+        const auto& slots = mesh->get_buffer_resources().back_buffers;
+        ASSERT_EQ(slots.size(), 2U);
+        EXPECT_EQ(slots.front().buffer, kept);
+        const auto* binding = LayerDraw::draw_binding(mesh, LayerTable::k_uv_stream_binding);
+        ASSERT_NE(binding, nullptr);
+        EXPECT_EQ(binding->buffer_info.buffer, slots.back().buffer);
+        EXPECT_EQ(binding->buffer_info.range, larger.size() * sizeof(uint32_t));
+    }
+
+    /** The UV set a map names and whether the mesh is milled. */
+    class MeshBufferUvSetTest
+        : public MeshBufferLayerTest,
+          public ::testing::WithParamInterface<std::pair<uint32_t, bool>> { };
+
+    TEST_P(MeshBufferUvSetTest, AMapIsSampledThroughTheSetItNames)
+    {
+        const auto [set, milled] = GetParam();
+        const auto surfaces = LayerDraw::red_green_through_set(set);
+        ASSERT_NE(surfaces, nullptr);
+        mesh->set_vertex_sets(LayerDraw::green_third_set(4));
+        mesh->set_layer_table(surfaces);
+        target = LayerDraw::square_target();
+        MeshBuffer::RenderConfig config;
+        config.target_images = { target };
+        config.triangulate = milled;
+        mesh->setup_rendering(config);
+
+        const auto middle = middle_after_a_cycle();
+
+        EXPECT_EQ(middle, (set == 3 ? std::array<uint8_t, 4> { 0, 255, 0, 255 }
+                                    : std::array<uint8_t, 4> { 255, 0, 0, 255 }));
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Sets, MeshBufferUvSetTest,
+        ::testing::Values(std::pair { 0U, false }, std::pair { 3U, false },
+            std::pair { 0U, true }, std::pair { 3U, true }));
+
 } // namespace
 } // namespace MayaFlux::Test

@@ -7,6 +7,8 @@
 #include "MayaFlux/Buffers/Textures/LayerTable.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
+#include "MayaFlux/Portal/Graphics/PrimitiveMill.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -59,7 +61,7 @@ namespace {
         static std::vector<uint32_t> record_words(const std::shared_ptr<LayerTable>& table, size_t count)
         {
             std::vector<uint32_t> words(count);
-            std::memcpy(words.data(), table->records()->get_mapped_ptr(), count * sizeof(uint32_t));
+            std::memcpy(words.data(), table->records().mapped_ptr, count * sizeof(uint32_t));
             return words;
         }
     };
@@ -285,7 +287,9 @@ namespace {
 
         LayerDraw::expect_table_declared(config, *table);
         EXPECT_TRUE(config.bindings.contains("other"));
-        EXPECT_EQ(config.bindings.size(), 1U + LayerTable::k_arrays);
+        EXPECT_EQ(config.bindings.size(), 3U + LayerTable::k_arrays);
+        EXPECT_EQ(config.bindings.at("extraUvs").binding, LayerTable::k_uv_stream_binding);
+        EXPECT_EQ(config.bindings.at("millSources").binding, Portal::Graphics::PrimitiveMill::k_source_binding);
         EXPECT_EQ(config.specialization_constants.at(2U), 7U);
         EXPECT_EQ(config.specialization_constants.size(), 3U);
     }
@@ -303,6 +307,44 @@ namespace {
 
         EXPECT_TRUE(LayerDraw::reads_records_of(config, *second));
         EXPECT_FALSE(LayerDraw::reads_records_of(config, *first));
+    }
+
+    TEST(LayerTableUvStreamTest, EveryFurtherSetOfEveryVertexIsHeldInDrawOrder)
+    {
+        std::vector<Kakshya::MeshVertex> first(2);
+        first[0].uv = { 0.1F, 0.2F };
+        first[1].uv = { 0.3F, 0.4F };
+        std::vector<Kakshya::MeshVertex> second(1);
+        second[0].uv = { 0.5F, 0.6F };
+        Kakshya::MeshAssemblyVertexSets sets;
+        sets.uvs = { { { 1.0F, 2.0F }, { 3.0F, 4.0F } }, { { 5.0F, 6.0F }, { 7.0F, 8.0F } }, { { 9.0F, 10.0F } } };
+        const std::array<LayerTable::UvPart, 2> parts { { { first, &sets }, { second, nullptr } } };
+
+        const auto stream = LayerTable::pack_extra_uvs(parts);
+
+        ASSERT_EQ(stream.size(), 4U + 3U * 3U * 2U);
+        EXPECT_EQ(stream[0], 3U);
+        EXPECT_EQ(stream[1], 3U);
+        std::vector<float> values;
+        for (size_t i = 4; i < stream.size(); ++i) {
+            values.push_back(std::bit_cast<float>(stream[i]));
+        }
+        EXPECT_EQ(values, (std::vector<float> {
+                              1.0F, 2.0F, 5.0F, 6.0F, 0.1F, 0.2F,
+                              3.0F, 4.0F, 7.0F, 8.0F, 0.3F, 0.4F,
+                              0.5F, 0.6F, 0.5F, 0.6F, 0.5F, 0.6F }));
+    }
+
+    TEST(LayerTableUvStreamTest, GeometryWithoutFurtherSetsStillMakesAStream)
+    {
+        const std::vector<Kakshya::MeshVertex> vertices(3);
+        const LayerTable::UvPart part { vertices, nullptr };
+
+        const auto stream = LayerTable::pack_extra_uvs({ &part, 1 });
+
+        ASSERT_EQ(stream.size(), 6U);
+        EXPECT_EQ(stream[0], 0U);
+        EXPECT_EQ(stream[1], 3U);
     }
 
 } // namespace
