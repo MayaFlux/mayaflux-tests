@@ -3,6 +3,28 @@
 
 #include "../../support/input_test_support.hpp"
 #include "MayaFlux/Core/Backends/Input/SerialInputBackend.hpp"
+
+#ifdef MAYAFLUX_PLATFORM_WINDOWS
+#ifdef STRICT
+#undef STRICT
+#endif
+#ifdef IGNORE
+#undef IGNORE
+#endif
+#ifdef PASSTHROUGH
+#undef PASSTHROUGH
+#endif
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
+#ifdef ABSOLUTE
+#undef ABSOLUTE
+#endif
+#endif // MAYAFLUX_PLATFORM_WINDOWS
+
 #include "MayaFlux/Portal/Network/SerialSource.hpp"
 #include "MayaFlux/Vruta/NetworkSource.hpp"
 
