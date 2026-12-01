@@ -512,10 +512,10 @@ namespace {
         EXPECT_TRUE(position_is(at(data, 3), 0, -1));
         EXPECT_TRUE(position_is(at(data, 4), 2, 1));
         EXPECT_TRUE(position_is(at(data, 5), 2, -1));
-        EXPECT_TRUE(uv_is(at(data, 0), 0, 1));
-        EXPECT_TRUE(uv_is(at(data, 1), 0, 0));
-        EXPECT_TRUE(uv_is(at(data, 2), 1, 0));
-        EXPECT_TRUE(uv_is(at(data, 5), 1, 1));
+        EXPECT_TRUE(uv_is(at(data, 0), 30, 31));
+        EXPECT_TRUE(uv_is(at(data, 1), 30, 30));
+        EXPECT_TRUE(uv_is(at(data, 2), 31, 30));
+        EXPECT_TRUE(uv_is(at(data, 5), 31, 31));
         EXPECT_EQ(at(data, 0).color[0], 0.0F);
         EXPECT_EQ(at(data, 5).color[0], 1.0F);
     }
@@ -848,7 +848,7 @@ namespace {
         ASSERT_EQ(plain.size(), wired.size());
         for (size_t i = 0; i < 6; ++i) {
             const auto p = at(plain, i);
-            EXPECT_LT(p.uv[0], 2.0F) << "vertex " << i;
+            EXPECT_GE(p.uv[0], 30.0F) << "vertex " << i;
             EXPECT_TRUE(position_is(at(wired, i), p.position[0], p.position[1], p.position[2])) << "vertex " << i;
         }
     }

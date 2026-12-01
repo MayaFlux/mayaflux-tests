@@ -1,5 +1,6 @@
 #include "network_buffer_fixture.hpp"
 #include "../../support/test_metadata.hpp"
+#include "../../support/layer_draw_support.hpp"
 
 #include "MayaFlux/Buffers/Network/RecordedGeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Network/SpatialHashProcessor.hpp"
@@ -459,6 +460,149 @@ namespace {
 
         EXPECT_EQ(recorded->get_processing_chain()->get_processors(recorded).size(), 1U);
         EXPECT_FALSE(recorded->has_state("hash_cell_count"));
+    }
+
+    // Sizes in the units of the positions
+
+    /** A frame whose one size attribute goes under the given name. */
+    std::shared_ptr<const SpatialData> sized_frame(PrimitiveTopology topology, const std::string& name, float size)
+    {
+        auto frame = std::make_shared<SpatialData>();
+        frame->topology = topology;
+        if (topology == PrimitiveTopology::POINT_LIST) {
+            frame->positions = { glm::vec3(0.0F) };
+        } else {
+            frame->positions = { { -0.75F, 0.0F, 0.0F }, { 0.75F, 0.0F, 0.0F } };
+            frame->vertex_counts_per_curve = { 2 };
+        }
+        frame->attributes.push_back({ .name = name, .scope = SpatialScope::Constant,
+            .values = Kakshya::DataVariant { std::vector<float> { size } } });
+        return frame;
+    }
+
+    class RecordedExtentTest : public RecordedGeometryDeviceTest {
+    protected:
+        void SetUp() override
+        {
+            RecordedGeometryDeviceTest::SetUp();
+            if (IsSkipped())
+                return;
+            LayerDraw::start_drawing(backend());
+            target = LayerDraw::square_target();
+        }
+
+        void TearDown() override
+        {
+            root.reset();
+            RecordedGeometryDeviceTest::TearDown();
+            target.reset();
+            LayerDraw::stop_drawing();
+        }
+
+        void set_up(const std::shared_ptr<const SpatialData>& frame, Portal::Graphics::RenderConfig config = {})
+        {
+            make(4, frame->topology);
+            recorded->write_frame(frame);
+            config.target_images = { target };
+            recorded->setup_rendering(config);
+        }
+
+        std::vector<uint8_t> draw()
+        {
+            root = std::make_shared<Buffers::RootGraphicsBuffer>();
+            root->initialize();
+            root->add_child_buffer(recorded);
+            return LayerDraw::draw_cycle(root, target);
+        }
+
+        /** The red of the texel a number of texels below the middle. */
+        static uint8_t below_middle(const std::vector<uint8_t>& pixels, uint32_t texels)
+        {
+            return LayerDraw::texel_at(pixels, LayerDraw::k_extent / 2, LayerDraw::k_extent / 2 + texels)[0];
+        }
+
+        std::shared_ptr<Portal::Graphics::ImageTarget> target;
+        std::shared_ptr<Buffers::RootGraphicsBuffer> root;
+    };
+
+    TEST_F(RecordedExtentTest, AFrameWithWidthsIsMilledAtTheSizesItStates)
+    {
+        set_up(sized_frame(PrimitiveTopology::POINT_LIST, "width", 0.5F));
+
+        EXPECT_EQ(recorded->get_render_config().unit_extents, std::optional<bool> { true });
+        EXPECT_TRUE(recorded->get_render_config().triangulate);
+        EXPECT_EQ(recorded->get_render_processor()->get_mill_spec().point_scale, 1.0F);
+        EXPECT_EQ(recorded->get_render_processor()->get_mill_spec().width_scale, 1.0F);
+    }
+
+    TEST_F(RecordedExtentTest, APointOfAWidthSpansThatShareOfTheView)
+    {
+        set_up(sized_frame(PrimitiveTopology::POINT_LIST, "width", 0.5F));
+
+        const auto pixels = draw();
+
+        EXPECT_GT(below_middle(pixels, 0), 200U);
+        EXPECT_GT(below_middle(pixels, 5), 200U);
+        EXPECT_LT(below_middle(pixels, 11), 20U);
+    }
+
+    TEST_F(RecordedExtentTest, ACurveOfAWidthIsThatThick)
+    {
+        set_up(sized_frame(PrimitiveTopology::LINE_STRIP, "width", 0.5F));
+
+        const auto pixels = draw();
+
+        EXPECT_GT(below_middle(pixels, 0), 200U);
+        EXPECT_GT(below_middle(pixels, 5), 200U);
+        EXPECT_LT(below_middle(pixels, 11), 20U);
+    }
+
+    TEST_F(RecordedExtentTest, APointOfAScalarKeepsItsSizeInPixels)
+    {
+        set_up(sized_frame(PrimitiveTopology::POINT_LIST, "scalar", 8.0F));
+
+        EXPECT_EQ(recorded->get_render_config().unit_extents, std::optional<bool> { false });
+        const auto pixels = draw();
+
+        EXPECT_GT(below_middle(pixels, 1), 200U);
+        EXPECT_LT(below_middle(pixels, 7), 20U);
+    }
+
+    TEST_F(RecordedExtentTest, ABufferToldOfWidthsBeforeAnyFrameTakesThem)
+    {
+        make(4);
+        recorded->set_unit_extents(true);
+        Portal::Graphics::RenderConfig config;
+        config.target_images = { target };
+
+        recorded->setup_rendering(config);
+
+        EXPECT_EQ(recorded->get_render_config().unit_extents, std::optional<bool> { true });
+        EXPECT_EQ(recorded->get_render_processor()->get_mill_spec().point_scale, 1.0F);
+    }
+
+    TEST_F(RecordedExtentTest, AConfigThatRefusesExtentsOverridesTheFrame)
+    {
+        Portal::Graphics::RenderConfig config;
+        config.unit_extents = false;
+
+        set_up(sized_frame(PrimitiveTopology::POINT_LIST, "width", 0.5F), config);
+
+        EXPECT_EQ(recorded->get_render_config().unit_extents, std::optional<bool> { false });
+        EXPECT_FALSE(recorded->get_render_config().triangulate);
+    }
+
+    TEST_F(RecordedExtentTest, VerticesDrawnAsPointsKeepTheMillsOneSize)
+    {
+        Portal::Graphics::RenderConfig config;
+        config.polygon_mode = Portal::Graphics::PolygonMode::POINT;
+
+        set_up(sized_frame(PrimitiveTopology::LINE_STRIP, "width", 0.5F), config);
+
+        const Portal::Graphics::MillSpec plain;
+        const auto& spec = recorded->get_render_processor()->get_mill_spec();
+        EXPECT_FALSE(spec.use_vertex_extent);
+        EXPECT_EQ(spec.point_scale, plain.point_scale);
     }
 
 } // namespace

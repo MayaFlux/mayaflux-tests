@@ -764,5 +764,107 @@ namespace {
 
     INSTANTIATE_TEST_SUITE_P(Sides, MeshBufferSurfaceSideTest, ::testing::Bool());
 
+    /** A normal map leaning up the image, lit from one side, on a milled square. */
+    class MeshBufferMilledNormalTest
+        : public MeshBufferLayerTest,
+          public ::testing::WithParamInterface<std::pair<float, bool>> { };
+
+    TEST_P(MeshBufferMilledNormalTest, AWholeTriangleKeepsItsNormalMapThroughTheMill)
+    {
+        const auto [height, lit] = GetParam();
+        auto values = LayerDraw::surface_values();
+        values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
+        const auto surfaces = LayerTable::create({ { LayerDraw::surface_images({ LayerDraw::texel_image({ 255, 255, 255, 255 }),
+                                                           LayerDraw::texel_image({ 128, 218, 218, 255 }) }),
+            values } });
+        ASSERT_NE(surfaces, nullptr);
+        mesh->set_layer_table(surfaces);
+        target = LayerDraw::square_target();
+        MeshBuffer::RenderConfig config;
+        config.target_images = { target };
+        config.fragment_shader = "triangle_lit.frag.spv";
+        config.triangulate = true;
+        mesh->setup_rendering(config);
+        Nexus::InfluenceBlock influence;
+        influence.position = { 0.0F, height, 0.1F };
+        influence.intensity = 5.0F;
+        influence.radius = 20.0F;
+        Nexus::bind_influence_block(mesh->get_render_processor())(influence);
+
+        const auto middle = middle_after_a_cycle();
+
+        if (lit) {
+            EXPECT_GT(middle[1], 40U);
+        } else {
+            EXPECT_LT(middle[1], 20U);
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Sides, MeshBufferMilledNormalTest,
+        ::testing::Values(std::pair { -2.0F, true }, std::pair { 2.0F, false }));
+
+    /** What a square shows is the same drawn as it is and through the mill. */
+    class MeshBufferMilledMatchTest
+        : public MeshBufferLayerTest,
+          public ::testing::WithParamInterface<const char*> {
+    protected:
+        std::vector<uint8_t> drawn(bool milled)
+        {
+            auto data = facing_square();
+            auto& bytes = std::get<std::vector<uint8_t>>(data.vertex_variant);
+            const std::array<glm::vec2, 4> corners { { { 0.0F, 1.0F }, { 1.0F, 1.0F }, { 1.0F, 0.0F }, { 0.0F, 0.0F } } };
+            for (size_t v = 0; v < corners.size(); ++v) {
+                std::memcpy(bytes.data() + v * sizeof(Kakshya::MeshVertex) + offsetof(Kakshya::MeshVertex, uv),
+                    &corners[v], sizeof(glm::vec2));
+            }
+            auto square = make_square(std::move(data));
+            const std::string fragment = GetParam();
+            if (fragment.find("textured") != std::string::npos) {
+                square->bind_diffuse_texture(LayerDraw::texel_image({ 40, 200, 90, 255 }));
+            }
+
+            const auto into = LayerDraw::square_target();
+            MeshBuffer::RenderConfig config;
+            config.target_images = { into };
+            config.fragment_shader = fragment;
+            config.triangulate = milled;
+            square->setup_rendering(config);
+            if (fragment.find("lit") != std::string::npos) {
+                Nexus::InfluenceBlock influence;
+                influence.position = { 0.4F, 0.4F, 0.6F };
+                influence.intensity = 2.0F;
+                influence.radius = 20.0F;
+                Nexus::bind_influence_block(square->get_render_processor())(influence);
+            }
+
+            auto under = std::make_shared<Buffers::RootGraphicsBuffer>();
+            under->initialize();
+            under->add_child_buffer(square);
+            auto pixels = LayerDraw::draw_cycle(under, into);
+            under.reset();
+            release(square);
+            return pixels;
+        }
+    };
+
+    TEST_P(MeshBufferMilledMatchTest, MilledTrianglesAreShadedAsUnmilledOnes)
+    {
+        const auto plain = drawn(false);
+        const auto milled = drawn(true);
+
+        ASSERT_EQ(plain.size(), milled.size());
+        size_t covered = 0;
+        size_t differing = 0;
+        for (size_t i = 0; i < plain.size(); ++i) {
+            covered += i % 4 == 1 && plain[i] > 0 ? 1U : 0U;
+            differing += std::abs(static_cast<int>(plain[i]) - static_cast<int>(milled[i])) > 1 ? 1U : 0U;
+        }
+        EXPECT_GT(covered, 900U);
+        EXPECT_EQ(differing, 0U);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Fragments, MeshBufferMilledMatchTest,
+        ::testing::Values("mesh_textured.frag.spv", "mesh_textured_lit.frag.spv", "triangle_lit.frag.spv"));
+
 } // namespace
 } // namespace MayaFlux::Test

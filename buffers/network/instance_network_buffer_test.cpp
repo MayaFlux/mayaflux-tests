@@ -15,7 +15,9 @@
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshSkin.hpp"
 #include "MayaFlux/Nodes/Graphics/GeometryLeafNode.hpp"
+#include "MayaFlux/Nodes/Graphics/LineSegmentsNode.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
+#include "MayaFlux/Nodes/Graphics/PointCollectionNode.hpp"
 #include "MayaFlux/Nexus/Pheme/FieldTargets.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
@@ -458,7 +460,7 @@ TEST_F(InstanceNetworkLayerTest, ATableDeclaresItsBindingsInPlaceOfInstanceTextu
     EXPECT_FALSE(config.bindings.contains("diffuseTex"));
 }
 
-TEST_F(InstanceNetworkLayerTest, APointTemplateIgnoresTheTable)
+TEST_F(InstanceNetworkLayerTest, APointTemplateDrawsFromTheTable)
 {
     make_pair(point_template());
     buffer->set_layer_table(table);
@@ -466,8 +468,8 @@ TEST_F(InstanceNetworkLayerTest, APointTemplateIgnoresTheTable)
     set_up_rendering();
 
     const auto& config = buffer->get_render_processor()->get_config();
-    EXPECT_FALSE(LayerDraw::reads_records_of(config, *table));
-    EXPECT_FALSE(config.bindings.contains("layerArray0"));
+    EXPECT_EQ(config.shader_path, "instance_point_line_layered.vert.spv");
+    LayerDraw::expect_table_declared(config, *table);
 }
 
 TEST_F(InstanceNetworkLayerTest, ATableGivenAfterRenderingIsSetUpIsNotTaken)
@@ -714,6 +716,164 @@ TEST_P(InstanceNetworkSurfaceGlowTest, EmissionFollowsTheInstanceScalarUnlessUnl
 INSTANTIATE_TEST_SUITE_P(Surfaces, InstanceNetworkSurfaceGlowTest,
     ::testing::Values(std::pair { "", false }, std::pair { "", true },
         std::pair { "instance_lit.frag.spv", false }, std::pair { "instance_lit.frag.spv", true }));
+
+/** One white point, drawn as a point or milled, or one white line along u. */
+enum class SparseShape : uint8_t {
+    Points,
+    MilledPoints,
+    Lines
+};
+
+class InstanceNetworkSparseTest
+    : public InstanceNetworkLayerTest,
+      public ::testing::WithParamInterface<SparseShape> {
+protected:
+    void SetUp() override
+    {
+        InstanceNetworkLayerTest::SetUp();
+        if (IsSkipped())
+            return;
+        Portal::Graphics::get_compute_press().shutdown();
+        ASSERT_TRUE(Portal::Graphics::get_compute_press().initialize());
+    }
+
+    void TearDown() override
+    {
+        InstanceNetworkLayerTest::TearDown();
+        Portal::Graphics::get_compute_press().shutdown();
+    }
+
+    static bool lines() { return GetParam() == SparseShape::Lines; }
+
+    /** Two instances of the shape. The point takes u, and the line runs from zero to one. */
+    void set_up(const std::shared_ptr<Buffers::LayerTable>& from, float u = 0.5F)
+    {
+        std::shared_ptr<Nodes::GpuSync::GeometryWriterNode> shape;
+        if (lines()) {
+            auto segments = std::make_shared<Nodes::GpuSync::LineSegmentsNode>(2);
+            segments->add_line(
+                { .position = { -0.2F, 0.0F, 0.0F }, .color = glm::vec4(1.0F), .thickness = 4.0F, .uv = { 0.0F, 0.5F } },
+                { .position = { 0.2F, 0.0F, 0.0F }, .color = glm::vec4(1.0F), .thickness = 4.0F, .uv = { 1.0F, 0.5F } });
+            shape = segments;
+        } else {
+            shape = std::make_shared<Nodes::GpuSync::PointCollectionNode>(std::vector<Kakshya::PointVertex> {
+                { .position = glm::vec3(0.0F), .color = glm::vec4(1.0F), .size = 40.0F, .uv = { u, 0.5F } } });
+        }
+        shape->compute_frame();
+        make_pair(shape);
+        buffer->set_layer_table(from);
+        target = LayerDraw::square_target();
+        InstanceNetworkBuffer::RenderConfig config;
+        config.target_images = { target };
+        config.triangulate = GetParam() == SparseShape::MilledPoints;
+        buffer->setup_rendering(config);
+        if (lines()) {
+            Kinesis::ViewTransform view;
+            view.view[3][2] = 0.5F;
+            buffer->get_render_processor()->set_view_transform(view, false, Portal::Graphics::CullMode::NONE);
+        }
+    }
+
+    /** The texel a number of texels along a line from the left instance's middle. */
+    static std::array<uint8_t, 4> along_left(const std::vector<uint8_t>& pixels, int texels)
+    {
+        return LayerDraw::texel_at(pixels,
+            static_cast<uint32_t>(static_cast<int>(LayerDraw::k_extent / 4) + texels), LayerDraw::k_extent / 2);
+    }
+};
+
+TEST_P(InstanceNetworkSparseTest, ALineIsAlwaysMilledAndAPointOnlyWhenAsked)
+{
+    set_up(table);
+
+    EXPECT_EQ(buffer->get_render_processor()->is_triangulate(), GetParam() != SparseShape::Points);
+}
+
+TEST_P(InstanceNetworkSparseTest, EveryInstanceShowsTheImageOfItsEntry)
+{
+    set_up(table);
+
+    const auto pixels = draw();
+
+    EXPECT_EQ(left_of(pixels), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+    EXPECT_EQ(right_of(pixels), (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
+}
+
+TEST_P(InstanceNetworkSparseTest, AMapIsSampledAtTheCoordinatesOfTheSourceVertex)
+{
+    const auto halves = LayerDraw::red_green_through_set(0);
+    ASSERT_NE(halves, nullptr);
+    if (lines()) {
+        set_up(halves);
+        network->get_slot(0).texture = 0U;
+        network->get_slot(0).dirty = true;
+
+        const auto pixels = draw();
+
+        EXPECT_EQ(along_left(pixels, -5), (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
+        EXPECT_EQ(along_left(pixels, 4), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+        return;
+    }
+    set_up(halves, 0.75F);
+    network->get_slot(0).texture = 0U;
+    network->get_slot(0).dirty = true;
+
+    EXPECT_EQ(left_of(draw()), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+}
+
+TEST_P(InstanceNetworkSparseTest, AMaskedEntryBelowItsCutoffDrawsNothing)
+{
+    auto values = LayerDraw::surface_values();
+    values[0] = { 1.0F, 1.0F, 1.0F, 0.2F };
+    values[1] = { 0.0F, 0.0F, 0.0F, 0.5F };
+    values[2] = { 0.0F, 1.0F, 1.0F, 0.0F };
+    const auto masked = Buffers::LayerTable::create({ { LayerDraw::surface_images(), values },
+        { LayerDraw::surface_images(), LayerDraw::surface_values() } });
+    ASSERT_NE(masked, nullptr);
+    set_up(masked);
+
+    const auto pixels = draw();
+
+    EXPECT_EQ(left_of(pixels), (std::array<uint8_t, 4> { 255, 255, 255, 255 }));
+    EXPECT_EQ(right_of(pixels)[0], 0U);
+}
+
+TEST_P(InstanceNetworkSparseTest, TheTintOfAnInstanceAndTheEmissionOfItsEntryShowWithoutLight)
+{
+    auto values = LayerDraw::surface_values();
+    values[0] = { 0.0F, 0.0F, 0.0F, 1.0F };
+    values[1] = { 0.0F, 0.5F, 0.0F, 0.5F };
+    const auto glowing = Buffers::LayerTable::create({ { LayerDraw::surface_images(), values },
+        { LayerDraw::surface_images(), LayerDraw::surface_values() } });
+    ASSERT_NE(glowing, nullptr);
+    set_up(glowing);
+    network->get_slot(0).tint = { 0.0F, 0.0F, 1.0F };
+    network->get_slot(0).dirty = true;
+
+    const auto pixels = draw();
+
+    EXPECT_EQ(left_of(pixels), (std::array<uint8_t, 4> { 0, 0, 255, 255 }));
+    EXPECT_GT(right_of(pixels)[1], 60U);
+    EXPECT_EQ(right_of(pixels)[0], 0U);
+}
+
+INSTANTIATE_TEST_SUITE_P(Shapes, InstanceNetworkSparseTest,
+    ::testing::Values(SparseShape::Points, SparseShape::MilledPoints, SparseShape::Lines));
+
+TEST_F(InstanceNetworkLayerTest, ATemplateOfExtentsIsMilledAtItsOwnSizes)
+{
+    make_pair(point_template());
+    network->set_unit_extents(true);
+
+    set_up_rendering();
+
+    EXPECT_EQ(buffer->get_render_config().unit_extents, std::optional<bool> { true });
+    EXPECT_TRUE(buffer->get_render_processor()->is_triangulate());
+    const auto& spec = buffer->get_render_processor()->get_mill_spec();
+    EXPECT_EQ(spec.point_scale, 1.0F);
+    EXPECT_EQ(spec.width_scale, 1.0F);
+    EXPECT_TRUE(spec.billboard_instances);
+}
 
 #if defined(MAYAFLUX_TEST_NATIVE_WINDOWS)
 

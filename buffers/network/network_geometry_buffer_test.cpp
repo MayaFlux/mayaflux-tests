@@ -2,6 +2,7 @@
 #include "../../support/test_metadata.hpp"
 
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Nodes/Network/Operators/FieldOperator.hpp"
 #include "MayaFlux/Nodes/Network/PointCloudNetwork.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
@@ -332,6 +333,41 @@ namespace {
 
         EXPECT_NO_THROW(buffer->update_chain_render_range(0, 0, 4, std::nullopt));
         EXPECT_NO_THROW(buffer->update_chain_render_range(3, 0, 4, std::nullopt));
+    }
+
+    std::shared_ptr<PointCloudNetwork> extent_cloud()
+    {
+        auto cloud = std::make_shared<PointCloudNetwork>();
+        cloud->create_operator<Nodes::Network::FieldOperator>()->initialize(
+            std::vector<Kakshya::PointVertex>(8, { .position = glm::vec3(0.0F), .size = 0.5F }));
+        cloud->set_unit_extents(true);
+        return cloud;
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NetworkBufferDeviceTest, ACloudOfExtentsIsMilledAtItsOwnSizes, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        attach(extent_cloud());
+
+        render();
+
+        EXPECT_EQ(buffer->get_render_config().unit_extents, std::optional<bool> { true });
+        EXPECT_TRUE(buffer->get_render_config().triangulate);
+        EXPECT_EQ(buffer->get_render_processor()->get_mill_spec().width_scale, 1.0F);
+        EXPECT_EQ(buffer->get_render_processor()->get_mill_spec().point_scale, 1.0F);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NetworkBufferDeviceTest, AConfigThatRefusesExtentsDrawsACloudAsBefore, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        attach(extent_cloud());
+        RenderConfig config;
+        config.unit_extents = false;
+
+        render(config);
+
+        const Portal::Graphics::MillSpec plain;
+        EXPECT_EQ(buffer->get_render_config().unit_extents, std::optional<bool> { false });
+        EXPECT_EQ(buffer->get_render_processor()->get_mill_spec().width_scale, plain.width_scale);
+        EXPECT_EQ(buffer->get_render_processor()->get_mill_spec().point_scale, plain.point_scale);
     }
 
 } // namespace

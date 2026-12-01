@@ -1611,6 +1611,7 @@ TEST(NexusRenderSinkRecordTest, DrawConfigurationSurvivesARoundTrip)
     record.view_pinned = true;
     record.draw_band = Portal::Graphics::DrawBand::TRANSLUCENT;
     record.draw_priority = 4;
+    record.unit_extents = true;
 
     IO::JSONSerializer serializer;
     const auto read = serializer.decode<Nexus::State::RenderSinkRecord>(serializer.encode(record));
@@ -1629,6 +1630,7 @@ TEST(NexusRenderSinkRecordTest, ARecordSavedWithoutTheDrawMembersReadsWithTheirD
     EXPECT_TRUE(read->depth_write);
     EXPECT_FALSE(read->view_pinned);
     EXPECT_FALSE(read->draw_band.has_value());
+    EXPECT_FALSE(read->unit_extents.has_value());
     EXPECT_EQ(read->draw_priority, 2);
 }
 

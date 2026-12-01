@@ -281,5 +281,87 @@ namespace {
         EXPECT_TRUE(Kakshya::spatial_cluster_ids(SpatialData {}).empty());
     }
 
+    TEST(SpatialWidthTest, AWidthFillsTheScalarOfAFrameWithoutOne)
+    {
+        auto frame = points(3);
+        frame.attributes.push_back(attribute<float>("width", SpatialScope::Varying, { 0.5F, 0.25F, 0.0F }));
+
+        const auto access = Kakshya::as_spatial_vertex_access(frame, distinct_defaults());
+
+        ASSERT_TRUE(access.has_value());
+        const auto records = records_of(*access);
+        EXPECT_EQ(records[0].scalar, 0.5F);
+        EXPECT_EQ(records[1].scalar, 0.25F);
+        EXPECT_EQ(records[2].scalar, 0.0F);
+        EXPECT_TRUE(Kakshya::spatial_widths_are_extents(frame));
+    }
+
+    TEST(SpatialWidthTest, AScalarIsTakenOverAWidthAndLeavesTheWidthWithoutMeaning)
+    {
+        auto frame = points(2);
+        frame.attributes.push_back(attribute<float>("width", SpatialScope::Varying, { 0.5F, 0.5F }));
+        frame.attributes.push_back(attribute<float>("scalar", SpatialScope::Varying, { 4.0F, 8.0F }));
+
+        const auto access = Kakshya::as_spatial_vertex_access(frame);
+
+        ASSERT_TRUE(access.has_value());
+        EXPECT_EQ(records_of(*access)[1].scalar, 8.0F);
+        EXPECT_FALSE(Kakshya::spatial_widths_are_extents(frame));
+    }
+
+    TEST(SpatialWidthTest, AScalarThatCannotBeReadGivesWayToTheWidth)
+    {
+        auto wrong_type = points(2);
+        wrong_type.attributes.push_back(attribute<uint32_t>("scalar", SpatialScope::Varying, { 4U, 8U }));
+        wrong_type.attributes.push_back(attribute<float>("width", SpatialScope::Varying, { 0.5F, 0.75F }));
+        auto wrong_size = points(2);
+        wrong_size.attributes.push_back(attribute<float>("scalar", SpatialScope::Varying, { 4.0F }));
+        wrong_size.attributes.push_back(attribute<float>("width", SpatialScope::Varying, { 0.5F, 0.75F }));
+
+        for (const auto* frame : { &wrong_type, &wrong_size }) {
+            const auto access = Kakshya::as_spatial_vertex_access(*frame);
+            ASSERT_TRUE(access.has_value());
+            EXPECT_EQ(records_of(*access)[1].scalar, 0.75F);
+            EXPECT_TRUE(Kakshya::spatial_widths_are_extents(*frame));
+        }
+    }
+
+    TEST(SpatialWidthTest, OneWidthAndAWidthPerCurveReachEveryVertex)
+    {
+        auto constant = points(3);
+        constant.attributes.push_back(attribute<float>("width", SpatialScope::Constant, { 0.3F }));
+        auto per_curve = strips({ 2, 1 });
+        per_curve.attributes.push_back(attribute<float>("width", SpatialScope::Uniform, { 0.1F, 0.2F }));
+
+        const auto one = Kakshya::as_spatial_vertex_access(constant);
+        const auto curves = Kakshya::as_spatial_vertex_access(per_curve);
+
+        ASSERT_TRUE(one.has_value());
+        ASSERT_TRUE(curves.has_value());
+        EXPECT_EQ(records_of(*one)[2].scalar, 0.3F);
+        EXPECT_EQ(records_of(*curves)[1].scalar, 0.1F);
+        EXPECT_EQ(records_of(*curves)[2].scalar, 0.2F);
+        EXPECT_TRUE(Kakshya::spatial_widths_are_extents(constant));
+        EXPECT_TRUE(Kakshya::spatial_widths_are_extents(per_curve));
+    }
+
+    TEST(SpatialWidthTest, AWidthThatDoesNotMatchItsFrameIsNoWidth)
+    {
+        const auto config = distinct_defaults();
+        auto short_of = points(3);
+        short_of.attributes.push_back(attribute<float>("width", SpatialScope::Varying, { 0.5F, 0.5F }));
+        auto wrong_type = points(3);
+        wrong_type.attributes.push_back(attribute<glm::vec2>("width", SpatialScope::Constant, { { 1.0F, 1.0F } }));
+
+        for (const auto* frame : { &short_of, &wrong_type }) {
+            const auto access = Kakshya::as_spatial_vertex_access(*frame, config);
+            ASSERT_TRUE(access.has_value());
+            EXPECT_EQ(records_of(*access)[0].scalar, config.default_size);
+            EXPECT_FALSE(Kakshya::spatial_widths_are_extents(*frame));
+        }
+        EXPECT_FALSE(Kakshya::spatial_widths_are_extents(points(3)));
+        EXPECT_FALSE(Kakshya::spatial_widths_are_extents(SpatialData {}));
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

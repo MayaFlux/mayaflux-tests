@@ -2,9 +2,13 @@
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kakshya/NDData/VertexAccess.hpp"
+#include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
 #include "MayaFlux/Nodes/Graphics/PointCollectionNode.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
+#include "MayaFlux/Nodes/Network/Operators/GraphicsOperator.hpp"
+#include "MayaFlux/Nodes/Network/PointCloudNetwork.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -166,6 +170,94 @@ TEST(InstanceNetworkAssemblyTest, DifferentMaterialsGiveSeparateNetworksForTheSa
     EXPECT_EQ(plain->slot_count(), 2U);
     EXPECT_EQ(shiny->slot_count(), 1U);
     EXPECT_NE(plain->get_slot(0).node, shiny->get_slot(0).node);
+}
+
+namespace {
+
+    /** Two points, with a width each when given. */
+    Kakshya::SpatialData sized_points(std::vector<float> widths = {})
+    {
+        Kakshya::SpatialData shot { .topology = Portal::Graphics::PrimitiveTopology::POINT_LIST,
+            .positions = { { 0.0F, 0.0F, 0.0F }, { 1.0F, 0.0F, 0.0F } } };
+        if (!widths.empty()) {
+            shot.attributes.push_back({ .name = "width", .scope = Kakshya::SpatialScope::Varying,
+                .values = Kakshya::DataVariant { std::move(widths) } });
+        }
+        return shot;
+    }
+
+    std::vector<Kakshya::Vertex> cloud_vertices(const std::shared_ptr<Nodes::Network::PointCloudNetwork>& cloud)
+    {
+        const auto* held = dynamic_cast<Nodes::Network::GraphicsOperator*>(cloud->get_operator());
+        if (!held) {
+            return {};
+        }
+        const auto bytes = held->get_vertex_data();
+        std::vector<Kakshya::Vertex> vertices(bytes.size() / sizeof(Kakshya::Vertex));
+        std::memcpy(vertices.data(), bytes.data(), vertices.size() * sizeof(Kakshya::Vertex));
+        return vertices;
+    }
+
+}
+
+TEST(InstanceNetworkAssemblyTest, APointTemplateWithWidthsSaysItsSizesAreExtents)
+{
+    auto assembly = std::make_shared<MeshAssemblyContainer>();
+    const auto sized = assembly->add_source({ .geometry = sized_points({ 0.5F, 0.25F }), .name = "sized" });
+    const auto bare = assembly->add_source({ .geometry = sized_points(), .name = "bare" });
+    const auto mesh = assembly->add_source({ .geometry = triangle(), .name = "mesh" });
+    for (const auto source : { sized, bare, mesh }) {
+        ASSERT_TRUE(assembly->add_placement({ .source = source }).has_value());
+    }
+    const auto groups = assembly->groups();
+    ASSERT_EQ(groups.size(), 3U);
+
+    EXPECT_TRUE(make_instance_network(assembly, groups[0])->has_unit_extents());
+    EXPECT_FALSE(make_instance_network(assembly, groups[1])->has_unit_extents());
+    EXPECT_FALSE(make_instance_network(assembly, groups[2])->has_unit_extents());
+}
+
+TEST(PointCloudAssemblyWidthTest, WidthsGrowWithTheScaleOfTheirRow)
+{
+    auto assembly = std::make_shared<MeshAssemblyContainer>();
+    const auto source = assembly->add_source({ .geometry = sized_points({ 0.5F, 0.25F }), .name = "sized" });
+    ASSERT_TRUE(assembly->add_placement({ .source = source }).has_value());
+    ASSERT_TRUE(assembly->add_placement({ .source = source, .local = glm::scale(glm::mat4(1.0F), glm::vec3(4.0F)) }).has_value());
+    ASSERT_TRUE(assembly->add_placement({ .source = source, .local = glm::scale(glm::mat4(1.0F), glm::vec3(-2.0F)) }).has_value());
+    const std::array<uint64_t, 3> rows { 0, 1, 2 };
+
+    const auto cloud = Nodes::Network::make_point_cloud_network(assembly, rows);
+
+    ASSERT_NE(cloud, nullptr);
+    EXPECT_TRUE(cloud->has_unit_extents());
+    const auto vertices = cloud_vertices(cloud);
+    ASSERT_EQ(vertices.size(), 6U);
+    const std::array<float, 6> expected { 0.5F, 0.25F, 2.0F, 1.0F, 1.0F, 0.5F };
+    for (size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_NEAR(vertices[i].scalar, expected[i], 1e-4F) << i;
+    }
+}
+
+TEST(PointCloudAssemblyWidthTest, WidthsOfSomeRowsOnlyAreLeftOutOfAll)
+{
+    auto assembly = std::make_shared<MeshAssemblyContainer>();
+    const auto sized = assembly->add_source({ .geometry = sized_points({ 0.01F, 0.01F }), .name = "sized" });
+    const auto bare = assembly->add_source({ .geometry = sized_points(), .name = "bare" });
+    ASSERT_TRUE(assembly->add_placement({ .source = sized, .local = glm::scale(glm::mat4(1.0F), glm::vec3(4.0F)) }).has_value());
+    ASSERT_TRUE(assembly->add_placement({ .source = bare }).has_value());
+    const std::array<uint64_t, 2> rows { 0, 1 };
+
+    const auto cloud = Nodes::Network::make_point_cloud_network(assembly, rows);
+
+    ASSERT_NE(cloud, nullptr);
+    EXPECT_FALSE(cloud->has_unit_extents());
+    const auto vertices = cloud_vertices(cloud);
+    ASSERT_EQ(vertices.size(), 4U);
+    const float fallback = Kakshya::VertexAccessConfig {}.default_size;
+    for (const auto& vertex : vertices) {
+        EXPECT_EQ(vertex.scalar, fallback);
+    }
+    EXPECT_EQ(assembly->spatial(sized)->attributes.size(), 1U);
 }
 
 }

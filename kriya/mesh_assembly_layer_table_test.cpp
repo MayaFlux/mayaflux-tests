@@ -128,6 +128,32 @@ namespace {
         EXPECT_GT(instanced, 0U);
     }
 
+    TEST_F(RealizationLayerTableTest, InstancedPointsTakeTheTableAndShowTheMaterialOfTheirRows)
+    {
+        auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
+        Kakshya::SpatialData shot;
+        shot.topology = Portal::Graphics::PrimitiveTopology::POINT_LIST;
+        shot.positions = { glm::vec3(0.0F), glm::vec3(1.0F) };
+        const auto dust = assembly->add_source({ .geometry = shot, .name = "dust" });
+        std::ignore = assembly->add_material({ .name = "stone" });
+        const auto rubber = assembly->add_material({ .name = "rubber" });
+        std::ignore = assembly->add_placement({ .name = "near", .source = dust, .material = rubber });
+        std::ignore = assembly->add_placement({ .name = "far", .source = dust, .material = rubber });
+        MeshAssemblyRealizeOptions options;
+        options.partition = Kakshya::Partitions::instanced(2);
+        const auto realized = MeshAssemblyRealization::create(assembly, options);
+        ASSERT_NE(realized, nullptr);
+        ASSERT_EQ(realized->parts().size(), 1U);
+        const auto& part = realized->parts().front();
+        ASSERT_NE(part.instances, nullptr);
+
+        EXPECT_EQ(realized->bind_layer_table(table), 1U);
+
+        EXPECT_EQ(part.instance_buffer->get_layer_table(), table);
+        EXPECT_EQ(part.instances->get_slot(0).texture, 1U);
+        EXPECT_EQ(part.instances->get_slot(1).texture, 1U);
+    }
+
     /** Row 0 a group that is hidden, rows 1 and 2 under it, row 2 shown again by its own entry, row 3 apart. */
     std::shared_ptr<Kakshya::MeshAssemblyContainer> hidden_assembly(bool keyed = false)
     {
