@@ -3,7 +3,7 @@
 
 #include "../support/scoped_working_dir.hpp"
 
-#include "MayaFlux/IO/Model/FbxSkinning.hpp"
+#include "MayaFlux/IO/Model/FbxExtensions.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::writable_temp>() }))
 
@@ -135,6 +135,98 @@ namespace {
             SkinningCase { "Dual", { "DualQuaternion", "DualQuaternion" }, true },
             SkinningCase { "Mixed", { "DualQuaternion", "Linear" }, false }),
         [](const ::testing::TestParamInfo<SkinningCase>& info) { return info.param.name; });
+
+    class FbxExtensionTest : public ::testing::Test {
+    protected:
+        std::string written(const std::string& bytes)
+        {
+            const auto path = (std::filesystem::current_path() / "stated.fbx").string();
+            std::ofstream(path, std::ios::binary) << bytes;
+            return path;
+        }
+
+        ScopedWorkingDir cwd;
+    };
+
+    std::string blended_text(const char* type)
+    {
+        return std::string("; FBX 7.5.0 project file\nObjects:  {\n"
+                           "\tGeometry: 5, \"Geometry::\", \"Mesh\" {\n"
+                           "\t\tVertices: *9 {\n\t\t\ta: 0,0,0,1.5,0,0,\n0,-2,0\n\t\t}\n\t}\n"
+                           "\tDeformer: 6, \"Deformer::\", \"Skin\" {\n\t\tSkinningType: \"")
+            + type
+            + "\"\n\t\tIndexes: *2 {\n\t\t\ta: 1,2\n\t\t}\n"
+              "\t\tBlendWeights: *2 {\n\t\t\ta: 0.25,3\n\t\t}\n\t}\n}\n"
+              "Connections:  {\n\t;Deformer::, Geometry::\n\tC: \"OO\",6,5\n}\n";
+    }
+
+    TEST_F(FbxExtensionTest, BlendWeightsReachTheirControlPointsAndStayShares)
+    {
+        const auto blends = IO::Detail::fbx_blend_shares(written(blended_text("Blend")));
+
+        ASSERT_EQ(blends.size(), 1U);
+        const auto& [points, shares] = blends.front();
+        ASSERT_EQ(points.size(), 3U);
+        EXPECT_EQ(points[1], glm::vec3(1.5F, 0.0F, 0.0F));
+        EXPECT_EQ(points[2], glm::vec3(0.0F, -2.0F, 0.0F));
+        EXPECT_EQ(shares, (std::vector<float> { 0.0F, 0.25F, 1.0F }));
+    }
+
+    TEST_F(FbxExtensionTest, ASkinOfAnotherTypeHasNoShares)
+    {
+        EXPECT_TRUE(IO::Detail::fbx_blend_shares(written(blended_text("Linear"))).empty());
+        EXPECT_TRUE(IO::Detail::fbx_blend_shares("absent.fbx").empty());
+    }
+
+    TEST_F(FbxExtensionTest, ATextFileCutShortIsReadWithoutFailing)
+    {
+        const auto whole = blended_text("Blend");
+        for (size_t length = 0; length < whole.size(); length += 3) {
+            std::ignore = IO::Detail::fbx_blend_shares(written(whole.substr(0, length)));
+        }
+    }
+
+    TEST_F(FbxExtensionTest, PivotsAndExchangedAxesAreListedByMaterialAndFile)
+    {
+        const std::string text = "Objects:  {\n"
+                                 "\tMaterial: 1, \"Material::skin\", \"\" {\n\t}\n"
+                                 "\tTexture: 2, \"Texture::a\", \"\" {\n"
+                                 "\t\tRelativeFilename: \"..\\maps\\Hide.PNG\"\n"
+                                 "\t\tProperties70:  {\n"
+                                 "\t\t\tP: \"TextureRotationPivot\", \"Vector3D\", \"Vector\", \"\",0.5,0.25,0\n"
+                                 "\t\t\tP: \"UVSwap\", \"bool\", \"\", \"\",1\n\t\t}\n\t}\n"
+                                 "\tTexture: 3, \"Texture::b\", \"\" {\n"
+                                 "\t\tRelativeFilename: \"plain.png\"\n"
+                                 "\t\tProperties70:  {\n"
+                                 "\t\t\tP: \"UVSwap\", \"bool\", \"\", \"\",0\n\t\t}\n\t}\n}\n"
+                                 "Connections:  {\n\tC: \"OP\",2,1, \"DiffuseColor\"\n\tC: \"OP\",3,1, \"Bump\"\n}\n";
+
+        const auto placements = IO::Detail::fbx_texture_placements(written(text));
+
+        ASSERT_EQ(placements.size(), 1U);
+        const auto found = placements.find({ "skin", "hide.png" });
+        ASSERT_NE(found, placements.end());
+        EXPECT_EQ(std::get<0>(found->second), glm::vec2(0.5F, 0.25F));
+        EXPECT_EQ(std::get<1>(found->second), glm::vec2(0.0F));
+        EXPECT_TRUE(std::get<2>(found->second));
+    }
+
+    TEST_F(FbxExtensionTest, TheOlderTextFormNamesItsObjectsInConnections)
+    {
+        const std::string text = "Objects:  {\n"
+                                 "\tMaterial: \"Material::skin\", \"\" {\n\t}\n"
+                                 "\tTexture: \"Texture::a\", \"TextureVideoClip\" {\n"
+                                 "\t\tFileName: \"/art/hide.png\"\n"
+                                 "\t\tProperties60:  {\n"
+                                 "\t\t\tProperty: \"TextureScalingPivot\", \"Vector3D\", \"\",1,2,0\n\t\t}\n\t}\n}\n"
+                                 "Connections:  {\n\tConnect: \"OP\", \"Texture::a\", \"Material::skin\", \"DiffuseColor\"\n}\n";
+
+        const auto placements = IO::Detail::fbx_texture_placements(written(text));
+
+        ASSERT_EQ(placements.size(), 1U);
+        EXPECT_EQ(placements.begin()->first, (std::pair<std::string, std::string> { "skin", "hide.png" }));
+        EXPECT_EQ(std::get<1>(placements.begin()->second), glm::vec2(1.0F, 2.0F));
+    }
 
 } // namespace
 } // namespace MayaFlux::Test

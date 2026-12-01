@@ -67,10 +67,10 @@ inline std::shared_ptr<Buffers::LayerTable> red_green_none()
 /** The values of an imported surface that states nothing, as make_layer_table lays them out. */
 inline std::vector<glm::vec4> surface_values()
 {
-    std::vector<glm::vec4> values(47, glm::vec4(0.0F));
+    std::vector<glm::vec4> values(49, glm::vec4(0.0F));
     values[0] = glm::vec4(1.0F);
     values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
-    for (size_t position = 0; position < 18; ++position) {
+    for (size_t position = 0; position < 19; ++position) {
         values[position < 6 ? 3 + 2 * position : 23 + 2 * (position - 6)] = { 1.0F, 0.0F, 0.0F, 1.0F };
     }
     values[15] = { 1.0F, 1.0F, 0.0F, 0.0F };
@@ -86,7 +86,7 @@ inline std::vector<glm::vec4> surface_values()
 inline std::vector<std::shared_ptr<Core::VKImage>> surface_images(
     std::vector<std::shared_ptr<Core::VKImage>> leading = {})
 {
-    leading.resize(18);
+    leading.resize(19);
     return leading;
 }
 

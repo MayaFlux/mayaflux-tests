@@ -866,5 +866,25 @@ namespace {
     INSTANTIATE_TEST_SUITE_P(Fragments, MeshBufferMilledMatchTest,
         ::testing::Values("mesh_textured.frag.spv", "mesh_textured_lit.frag.spv", "triangle_lit.frag.spv"));
 
+    TEST_F(MeshBufferLayerTest, ALightmapAddsItsLightOverTheBaseColorWithoutAnyLamp)
+    {
+        auto values = LayerDraw::surface_values();
+        auto images = LayerDraw::surface_images({ LayerDraw::texel_image({ 0, 255, 255, 255 }) });
+        images[18] = LayerDraw::texel_image({ 255, 128, 0, 255 });
+        const auto surfaces = LayerTable::create({ { images, values } });
+        ASSERT_NE(surfaces, nullptr);
+        mesh->set_layer_table(surfaces);
+        set_up_rendering("triangle_lit.frag.spv");
+        Nexus::InfluenceBlock dark;
+        dark.radius = 0.0F;
+        Nexus::bind_influence_block(mesh->get_render_processor())(dark);
+
+        const auto middle = middle_after_a_cycle();
+
+        EXPECT_LT(middle[0], 5U);
+        EXPECT_GT(middle[1], 60U);
+        EXPECT_LT(middle[2], 5U);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

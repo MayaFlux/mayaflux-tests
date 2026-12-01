@@ -108,8 +108,8 @@ namespace {
 
         ASSERT_NE(table, nullptr);
         EXPECT_EQ(table->entry_count(), 3U);
-        EXPECT_EQ(table->images_per_entry(), 18U);
-        EXPECT_EQ(table->values_per_entry(), 47U);
+        EXPECT_EQ(table->images_per_entry(), 19U);
+        EXPECT_EQ(table->values_per_entry(), 49U);
         for (uint32_t position = 0; position < table->images_per_entry(); ++position) {
             EXPECT_FALSE(table->location(2, position).has_value()) << position;
         }
@@ -562,6 +562,168 @@ namespace {
 
         ASSERT_NE(table, nullptr);
         EXPECT_FALSE(table->location(0, k_base).has_value());
+    }
+
+    MeshAssemblyTexture grey(const std::string& path, std::vector<uint8_t> levels, uint32_t width)
+    {
+        auto image = ImageData::allocate(width, static_cast<uint32_t>(levels.size()) / width, 4, ImageFormat::RGBA8).value();
+        auto& bytes = *image.as_uint8();
+        for (size_t i = 0; i < levels.size(); ++i) {
+            std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(i * 4), 3, levels[i]);
+            bytes[i * 4 + 3] = 255;
+        }
+        return { .path = path, .image = std::make_shared<const ImageData>(std::move(image)) };
+    }
+
+    MeshAssemblyMaterial older(std::vector<std::pair<std::string, MeshAssemblyTexture>> held, MeshAssemblyMaps maps = {})
+    {
+        for (auto& [use, texture] : held) {
+            maps.others.push_back({ .use = use, .index = 0, .texture = std::move(texture) });
+        }
+        return mapped(maps);
+    }
+
+    struct OlderMapCase {
+        const char* use;
+        uint32_t position;
+    };
+
+    class ImportedOlderMapTest
+        : public ImportedLayerTableTest,
+          public ::testing::WithParamInterface<OlderMapCase> { };
+
+    TEST_P(ImportedOlderMapTest, AnOlderMapFillsThePositionItStandsFor)
+    {
+        const auto [use, position] = GetParam();
+
+        const auto table = table_of(older({ { use, grey(use, { 40, 200 }, 2) } }));
+
+        ASSERT_NE(table, nullptr);
+        for (uint32_t at = 0; at < table->images_per_entry(); ++at) {
+            EXPECT_EQ(table->location(0, at).has_value(), at == position) << at;
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Uses, ImportedOlderMapTest,
+        ::testing::Values(
+            OlderMapCase { "Specular", 9 },
+            OlderMapCase { "Reflection", 2 },
+            OlderMapCase { "Ambient", 5 },
+            OlderMapCase { "Shininess", 3 },
+            OlderMapCase { "Height", 1 }));
+
+    TEST_F(ImportedLayerTableTest, ADisplacementMapAndASecondMapOfAUseAreNotDrawn)
+    {
+        auto material = older({ { "Displacement", grey("high", { 9 }, 1) } });
+        auto maps = *material.facets.get<MeshAssemblyMaps>();
+        maps.others.push_back({ .use = "Specular", .index = 1, .texture = grey("second", { 9 }, 1) });
+        material.facets.set(maps);
+
+        const auto table = table_of(material);
+
+        ASSERT_NE(table, nullptr);
+        for (uint32_t at = 0; at < table->images_per_entry(); ++at) {
+            EXPECT_FALSE(table->location(0, at).has_value()) << at;
+        }
+    }
+
+    TEST_F(ImportedLayerTableTest, AnOlderMapLeavesAPositionTheMaterialFills)
+    {
+        const auto table = table_of(older({ { "Height", grey("high", { 0, 255 }, 2) } },
+            { .normal = grey("flat", { 77 }, 1) }));
+
+        ASSERT_NE(table, nullptr);
+        const auto held = table->download_image(0, 1);
+        ASSERT_TRUE(held.has_value());
+        EXPECT_EQ((*held->as_uint8())[0], 77U);
+    }
+
+    TEST_F(ImportedLayerTableTest, AnAmbientMapThatIsTheColourMapDoesNotOcclude)
+    {
+        const auto colour = grey("colour", { 9 }, 1);
+
+        const auto table = table_of(older({ { "Ambient", colour } }, { .base_color = colour }));
+
+        ASSERT_NE(table, nullptr);
+        EXPECT_FALSE(table->location(0, 5).has_value());
+    }
+
+    TEST_F(ImportedLayerTableTest, ShininessBecomesTheRoughnessOfItsExponent)
+    {
+        auto material = older({ { "Shininess", grey("gloss", { 0, 255 }, 2) } });
+        Kakshya::MeshAssemblyProperties properties;
+        properties.entries.push_back({ .key = "$mat.shininess", .value = std::vector<float> { 30.0F } });
+        material.facets.set(properties);
+
+        const auto table = table_of(material);
+
+        ASSERT_NE(table, nullptr);
+        const auto held = table->download_image(0, 3);
+        ASSERT_TRUE(held.has_value());
+        EXPECT_EQ((*held->as_uint8())[0], 255U);
+        EXPECT_EQ((*held->as_uint8())[4], 128U);
+    }
+
+    TEST_F(ImportedLayerTableTest, ARisingHeightLeansItsNormalsAgainstTheRise)
+    {
+        const auto table = table_of(older({ { "Height", grey("ramp", { 0, 64, 128, 192, 0, 64, 128, 192 }, 4) } }));
+
+        ASSERT_NE(table, nullptr);
+        const auto held = table->download_image(0, 1);
+        ASSERT_TRUE(held.has_value());
+        const auto& bytes = *held->as_uint8();
+        EXPECT_LT(bytes[4], 100U);
+        EXPECT_EQ(bytes[5], 128U);
+        EXPECT_GT(bytes[12], 160U);
+    }
+
+    TEST_F(ImportedLayerTableTest, AColouredHeightMapIsTakenAsNormalsAlready)
+    {
+        auto image = ImageData::allocate(1, 1, 4, ImageFormat::RGBA8).value();
+        *image.as_uint8() = { 128, 128, 255, 255 };
+
+        const auto table = table_of(older({ { "Height",
+            MeshAssemblyTexture { .path = "bump", .image = std::make_shared<const ImageData>(std::move(image)) } } }));
+
+        ASSERT_NE(table, nullptr);
+        const auto held = table->download_image(0, 1);
+        ASSERT_TRUE(held.has_value());
+        EXPECT_EQ((*held->as_uint8())[2], 255U);
+        EXPECT_EQ((*held->as_uint8())[0], 128U);
+    }
+
+    TEST_F(ImportedLayerTableTest, ConvertedMapsOfSeveralMaterialsStayTheirOwn)
+    {
+        std::vector<MeshAssemblyMaterial> materials;
+        for (const uint8_t level : { uint8_t { 0 }, uint8_t { 255 }, uint8_t { 0 }, uint8_t { 255 } }) {
+            materials.push_back(older({ { "Shininess", grey("gloss", { level }, 1) } }));
+        }
+
+        const auto table = IO::Detail::make_layer_table(materials, model_path());
+
+        ASSERT_NE(table, nullptr);
+        for (uint32_t entry = 0; entry < 4; ++entry) {
+            const auto held = table->download_image(entry, 3);
+            ASSERT_TRUE(held.has_value()) << entry;
+            EXPECT_EQ((*held->as_uint8())[0] > 200, entry % 2 == 0) << entry;
+        }
+    }
+
+    TEST_F(ImportedLayerTableTest, ALightmapAndADispersionTakeTheirPlaces)
+    {
+        auto material = mapped({ .lightmap = grey("baked", { 9 }, 1) });
+        material.facets.set(MeshAssemblySurface { .dispersion = 0.5F });
+
+        const auto table = table_of(material);
+
+        ASSERT_NE(table, nullptr);
+        EXPECT_TRUE(table->location(0, 18).has_value());
+        EXPECT_EQ(table->get_values(0).at(21).w, 0.5F);
+        const auto back = IO::Detail::read_layer_material(*table, 0);
+        ASSERT_TRUE(back.has_value());
+        EXPECT_EQ(back->facets.get<MeshAssemblySurface>()->dispersion, 0.5F);
+        ASSERT_NE(back->facets.get<MeshAssemblyMaps>(), nullptr);
+        EXPECT_TRUE(back->facets.get<MeshAssemblyMaps>()->lightmap.has_value());
     }
 
 } // namespace

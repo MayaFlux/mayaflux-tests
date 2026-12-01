@@ -51,6 +51,7 @@ namespace {
             "sheenRoughnessFactor":0.75,"sheenRoughnessTexture":{"index":8}},
         "KHR_materials_anisotropy":{"anisotropyStrength":0.5,"anisotropyRotation":1.25,
             "anisotropyTexture":{"index":9}},
+        "KHR_materials_dispersion":{"dispersion":0.375},
         "KHR_materials_iridescence":{"iridescenceFactor":0.8125,"iridescenceTexture":{"index":10},
             "iridescenceIor":1.5625,"iridescenceThicknessMinimum":200.0,
             "iridescenceThicknessMaximum":600.0,"iridescenceThicknessTexture":{"index":11}}})";
@@ -67,7 +68,7 @@ namespace {
         }
         std::string used;
         for (const char* name : { "ior", "transmission", "volume", "specular", "clearcoat", "sheen",
-                 "anisotropy", "iridescence" }) {
+                 "anisotropy", "iridescence", "dispersion" }) {
             used += std::format(R"({}"KHR_materials_{}")", used.empty() ? "" : ",", name);
         }
         return R"({"asset":{"version":"2.0"},"extensionsUsed":[)" + used + "],"
@@ -107,6 +108,7 @@ namespace {
         EXPECT_EQ(surface.iridescence_ior, 1.5625F);
         EXPECT_EQ(surface.iridescence_thickness_min, 200.0F);
         EXPECT_EQ(surface.iridescence_thickness_max, 600.0F);
+        EXPECT_EQ(surface.dispersion, 0.375F);
     }
 
     class SurfaceLayerFileTest : public ::testing::Test {
@@ -200,8 +202,7 @@ namespace {
         : public SurfaceLayerFileTest,
           public ::testing::WithParamInterface<const char*> { };
 
-    /** Assimp's exporter states a specular factor of one and no thin film. */
-    TEST_P(WrittenSurfaceLayerTest, AWrittenGltfKeepsTheLayersAssimpCarries)
+    TEST_P(WrittenSurfaceLayerTest, AWrittenGltfKeepsEveryLayerAndItsMaps)
     {
         const std::shared_ptr<const Kakshya::MeshAssemblyContainer> assembly = layered_gltf();
         ASSERT_NE(assembly, nullptr);
@@ -217,9 +218,54 @@ namespace {
         const auto* maps = material.facets.get<MeshAssemblyMaps>();
         ASSERT_TRUE(surface && maps);
         expect_factors(*surface);
-        for (const auto& [map, file] : std::span(k_layer_maps).first(10)) {
+        expect_film(*surface);
+        EXPECT_EQ(surface->specular, 0.25F);
+        for (const auto& [map, file] : k_layer_maps) {
             EXPECT_TRUE((maps->*map).has_value()) << file;
         }
+    }
+
+    TEST_P(WrittenSurfaceLayerTest, ThinFilmMapsCarriedAsPixelsKeepThemWithTheirSamplingAndTransform)
+    {
+        const std::shared_ptr<Kakshya::MeshAssemblyContainer> assembly = layered_gltf();
+        ASSERT_NE(assembly, nullptr);
+        auto material = assembly->get_data().materials.at(0);
+        auto pixels = Kakshya::ImageData::allocate(2, 1, 4, Kakshya::ImageFormat::RGBA8).value();
+        *pixels.as_uint8() = { 10, 20, 30, 255, 40, 50, 60, 255 };
+        auto maps = *material.facets.get<MeshAssemblyMaps>();
+        maps.iridescence = Kakshya::MeshAssemblyTexture { .path = "film",
+            .image = std::make_shared<const Kakshya::ImageData>(std::move(pixels)),
+            .wrap_u = Kakshya::MeshAssemblyWrap::Clamp,
+            .wrap_v = Kakshya::MeshAssemblyWrap::Mirror,
+            .transform = Kakshya::MeshAssemblyUvTransform {
+                .linear = glm::mat2(0.0F, 2.0F, -3.0F, 0.0F), .offset = { 0.25F, 0.5F } } };
+        material.facets.set(maps);
+        auto changed = std::make_shared<Kakshya::MeshAssemblyContainer>();
+        const auto shape = changed->add_source({ .geometry = *assembly->mesh(0), .name = "triangle" });
+        const auto stated = changed->add_material(std::move(material));
+        ASSERT_TRUE(changed->add_placement({ .name = "triangle", .source = shape, .material = stated }).has_value());
+        IO::AssimpModelWriter writer;
+        ASSERT_TRUE(writer.write((std::filesystem::current_path() / GetParam()).string(), changed))
+            << writer.get_last_error();
+
+        const auto read = assembly_of(GetParam());
+
+        ASSERT_NE(read, nullptr);
+        const auto* kept = read->get_data().materials.at(0).facets.get<MeshAssemblyMaps>();
+        ASSERT_TRUE(kept && kept->iridescence);
+        const auto& film = *kept->iridescence;
+        ASSERT_NE(film.image, nullptr);
+        ASSERT_NE(film.image->as_uint8(), nullptr);
+        EXPECT_EQ(film.image->width, 2U);
+        EXPECT_EQ((*film.image->as_uint8())[4], 40U);
+        EXPECT_EQ(film.wrap_u, Kakshya::MeshAssemblyWrap::Clamp);
+        EXPECT_EQ(film.wrap_v, Kakshya::MeshAssemblyWrap::Mirror);
+        ASSERT_TRUE(film.transform.has_value());
+        for (int column = 0; column < 2; ++column) {
+            EXPECT_NEAR(film.transform->linear[column].x, column == 0 ? 0.0F : -3.0F, 1e-5F);
+            EXPECT_NEAR(film.transform->linear[column].y, column == 0 ? 2.0F : 0.0F, 1e-5F);
+        }
+        EXPECT_NEAR(film.transform->offset.y, 0.5F, 1e-5F);
     }
 
     INSTANTIATE_TEST_SUITE_P(Files, WrittenSurfaceLayerTest, ::testing::Values("again.gltf", "again.glb"));

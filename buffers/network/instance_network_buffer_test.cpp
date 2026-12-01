@@ -546,7 +546,8 @@ protected:
     }
 
     /** The two squares, every vertex following the joints by equal weights. */
-    void make_skinned_pair(size_t joints, Kakshya::MeshSkinBlend blend = Kakshya::MeshSkinBlend::Linear)
+    void make_skinned_pair(size_t joints, Kakshya::MeshSkinBlend blend = Kakshya::MeshSkinBlend::Linear,
+        float dual_share = 0.0F)
     {
         Kakshya::MeshSkin skin;
         skin.inverse_bind.assign(joints, glm::mat4(1.0F));
@@ -557,6 +558,9 @@ protected:
         }
         for (int v = 0; v < 4; ++v) {
             skin.add_vertex(influences);
+        }
+        if (blend == Kakshya::MeshSkinBlend::Mixed) {
+            skin.dual_shares.assign(4, dual_share);
         }
         make_pair(indexed_quad_template(), std::make_shared<const Kakshya::MeshSkin>(std::move(skin)));
     }
@@ -613,6 +617,29 @@ TEST_P(InstanceNetworkSkinTest, DualQuaternionsKeepTheSizeOfATwist)
     const auto pixels = draw_skinned();
 
     EXPECT_EQ(beside_left(pixels)[1], 255U);
+}
+
+TEST_P(InstanceNetworkSkinTest, AMixedSkinWithNoShareShrinksATwistAsSummedMatricesDo)
+{
+    make_skinned_pair(2, Kakshya::MeshSkinBlend::Mixed, 0.0F);
+    network->get_slot(0).palette[1] = turn;
+
+    const auto pixels = draw_skinned();
+
+    EXPECT_EQ(left_of(pixels)[1], 255U);
+    EXPECT_EQ(beside_left(pixels)[1], 0U);
+    EXPECT_EQ(right_of(pixels), (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
+}
+
+TEST_P(InstanceNetworkSkinTest, AMixedSkinOfFullShareKeepsTheSizeOfATwist)
+{
+    make_skinned_pair(2, Kakshya::MeshSkinBlend::Mixed, 1.0F);
+    network->get_slot(0).palette[1] = turn;
+
+    const auto pixels = draw_skinned();
+
+    EXPECT_EQ(beside_left(pixels)[1], 255U);
+    EXPECT_EQ(right_of(pixels), (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
 }
 
 INSTANTIATE_TEST_SUITE_P(Milling, InstanceNetworkSkinTest, ::testing::Bool());
