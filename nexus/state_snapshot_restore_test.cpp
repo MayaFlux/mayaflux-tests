@@ -2,6 +2,7 @@
 #include "../support/test_metadata.hpp"
 
 #include "../buffers/network/network_buffer_fixture.hpp"
+#include "../support/displaced_assembly.hpp"
 #include "../support/frame_scheduler.hpp"
 #include "../support/layer_draw_support.hpp"
 #include "../support/scoped_working_dir.hpp"
@@ -13,9 +14,12 @@
 #include "MayaFlux/IO/FileWriter.hpp"
 #include "MayaFlux/IO/Image/EXRWriter.hpp"
 #include "MayaFlux/IO/Model/AssimpModelWriter.hpp"
+#include "MayaFlux/Kriya/Realization/MeshAssemblyRealization.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshSkin.hpp"
 #include "MayaFlux/Kakshya/Utils/PixelStorage.hpp"
+#include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyParts.hpp"
 #include "MayaFlux/Nexus/State/Bindings.hpp"
 #include "MayaFlux/Nexus/State/Decoder.hpp"
 #include "MayaFlux/Nexus/Pheme/FieldTargets.hpp"
@@ -570,6 +574,57 @@ namespace {
         loaded->get_network()->process_batch(1);
         expect_drawn_alike(buffer, loaded);
     }
+
+    /** Whether the displaced mesh is also skinned. */
+    class SnapshotRestoreDisplacedTest
+        : public SnapshotRestoreTest,
+          public ::testing::WithParamInterface<bool> {
+    protected:
+        std::vector<uint8_t> vertex_bytes(const std::shared_ptr<Buffers::VKBuffer>& buffer)
+        {
+            std::vector<uint8_t> bytes(9 * sizeof(Kakshya::MeshVertex));
+            std::vector<uint8_t> all(buffer->get_size_bytes());
+            Buffers::download_from_gpu(buffer, all.data(), all.size());
+            std::memcpy(bytes.data(), all.data(), bytes.size());
+            return bytes;
+        }
+    };
+
+    TEST_P(SnapshotRestoreDisplacedTest, ADisplacedNetworkComesBackDisplaced)
+    {
+        const auto joint = GetParam() ? std::optional { shifted(0.0F, 0.25F) } : std::nullopt;
+        Kriya::MeshAssemblyRealizeOptions options;
+        options.subdivision_levels = 1;
+        const auto realized = Kriya::MeshAssemblyRealization::create(
+            Displaced::assembly(Displaced::square(), Displaced::k_scale, 1, joint), options);
+        ASSERT_NE(realized, nullptr);
+        const auto buffer = realized->parts().front().network_buffer;
+        buffer->get_network()->process_batch(1);
+
+        const auto loaded = restored_one(buffer);
+
+        ASSERT_NE(loaded, nullptr);
+        const auto& slot = loaded->get_network()->get_slot(0);
+        ASSERT_NE(slot.refinement, nullptr);
+        EXPECT_TRUE(slot.refinement->displaced());
+        loaded->get_network()->process_batch(1);
+        expect_drawn_alike(buffer, loaded);
+
+        const auto before = vertex_bytes(buffer);
+        const auto after = vertex_bytes(loaded);
+        for (size_t v = 0; v < 9; ++v) {
+            Kakshya::MeshVertex saved;
+            Kakshya::MeshVertex read;
+            std::memcpy(&saved, before.data() + v * sizeof(saved), sizeof(saved));
+            std::memcpy(&read, after.data() + v * sizeof(read), sizeof(read));
+            for (glm::length_t c = 0; c < 3; ++c) {
+                EXPECT_NEAR(read.position[c], saved.position[c], 1e-5F) << v;
+                EXPECT_NEAR(read.normal[c], saved.normal[c], 1e-4F) << v;
+            }
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Deformation, SnapshotRestoreDisplacedTest, ::testing::Bool());
 
     /** Whether instances draw from a layer table or a texture array. */
     class SnapshotRestoreInstanceTest

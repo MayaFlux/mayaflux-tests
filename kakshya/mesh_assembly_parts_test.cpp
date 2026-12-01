@@ -1,6 +1,8 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
+#include "../support/displaced_assembly.hpp"
+
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyMotionFrames.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyParts.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
@@ -401,6 +403,81 @@ namespace {
         EXPECT_EQ(traced.positions.back(), curve.positions.back());
         EXPECT_NEAR(traced.positions[2].x, 0.5F, 1e-6F);
         EXPECT_NEAR(traced.positions[2].y, 0.75F, 1e-6F);
+    }
+
+    TEST(MeshRefinementDisplacementTest, ADisplacedMeshIsSplitAndKeepsItsShape)
+    {
+        const auto assembly = Displaced::assembly(Displaced::square());
+
+        const auto refinement = Kakshya::MeshRefinement::create(*assembly, 0, 1, 0);
+
+        ASSERT_NE(refinement, nullptr);
+        ASSERT_TRUE(refinement->displaced());
+        const auto finer = refinement->apply(*assembly->mesh(0));
+        ASSERT_TRUE(finer.has_value());
+        ASSERT_EQ(finer->vertex_count(), 9U);
+        const auto* bytes = std::get_if<std::vector<uint8_t>>(&finer->vertex_variant);
+        ASSERT_NE(bytes, nullptr);
+        for (size_t v = 0; v < finer->vertex_count(); ++v) {
+            Kakshya::MeshVertex held;
+            std::memcpy(&held, bytes->data() + v * sizeof(held), sizeof(held));
+            EXPECT_NEAR(held.position.z, 0.0F, 1e-6F) << v;
+            EXPECT_NEAR(refinement->tables().heights[v],
+                Displaced::k_scale * Displaced::ramp(held.position.x + 0.5F), 1e-6F)
+                << v;
+        }
+    }
+
+    TEST(MeshRefinementDisplacementTest, VerticesAtOnePointTakeTheirMeanHeight)
+    {
+        const auto assembly = Displaced::assembly(Displaced::seam());
+
+        const auto refinement = Kakshya::MeshRefinement::create(*assembly, 0, 1, 0);
+
+        ASSERT_NE(refinement, nullptr);
+        const auto finer = refinement->apply(*assembly->mesh(0));
+        ASSERT_TRUE(finer.has_value());
+        const auto* bytes = std::get_if<std::vector<uint8_t>>(&finer->vertex_variant);
+        ASSERT_NE(bytes, nullptr);
+        size_t on_seam = 0;
+        for (size_t v = 0; v < finer->vertex_count(); ++v) {
+            Kakshya::MeshVertex held;
+            std::memcpy(&held, bytes->data() + v * sizeof(held), sizeof(held));
+            const float x = held.position.x;
+            on_seam += std::abs(x) < 1e-6F ? 1 : 0;
+            const float share = std::abs(x) < 1e-6F ? 0.5F : (x < 0.0F ? 0.0F : 1.0F);
+            EXPECT_NEAR(refinement->tables().heights[v], Displaced::k_scale * share, 1e-6F) << v << " at " << x;
+        }
+        EXPECT_EQ(on_seam, 6U);
+    }
+
+    TEST(MeshRefinementDisplacementTest, NothingIsSplitWithoutLevelsAScaleOrAMaterial)
+    {
+        const auto displaced = Displaced::assembly(Displaced::square());
+        const auto flat = Displaced::assembly(Displaced::square(), 0.0F);
+
+        EXPECT_EQ(Kakshya::MeshRefinement::create(*displaced, 0, 0, 0), nullptr);
+        EXPECT_EQ(Kakshya::MeshRefinement::create(*displaced, 0, 1), nullptr);
+        EXPECT_EQ(Kakshya::MeshRefinement::create(*flat, 0, 1, 0), nullptr);
+    }
+
+    TEST(MeshRefinementDisplacementTest, TablesMakeTheRefinementAgainAndUnfitOnesDoNot)
+    {
+        const auto assembly = Displaced::assembly(Displaced::square());
+        const auto refinement = Kakshya::MeshRefinement::create(*assembly, 0, 2, 0);
+        ASSERT_NE(refinement, nullptr);
+
+        const auto again = Kakshya::MeshRefinement::restore(refinement->tables());
+
+        ASSERT_NE(again, nullptr);
+        EXPECT_EQ(again->tables().heights, refinement->tables().heights);
+        EXPECT_EQ(again->vertex_count(), refinement->vertex_count());
+        auto short_heights = refinement->tables();
+        short_heights.heights.pop_back();
+        EXPECT_EQ(Kakshya::MeshRefinement::restore(std::move(short_heights)), nullptr);
+        auto stray = refinement->tables();
+        stray.shape.sources.front() = stray.coarse_count;
+        EXPECT_EQ(Kakshya::MeshRefinement::restore(std::move(stray)), nullptr);
     }
 
     TEST(MeshAssemblyCurveTest, ALinearCurveKeepsItsPoints)

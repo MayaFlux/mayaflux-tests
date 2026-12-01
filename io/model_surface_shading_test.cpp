@@ -3,6 +3,7 @@
 
 #include "../support/scoped_working_dir.hpp"
 
+#include "MayaFlux/IO/Image/EXRWriter.hpp"
 #include "MayaFlux/IO/Model/AssimpModelWriter.hpp"
 #include "MayaFlux/IO/Model/ModelReader.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
@@ -275,6 +276,32 @@ Connections:  {{
             EXPECT_EQ(surface->unlit, material.name == "flat") << material.name;
             EXPECT_EQ(surface->normal_scale, material.name == "flat" ? 0.4F : 1.0F) << material.name;
         }
+    }
+
+    TEST_F(SurfaceShadingFileTest, AnObjDisplacementMapIsReadAsHeights)
+    {
+        IO::EXRWriter writer;
+        const std::vector<float> texels { 0.25F, 0.0F, 0.0F, 1.0F, 1.5F, 0.0F, 0.0F, 1.0F };
+        auto image = Kakshya::ImageData::allocate(2, 1, 4, Kakshya::ImageFormat::RGBA32F).value();
+        std::get<std::vector<float>>(image.pixels) = texels;
+        ASSERT_TRUE(writer.write((std::filesystem::current_path() / "height.exr").string(), image, {}))
+            << writer.get_last_error();
+        cwd.write("moved.mtl", "newmtl raised\nKd 1 1 1\ndisp height.exr\n");
+        cwd.write("moved.obj",
+            "mtllib moved.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\n"
+            "usemtl raised\nf 1/1 2/2 3/3\n");
+
+        const auto materials = materials_of("moved.obj");
+
+        ASSERT_EQ(materials.size(), 1U);
+        const auto* read = materials[0].facets.get<Kakshya::MeshAssemblyDisplacement>();
+        ASSERT_NE(read, nullptr);
+        EXPECT_EQ(read->scale, 1.0F);
+        ASSERT_NE(read->heights.image, nullptr);
+        EXPECT_EQ(read->heights.image->channels, 1U);
+        const auto* heights = read->heights.image->as_float();
+        ASSERT_NE(heights, nullptr);
+        EXPECT_EQ(*heights, (std::vector<float> { 0.25F, 1.5F }));
     }
 
     class WrittenShadingTest
