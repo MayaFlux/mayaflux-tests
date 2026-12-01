@@ -202,6 +202,40 @@ namespace {
         EXPECT_EQ(part->network->get_slot(0).node->get_mesh_vertex_count(), 3U);
     }
 
+    TEST(PartGeometrySinkTest, AFrameOfASubdivisionSurfaceIsRefinedAsItsRestMeshWas)
+    {
+        const std::vector<glm::vec3> corners {
+            { 0.0F, 0.0F, 0.0F }, { 1.0F, 0.0F, 0.0F }, { 1.0F, 1.0F, 0.0F }, { 0.0F, 1.0F, 0.0F },
+            { 0.0F, 0.0F, 1.0F }, { 1.0F, 0.0F, 1.0F }, { 1.0F, 1.0F, 1.0F }, { 0.0F, 1.0F, 1.0F }
+        };
+        const auto cube = [&corners](float x) {
+            auto moved = corners;
+            for (auto& corner : moved) {
+                corner.x += x;
+            }
+            return MeshData::from_positions(moved,
+                Kakshya::FaceList { .sizes = { 4, 4, 4, 4, 4, 4 },
+                    .corners = { 0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 3, 7, 6, 2, 0, 4, 7, 3, 1, 2, 6, 5 } })
+                .value();
+        };
+        auto assembly = std::make_shared<MeshAssemblyContainer>();
+        Kakshya::MeshAssemblySource source { .geometry = cube(0.0F), .name = "cube" };
+        source.facets.set(Kakshya::MeshAssemblySubdivision {});
+        const auto held = assembly->add_source(std::move(source));
+        ASSERT_TRUE(assembly->add_placement({ .name = "cube", .source = held }).has_value());
+        const auto network = make_mesh_network(assembly, 1);
+        const auto node = network->get_slot(0).node;
+        ASSERT_EQ(node->get_mesh_vertex_count(), 26U);
+        const auto rest = node->get_mesh_vertices();
+
+        Kriya::slot_geometry_sink(network, 0)(std::make_shared<const MeshData>(cube(2.0F)), FrameContext {});
+
+        ASSERT_EQ(node->get_mesh_vertex_count(), rest.size());
+        for (size_t v = 0; v < rest.size(); ++v) {
+            EXPECT_NEAR(node->get_mesh_vertices()[v].position.x, rest[v].position.x + 2.0F, 1e-5F) << v;
+        }
+    }
+
     TEST(PartGeometrySinkTest, ASlotWithNoNodeAOneOutOfRangeANullFrameAndAGoneNetworkTakeNothing)
     {
         const SinkLevel level;

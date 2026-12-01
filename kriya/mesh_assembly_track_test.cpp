@@ -4,6 +4,7 @@
 #include "../support/scoped_working_dir.hpp"
 
 #include "MayaFlux/IO/Model/AssimpModelWriter.hpp"
+#include "MayaFlux/IO/Model/GltfMotion.hpp"
 #include "MayaFlux/IO/Model/ModelReader.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyMotionFrames.hpp"
@@ -70,6 +71,53 @@ namespace {
             return assembly->add_motion(std::move(all)).has_value();
         }
     };
+
+    TEST(MeshAssemblyTrackTest, MorphWeightsKeyedThroughPointersReachEveryTarget)
+    {
+        const ScopedWorkingDir scratch;
+        auto assembly = std::make_shared<MeshAssemblyContainer>();
+        Kakshya::MeshAssemblySource source {
+            .geometry = Kakshya::MeshData::from_positions(
+                std::vector<glm::vec3> { { 0.0F, 0.0F, 0.0F }, { 1.0F, 0.0F, 0.0F }, { 0.0F, 1.0F, 0.0F } },
+                std::vector<uint32_t> { 0, 1, 2 })
+                            .value(),
+            .name = "face"
+        };
+        std::vector<Kakshya::MeshVertex> shape(3);
+        for (auto& vertex : shape) {
+            vertex.weight = 0.25F;
+        }
+        source.facets.set(Kakshya::MeshMorphTargets { { "smile", shape }, { "frown", shape } });
+        const auto held = assembly->add_source(std::move(source));
+        const auto row = assembly->add_placement({ .name = "head", .source = held }).value();
+
+        const std::array<float, 4> numbers { 0.0F, 1.0F, 0.0F, 1.0F };
+        std::ofstream("weights.bin", std::ios::binary)
+            .write(reinterpret_cast<const char*>(numbers.data()), sizeof(numbers));
+        std::ofstream("weights.gltf") << R"({
+            "asset": { "version": "2.0" },
+            "buffers": [ { "uri": "weights.bin", "byteLength": 16 } ],
+            "bufferViews": [ { "buffer": 0, "byteOffset": 0, "byteLength": 8 },
+                             { "buffer": 0, "byteOffset": 8, "byteLength": 8 } ],
+            "accessors": [ { "bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR" },
+                           { "bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR" } ],
+            "nodes": [ { "name": "head", "mesh": 0 } ],
+            "animations": [ { "name": "talk",
+                "samplers": [ { "input": 0, "output": 1 } ],
+                "channels": [ { "sampler": 0, "target": { "path": "pointer", "extensions": {
+                    "KHR_animation_pointer": { "pointer": "/meshes/0/weights/1" } } } } ] } ]
+        })";
+
+        std::vector<Kakshya::MeshAssemblyMotion> motions;
+        std::ignore = IO::Detail::read_gltf_motions("weights.gltf", *assembly, {}, { { "head", { row } } }, motions);
+
+        ASSERT_EQ(motions.size(), 1U);
+        ASSERT_EQ(motions[0].weights.size(), 1U);
+        const auto& targets = motions[0].weights[0].targets;
+        ASSERT_EQ(targets.size(), 2U);
+        EXPECT_FLOAT_EQ(targets[0].sample(0.5).value(), 0.25F);
+        EXPECT_FLOAT_EQ(targets[1].sample(0.5).value(), 0.5F);
+    }
 
     TEST(MeshAssemblyTrackTest, ATrackOfSomethingThatDoesNotExistIsRefused)
     {

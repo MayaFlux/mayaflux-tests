@@ -960,7 +960,8 @@ namespace {
 
     TEST_F(MeshNetworkSubdivisionTest, ASkinnedCoarseMeshIsRefinedAfterItMoves)
     {
-        const glm::vec3 raised(0.0F, 0.5F, 0.0F);
+        const glm::mat4 moved = glm::rotate(glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 0.5F, 0.0F)),
+            0.7F, glm::vec3(0.0F, 0.0F, 1.0F));
         const std::vector<glm::vec3> corners {
             { 0.0F, 0.0F, 0.0F }, { 0.4F, 0.0F, 0.0F }, { 0.4F, 0.4F, 0.0F }, { 0.0F, 0.4F, 0.0F },
             { 0.0F, 0.0F, 0.4F }, { 0.4F, 0.0F, 0.4F }, { 0.4F, 0.4F, 0.4F }, { 0.0F, 0.4F, 0.4F }
@@ -978,14 +979,16 @@ namespace {
         source.facets.set(std::make_shared<const Kakshya::MeshSkin>(std::move(skin)));
         source.facets.set(Kakshya::MeshAssemblySubdivision {});
         const auto held = assembly->add_source(std::move(source));
-        const auto joint = assembly->add_placement({ .name = "joint",
-            .local = glm::translate(glm::mat4(1.0F), raised) });
+        const auto joint = assembly->add_placement({ .name = "joint", .local = moved });
         const auto skeleton = assembly->add_skeleton({ *joint });
         ASSERT_TRUE(assembly->add_placement({ .name = "body", .source = held, .skeleton = *skeleton }).has_value());
 
-        const auto realized = Kriya::MeshAssemblyRealization::create(assembly);
+        Kriya::MeshAssemblyRealizeOptions options;
+        options.partition = [](const auto&, size_t) { return Kakshya::MeshAssemblyPartKey { .key = 0, .instanced = true }; };
+        const auto realized = Kriya::MeshAssemblyRealization::create(assembly, options);
         ASSERT_NE(realized, nullptr);
         const auto& part = realized->parts().front();
+        ASSERT_EQ(part.instances, nullptr) << "a deformed subdivision surface needs vertices of its own";
         network = part.network;
         buffer = part.network_buffer;
         network->process_batch(1);
@@ -1004,11 +1007,13 @@ namespace {
         for (size_t v = 0; v < rest.size(); ++v) {
             Kakshya::MeshVertex drawn;
             std::memcpy(&drawn, bytes.data() + v * sizeof(drawn), sizeof(drawn));
-            EXPECT_NEAR(drawn.position.x, rest[v].position.x + raised.x, 1e-5F) << v;
-            EXPECT_NEAR(drawn.position.y, rest[v].position.y + raised.y, 1e-5F) << v;
-            EXPECT_NEAR(drawn.position.z, rest[v].position.z + raised.z, 1e-5F) << v;
-            EXPECT_NEAR(glm::length(drawn.normal), 1.0F, 1e-4F) << v;
-            EXPECT_GT(glm::dot(drawn.normal, rest[v].normal), 0.9F) << v;
+            const auto position = glm::vec3(moved * glm::vec4(rest[v].position, 1.0F));
+            const auto normal = glm::mat3(moved) * rest[v].normal;
+            for (glm::length_t c = 0; c < 3; ++c) {
+                EXPECT_NEAR(drawn.position[c], position[c], 1e-5F) << v;
+                EXPECT_NEAR(drawn.normal[c], normal[c], 1e-4F) << v;
+            }
+            EXPECT_NEAR(glm::dot(drawn.normal, glm::vec3(drawn.tangent)), 0.0F, 1e-4F) << v;
         }
     }
 
