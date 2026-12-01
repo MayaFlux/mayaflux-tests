@@ -152,8 +152,11 @@ namespace {
 
     TEST(NexusInfluenceBlockTest, LayoutMatchesTheShaderBlock)
     {
-        EXPECT_EQ(sizeof(InfluenceBlock), 96U);
+        EXPECT_EQ(sizeof(InfluenceBlock), 128U);
         EXPECT_EQ(alignof(InfluenceBlock), 16U);
+        EXPECT_EQ(offsetof(InfluenceBlock, reflected), 96U);
+        EXPECT_EQ(offsetof(InfluenceBlock, isotropic), 112U);
+        EXPECT_EQ(InfluenceBlock::from(Nexus::InfluenceContext {}).reflected.x, -1.0F);
         EXPECT_EQ(offsetof(InfluenceBlock, position), 0U);
         EXPECT_EQ(offsetof(InfluenceBlock, intensity), 12U);
         EXPECT_EQ(offsetof(InfluenceBlock, color), 16U);

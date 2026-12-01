@@ -578,6 +578,23 @@ namespace {
         return found.empty() ? nullptr : found.front().second;
     }
 
+    TEST(NexusStateOrchestratorTest, ALightsOwnSpecularAndAmbientColoursReachItsEmitterAsReflectedAndIsotropic)
+    {
+        StateOrchestrator orchestrator { nullptr };
+
+        const auto stated = orchestrator.emitter_from(
+            Kakshya::MeshAssemblyLight { .color = glm::vec3(1.0F, 0.0F, 0.0F),
+                .specular = glm::vec3(0.0F, 1.0F, 0.0F), .ambient = glm::vec3(0.0F, 0.0F, 0.25F) },
+            glm::mat4(1.0F));
+        const auto same = orchestrator.emitter_from(
+            Kakshya::MeshAssemblyLight { .color = glm::vec3(0.5F), .specular = glm::vec3(0.5F) }, glm::mat4(1.0F));
+
+        EXPECT_EQ(stated->reflected(), glm::vec3(0.0F, 1.0F, 0.0F));
+        EXPECT_EQ(stated->isotropic(), glm::vec3(0.0F, 0.0F, 0.25F));
+        EXPECT_FALSE(same->reflected().has_value());
+        EXPECT_FALSE(same->isotropic().has_value());
+    }
+
     TEST(NexusStateOrchestratorTest, AnAmbientLightHasNoPlaceToReachFromAndTakesItsAmbientColour)
     {
         StateOrchestrator orchestrator { nullptr };
@@ -591,7 +608,7 @@ namespace {
             Kakshya::MeshAssemblyLight { .kind = Kakshya::MeshAssemblyLightKind::Ambient, .color = glm::vec3(0.5F) },
             glm::mat4(1.0F));
 
-        EXPECT_EQ(stated->shape(), Nexus::SourceShape::Ambient);
+        EXPECT_EQ(stated->shape(), Nexus::SourceShape::Isotropic);
         EXPECT_EQ(stated->color(), glm::vec3(0.2F, 0.3F, 0.4F));
         EXPECT_FALSE(stated->attenuation().has_value());
         EXPECT_EQ(plain->color(), glm::vec3(0.5F));

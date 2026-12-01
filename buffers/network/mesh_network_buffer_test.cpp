@@ -955,6 +955,63 @@ namespace {
         }
     }
 
+    /** A skinned subdivision surface, whose finer mesh is made on the device from the deformed coarse one. */
+    class MeshNetworkSubdivisionTest : public MeshNetworkBufferDeviceTest { };
+
+    TEST_F(MeshNetworkSubdivisionTest, ASkinnedCoarseMeshIsRefinedAfterItMoves)
+    {
+        const glm::vec3 raised(0.0F, 0.5F, 0.0F);
+        const std::vector<glm::vec3> corners {
+            { 0.0F, 0.0F, 0.0F }, { 0.4F, 0.0F, 0.0F }, { 0.4F, 0.4F, 0.0F }, { 0.0F, 0.4F, 0.0F },
+            { 0.0F, 0.0F, 0.4F }, { 0.4F, 0.0F, 0.4F }, { 0.4F, 0.4F, 0.4F }, { 0.0F, 0.4F, 0.4F }
+        };
+        auto cube = Kakshya::MeshData::from_positions(corners,
+            Kakshya::FaceList { .sizes = { 4, 4, 4, 4, 4, 4 },
+                .corners = { 0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 3, 7, 6, 2, 0, 4, 7, 3, 1, 2, 6, 5 } });
+        ASSERT_TRUE(cube.has_value());
+
+        auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
+        Kakshya::MeshSkin skin;
+        skin.inverse_bind = { glm::mat4(1.0F) };
+        skin.add_vertices(corners.size(), { { 0U, 1.0F } });
+        Kakshya::MeshAssemblySource source { .geometry = std::move(*cube), .name = "cube" };
+        source.facets.set(std::make_shared<const Kakshya::MeshSkin>(std::move(skin)));
+        source.facets.set(Kakshya::MeshAssemblySubdivision {});
+        const auto held = assembly->add_source(std::move(source));
+        const auto joint = assembly->add_placement({ .name = "joint",
+            .local = glm::translate(glm::mat4(1.0F), raised) });
+        const auto skeleton = assembly->add_skeleton({ *joint });
+        ASSERT_TRUE(assembly->add_placement({ .name = "body", .source = held, .skeleton = *skeleton }).has_value());
+
+        const auto realized = Kriya::MeshAssemblyRealization::create(assembly);
+        ASSERT_NE(realized, nullptr);
+        const auto& part = realized->parts().front();
+        network = part.network;
+        buffer = part.network_buffer;
+        network->process_batch(1);
+        service->initialize_buffer(buffer);
+        buffer->setup_processors(ProcessingToken::GRAPHICS_BACKEND);
+        window = std::make_shared<ScriptedWindow>(320, 240);
+        buffer->setup_rendering(MeshNetworkBuffer::RenderConfig { .target_window = window });
+        auto root = std::make_shared<Buffers::RootGraphicsBuffer>();
+        root->initialize();
+        root->add_child_buffer(buffer);
+        root->process_default();
+
+        const auto& rest = network->get_slot(0).node->get_mesh_vertices();
+        ASSERT_EQ(rest.size(), 98U);
+        const auto bytes = read_vertices(rest.size() * sizeof(Kakshya::MeshVertex));
+        for (size_t v = 0; v < rest.size(); ++v) {
+            Kakshya::MeshVertex drawn;
+            std::memcpy(&drawn, bytes.data() + v * sizeof(drawn), sizeof(drawn));
+            EXPECT_NEAR(drawn.position.x, rest[v].position.x + raised.x, 1e-5F) << v;
+            EXPECT_NEAR(drawn.position.y, rest[v].position.y + raised.y, 1e-5F) << v;
+            EXPECT_NEAR(drawn.position.z, rest[v].position.z + raised.z, 1e-5F) << v;
+            EXPECT_NEAR(glm::length(drawn.normal), 1.0F, 1e-4F) << v;
+            EXPECT_GT(glm::dot(drawn.normal, rest[v].normal), 0.9F) << v;
+        }
+    }
+
     INSTANTIATE_TEST_SUITE_P(Placements, MeshNetworkRestPoseTest,
         ::testing::Values(MeshPartPlacement::Flat, MeshPartPlacement::Chained));
 
