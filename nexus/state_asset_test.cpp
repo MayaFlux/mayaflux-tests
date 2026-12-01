@@ -32,6 +32,8 @@
 #include "MayaFlux/Nexus/State/Encoder.hpp"
 #include "MayaFlux/Vruta/EventManager.hpp"
 
+#include <glm/gtc/matrix_transform.hpp>
+
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
 namespace MayaFlux::Test {
@@ -412,6 +414,42 @@ namespace {
         EXPECT_EQ(loaded->get_depth(), volume->get_depth());
         EXPECT_EQ(loaded->get_bounds().min, volume->get_bounds().min);
         EXPECT_EQ(loaded->get_bounds().max, volume->get_bounds().max);
+        manager->remove_buffer(loaded, Buffers::ProcessingToken::GRAPHICS_BACKEND);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusStateVolumeTest, APlacedVolumeSnapshotLoadsBackWithItsPlacementAndValues, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto volume = attach({ scalar_decl("density") });
+        std::vector<float> values(volume->get_cell_count());
+        for (size_t i = 0; i < values.size(); ++i) {
+            values[i] = static_cast<float>(i + 1);
+        }
+        seed_raw(volume, "density", values);
+        glm::mat4 placement = glm::translate(glm::mat4(1.0F), glm::vec3(3.0F, -1.0F, 2.0F));
+        placement = glm::rotate(placement, 0.5F, glm::vec3(0.0F, 1.0F, 0.0F));
+        volume->set_placement(placement);
+        auto bindings = std::make_shared<Nexus::State::Bindings>();
+        bindings->buffers["smoke"] = volume;
+        Nexus::Fabric source { frames.scheduler, events, manager, 1.0F };
+        Nexus::Fabric target { frames.scheduler, events, manager, 1.0F };
+        source.wire(std::make_shared<Nexus::Emitter>()).finalise();
+        const auto base = (std::filesystem::current_path() / "placed").string();
+        Nexus::StateEncoder encoder(bindings);
+        ASSERT_TRUE(encoder.encode(source, base)) << encoder.last_error();
+
+        Nexus::StateDecoder decoder;
+        const auto result = decoder.reconstruct(target, base);
+
+        ASSERT_TRUE(result.buffers.contains("smoke"))
+            << (result.warnings.empty() ? std::string {} : result.warnings.front());
+        const auto loaded = std::dynamic_pointer_cast<Buffers::VolumeGridBuffer>(result.buffers.at("smoke"));
+        ASSERT_NE(loaded, nullptr);
+        for (glm::length_t column = 0; column < 4; ++column) {
+            for (glm::length_t row = 0; row < 4; ++row) {
+                EXPECT_NEAR(loaded->get_placement()[column][row], placement[column][row], 1e-5F);
+            }
+        }
+        expect_scalars(read<float>(loaded, "density"), values, 1e-3F);
         manager->remove_buffer(loaded, Buffers::ProcessingToken::GRAPHICS_BACKEND);
     }
 

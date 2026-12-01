@@ -563,6 +563,178 @@ namespace {
         EXPECT_EQ(eye->position(), eye_before);
     }
 
+    /** The row of the room raised from its rest to height 7 over one second. */
+    bool raise_row(const OrchestratedRoom& room, uint64_t row)
+    {
+        const auto rise = Kinesis::TimedValues<glm::vec3>::create(
+            { .times = Kinesis::TimeSampling::acyclic({ 0.0, 1.0 }).value(),
+                .values = { glm::vec3(0.0F, 3.0F, 0.0F), glm::vec3(0.0F, 7.0F, 0.0F) } });
+        return room.assembly->add_motion({ .name = "rise", .channels = { { .row = row, .translation = rise } } }).has_value();
+    }
+
+    std::shared_ptr<Locus> camera_of(const StateOrchestrator::Rows& rows)
+    {
+        const auto found = StateOrchestrator::rows_as<Locus>(rows);
+        return found.empty() ? nullptr : found.front().second;
+    }
+
+    TEST(NexusStateOrchestratorTest, AnAmbientLightHasNoPlaceToReachFromAndTakesItsAmbientColour)
+    {
+        StateOrchestrator orchestrator { nullptr };
+
+        const auto stated = orchestrator.emitter_from(
+            Kakshya::MeshAssemblyLight { .kind = Kakshya::MeshAssemblyLightKind::Ambient,
+                .color = glm::vec3(0.0F), .ambient = glm::vec3(0.2F, 0.3F, 0.4F),
+                .attenuation = glm::vec3(1.0F, 1.0F, 0.0F) },
+            glm::mat4(1.0F));
+        const auto plain = orchestrator.emitter_from(
+            Kakshya::MeshAssemblyLight { .kind = Kakshya::MeshAssemblyLightKind::Ambient, .color = glm::vec3(0.5F) },
+            glm::mat4(1.0F));
+
+        EXPECT_EQ(stated->shape(), Nexus::SourceShape::Ambient);
+        EXPECT_EQ(stated->color(), glm::vec3(0.2F, 0.3F, 0.4F));
+        EXPECT_FALSE(stated->attenuation().has_value());
+        EXPECT_EQ(plain->color(), glm::vec3(0.5F));
+    }
+
+    TEST(NexusStateOrchestratorTest, AMotionTakesTheViewOfACameraItAnimatesAndGivesItBack)
+    {
+        const OrchestratedRoom room;
+        ASSERT_TRUE(raise_row(room, 3));
+        FrameScheduler frames;
+        StateOrchestrator orchestrator { frames.scheduler };
+        const auto [realization, rows] = orchestrator.orchestrate(room.assembly);
+        const auto eye = camera_of(rows);
+        ASSERT_NE(eye, nullptr);
+
+        auto reflows = orchestrator.motion_from(realization, 0, Kriya::CourseEdge::Hold, false, rows);
+        EXPECT_FALSE(eye->view()->drives(eye->driver()));
+        frames.tick(600);
+
+        EXPECT_NEAR(eye->view()->read().first[3].x, 10.0F, 1e-3F);
+        EXPECT_NEAR(eye->view()->read().first[3].y, 7.0F, 1e-3F);
+
+        reflows = {};
+
+        EXPECT_TRUE(eye->view()->drives(eye->driver()));
+    }
+
+    TEST(NexusStateOrchestratorTest, ACameraUnderAnAnimatedParentIsTaken)
+    {
+        const OrchestratedRoom room;
+        ASSERT_TRUE(raise_row(room, 0));
+        FrameScheduler frames;
+        StateOrchestrator orchestrator { frames.scheduler };
+        const auto [realization, rows] = orchestrator.orchestrate(room.assembly);
+        const auto eye = camera_of(rows);
+        ASSERT_NE(eye, nullptr);
+
+        const auto reflows = orchestrator.motion_from(realization, 0, Kriya::CourseEdge::Hold, false, rows);
+        frames.tick(600);
+
+        EXPECT_FALSE(eye->view()->drives(eye->driver()));
+        EXPECT_NEAR(eye->view()->read().first[3].y, 10.0F, 1e-3F);
+    }
+
+    TEST(NexusStateOrchestratorTest, AViewTakenBackStaysWithItsLocus)
+    {
+        const OrchestratedRoom room;
+        ASSERT_TRUE(raise_row(room, 3));
+        FrameScheduler frames;
+        StateOrchestrator orchestrator { frames.scheduler };
+        const auto [realization, rows] = orchestrator.orchestrate(room.assembly);
+        const auto eye = camera_of(rows);
+        ASSERT_NE(eye, nullptr);
+        const auto reflows = orchestrator.motion_from(realization, 0, Kriya::CourseEdge::Hold, false, rows);
+
+        ASSERT_TRUE(eye->view()->hand_to(eye->driver()));
+        frames.tick(600);
+
+        EXPECT_NEAR(eye->view()->read().first[3].y, 3.0F, 1e-3F);
+    }
+
+    TEST(NexusStateOrchestratorTest, ACameraTheFileDoesNotAnimateKeepsItsView)
+    {
+        const OrchestratedRoom room;
+        ASSERT_TRUE(raise_row(room, 2));
+        FrameScheduler frames;
+        StateOrchestrator orchestrator { frames.scheduler };
+        const auto [realization, rows] = orchestrator.orchestrate(room.assembly);
+        const auto eye = camera_of(rows);
+        ASSERT_NE(eye, nullptr);
+
+        const auto reflows = orchestrator.motion_from(realization, 0, Kriya::CourseEdge::Hold, false, rows);
+        frames.tick(600);
+
+        EXPECT_TRUE(eye->view()->drives(eye->driver()));
+    }
+
+    TEST(NexusStateOrchestratorTest, AnAnimatedLensPlaysWithoutAMotion)
+    {
+        const OrchestratedRoom room;
+        std::vector<Kakshya::MeshAssemblyLens> lenses { { .near = 0.5 }, { .near = 2.0 } };
+        ASSERT_TRUE(room.assembly->set_lens_frames(2,
+            Kakshya::ResidentFrames<Kakshya::MeshAssemblyLens>::create(
+                Kinesis::TimeSampling::acyclic({ 0.0, 1.0 }).value(), std::move(lenses))));
+        FrameScheduler frames;
+        StateOrchestrator orchestrator { frames.scheduler };
+        const auto [realization, rows] = orchestrator.orchestrate(room.assembly);
+        const auto eye = camera_of(rows);
+        ASSERT_NE(eye, nullptr);
+
+        const auto reflows = orchestrator.motion_from(realization, 0, Kriya::CourseEdge::Hold, false, rows);
+        ASSERT_NE(std::get<0>(reflows), nullptr);
+        frames.tick(600);
+
+        EXPECT_NEAR(eye->view()->read().second.near, 2.0, 1e-6);
+    }
+
+    TEST(NexusStateOrchestratorTest, ASavedMotionTakesACameraOnlyWhenItStillHadIt)
+    {
+        for (const bool taken_back : { false, true }) {
+            ScopedWorkingDir cwd;
+            IO::EXRWriter::register_with_registry();
+            IO::AssimpModelWriter::register_with_registry();
+            const OrchestratedRoom room;
+            ASSERT_TRUE(raise_row(room, 3));
+
+            FrameScheduler first;
+            const auto tapestry = std::make_shared<Nexus::Tapestry>(first.scheduler,
+                std::make_shared<Vruta::EventManager>(), std::make_shared<Buffers::BufferManager>());
+            const auto bindings = std::make_shared<Nexus::State::Bindings>();
+            StateOrchestrator orchestrator { first.scheduler, tapestry };
+            orchestrator.set_bindings(bindings);
+            const auto [realization, rows] = orchestrator.orchestrate(room.assembly);
+            const auto eye = camera_of(rows);
+            ASSERT_NE(eye, nullptr);
+            const auto reflows = orchestrator.motion_from(realization, 0, Kriya::CourseEdge::Hold, false, rows);
+            first.tick(4);
+            if (taken_back) {
+                ASSERT_TRUE(eye->view()->hand_to(eye->driver()));
+            }
+            const auto directory = (std::filesystem::current_path() / "framed").string();
+            ASSERT_TRUE(save_state(tapestry, directory, bindings));
+
+            FrameScheduler second;
+            const auto fresh = std::make_shared<Nexus::Tapestry>(second.scheduler,
+                std::make_shared<Vruta::EventManager>(), std::make_shared<Buffers::BufferManager>());
+            const auto loaded = load_state(fresh, directory);
+
+            ASSERT_TRUE(loaded.motions.contains("motion_0"))
+                << (loaded.warnings.empty() ? std::string {} : loaded.warnings.front());
+            ASSERT_EQ(fresh->all_fabrics().size(), 1U);
+            const auto fabric = fresh->all_fabrics().front();
+            std::shared_ptr<Locus> restored;
+            for (const uint32_t id : fabric->all_ids()) {
+                if (auto found = std::dynamic_pointer_cast<Locus>(fabric->get_agent(id))) {
+                    restored = found;
+                }
+            }
+            ASSERT_NE(restored, nullptr);
+            EXPECT_EQ(restored->view()->drives(restored->driver()), taken_back);
+        }
+    }
+
     TEST(NexusStateOrchestratorTest, AWrittenModelAndArchiveOrchestrateFromTheirFiles)
     {
         ScopedWorkingDir cwd;

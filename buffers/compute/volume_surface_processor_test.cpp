@@ -11,6 +11,8 @@
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Buffers/State/VolumeSurfaceProcessor.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Kinesis/Viewport/ViewTransform.hpp"
+#include "MayaFlux/Nexus/Pheme/InfluenceList.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
 #include "MayaFlux/Registry/Service/DisplayService.hpp"
 
@@ -65,6 +67,22 @@ namespace {
                 const float expected = threshold + (x < 2U ? 1.0F : x == 2U ? 0.0F : -1.0F);
                 EXPECT_NEAR(values[i], expected, 1e-5F) << "corner " << i;
             }
+        }
+
+        /** A ball of density about the origin, extracted at radius 0.6. */
+        std::vector<Kakshya::MeshVertex> ball()
+        {
+            auto lattice = small_volume_lattice();
+            lattice.resolution = glm::uvec3(16U);
+            lattice.bounds = { .min = glm::vec3(-1.0F), .max = glm::vec3(1.0F) };
+            auto volume = attach_surface({ { "density", sizeof(float) } },
+                surface_config(glm::uvec3(16U), 0.4F), lattice);
+            volume->seed("density", Kinesis::SpatialField { [](const glm::vec3& p) {
+                return 1.0F - glm::length(p);
+            } });
+            settle(volume, "density");
+            extract(volume);
+            return vertices(volume);
         }
 
         static void resample(const std::shared_ptr<VolumeGridBuffer>& volume)
@@ -254,6 +272,45 @@ namespace {
         }
     }
 
+    TEST_F(VolumeSurfaceProcessorDeviceTest, ExtractedNormalsPointAwayFromTheDenseSide)
+    {
+        const auto mesh = ball();
+        ASSERT_FALSE(mesh.empty());
+
+        size_t inward = 0;
+        for (const auto& vertex : mesh) {
+            EXPECT_NEAR(glm::length(vertex.normal), 1.0F, 1e-3F);
+            if (!(glm::dot(vertex.normal, glm::normalize(vertex.position)) > 0.5F)) {
+                ++inward;
+            }
+        }
+        EXPECT_EQ(inward, 0U) << "of " << mesh.size() << " vertices";
+    }
+
+    TEST_F(VolumeSurfaceProcessorDeviceTest, ExtractedTrianglesWindCounterClockwiseSeenFromOutside)
+    {
+        const auto mesh = ball();
+        ASSERT_GE(mesh.size(), 3U);
+
+        size_t counted = 0;
+        size_t inward = 0;
+        for (size_t i = 0; i + 2 < mesh.size(); i += 3) {
+            const glm::vec3 a = mesh[i].position;
+            const glm::vec3 b = mesh[i + 1].position;
+            const glm::vec3 c = mesh[i + 2].position;
+            const glm::vec3 face = glm::cross(b - a, c - a);
+            if (!(glm::length(face) > 1e-6F)) {
+                continue;
+            }
+            ++counted;
+            if (!(glm::dot(face, a + b + c) > 0.0F)) {
+                ++inward;
+            }
+        }
+        ASSERT_GT(counted, 0U);
+        EXPECT_EQ(inward, 0U) << "of " << counted << " triangles";
+    }
+
     TEST_F(VolumeSurfaceProcessorDeviceTest, UpdatedThresholdMovesTheExtractedPlane)
     {
         auto volume = plane();
@@ -408,6 +465,34 @@ namespace {
         root->process_default();
         ASSERT_GT(volume->get_live_vertex_count().value_or(0U), 0U);
 
+        Buffers::PresentProcessor presenter;
+        presenter.processing_function(root);
+
+        const auto pixel = center_pixel();
+        EXPECT_GT(pixel[0], 100U);
+        EXPECT_GT(pixel[1], 100U);
+        EXPECT_GT(pixel[2], 100U);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, VolumeSurfacePresentationTest, ASurfaceFacingTheViewerIsLitFromThatSide, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::display, ::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_present>() }))
+    {
+        const auto render = volume->get_render_processor();
+        ASSERT_NE(render, nullptr);
+        render->set_fragment_shader("triangle_lit.frag.spv");
+        render->set_view_transform(Kinesis::look_at_perspective(
+                                       glm::vec3(0.0F, 0.0F, 3.0F), glm::vec3(0.0F), 0.8F, 1.0F, 0.1F, 10.0F),
+            true);
+        Nexus::InfluenceList lights;
+        lights.bind(render);
+        Nexus::InfluenceBlock sun;
+        sun.shape = static_cast<uint32_t>(Nexus::SourceShape::Directional);
+        sun.direction = glm::vec3(0.0F, 0.0F, -1.0F);
+        sun.intensity = 3.0F;
+        const auto light = lights.target();
+        light(sun);
+
+        root->process_default();
+        ASSERT_GT(volume->get_live_vertex_count().value_or(0U), 0U);
         Buffers::PresentProcessor presenter;
         presenter.processing_function(root);
 

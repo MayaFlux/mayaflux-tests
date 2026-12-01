@@ -3,8 +3,11 @@
 
 #include "../buffers/compute/volume_grid_fixture.hpp"
 
+#include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/IO/Volume/VolumeTransfer.hpp"
 #include "MayaFlux/Kriya/VolumeReflow.hpp"
+
+#include <glm/gtc/matrix_transform.hpp>
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -94,6 +97,74 @@ namespace {
         settle(volume, "velocity");
 
         expect_frame(volume, 7.0F);
+    }
+
+    TEST_F(VolumeReflowDeviceTest, AFramesPlacementGoesToTheBufferAndAnUnplacedFrameClearsIt)
+    {
+        const auto volume = attach(IO::volume_field_decls(frame(1.0F)));
+        const auto sink = Kriya::volume_sink(volume);
+        const glm::mat4 placement = glm::translate(glm::mat4(1.0F), glm::vec3(3.0F, 0.0F, 0.0F));
+        auto placed = frame(2.0F);
+        placed.facets.set(Kakshya::volume_placement, placement);
+
+        sink(shared(std::move(placed)), FrameContext {});
+
+        EXPECT_EQ(volume->get_placement(), placement);
+
+        sink(shared(frame(3.0F)), FrameContext {});
+
+        EXPECT_EQ(volume->get_placement(), glm::mat4(1.0F));
+        settle(volume, "density");
+    }
+
+    TEST_F(VolumeReflowDeviceTest, APlacementGoesUpAndComesDownWithTheData)
+    {
+        const auto volume = attach(IO::volume_field_decls(frame(1.0F)));
+        const glm::mat4 placement = glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 2.0F, 0.0F));
+        auto data = frame(2.0F);
+        data.facets.set(Kakshya::volume_placement, placement);
+
+        ASSERT_TRUE(IO::upload_volume(data, volume));
+        const auto down = IO::download_volume(volume);
+
+        ASSERT_TRUE(down.has_value());
+        const auto* held = down->facets.get(Kakshya::volume_placement);
+        ASSERT_NE(held, nullptr);
+        EXPECT_EQ(*held, placement);
+
+        ASSERT_TRUE(IO::upload_volume(frame(3.0F), volume));
+
+        EXPECT_EQ(IO::download_volume(volume)->facets.get(Kakshya::volume_placement), nullptr);
+    }
+
+    TEST_F(VolumeReflowDeviceTest, ARendererDrawsThePlacementInsideItsOwnTransform)
+    {
+        const auto volume = attach_surface({ scalar_decl("density") },
+            { .field_name = "density", .resolution = { 2U, 2U, 2U }, .threshold = 0.5F });
+        const auto renderer = volume->get_render_processor();
+        const glm::mat4 own = glm::scale(glm::mat4(1.0F), glm::vec3(2.0F));
+        const glm::mat4 first = glm::translate(glm::mat4(1.0F), glm::vec3(1.0F, 0.0F, 0.0F));
+        const glm::mat4 second = glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 5.0F, 0.0F));
+        renderer->set_geometry_transform(own);
+
+        volume->set_placement(first);
+
+        ASSERT_TRUE(renderer->get_geometry_transform_source());
+        EXPECT_EQ(renderer->get_geometry_transform_source()(), own * first);
+
+        volume->set_placement(second);
+
+        EXPECT_EQ(renderer->get_geometry_transform_source()(), own * second);
+    }
+
+    TEST_F(VolumeReflowDeviceTest, AnIdentityGivenFirstLeavesTheRendererAlone)
+    {
+        const auto volume = attach_surface({ scalar_decl("density") },
+            { .field_name = "density", .resolution = { 2U, 2U, 2U }, .threshold = 0.5F });
+
+        volume->set_placement(glm::mat4(1.0F));
+
+        EXPECT_FALSE(volume->get_render_processor()->get_geometry_transform_source());
     }
 
     TEST_F(VolumeReflowDeviceTest, AFrameOnAnotherLatticeWritesNothing)
