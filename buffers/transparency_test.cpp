@@ -133,6 +133,8 @@ namespace {
     const glm::vec4 k_blue { 0.0F, 0.0F, 1.0F, 1.0F };
     const glm::vec4 k_green { 0.0F, 1.0F, 0.0F, 1.0F };
     const glm::vec4 k_half_red { 1.0F, 0.0F, 0.0F, 0.5F };
+    /** The tint of a pane without a film, which passes every channel alike. */
+    const glm::vec4 k_clear_pane { 1.0F, 1.0F, 1.0F, 0.0F };
 
     TEST_F(TransparencyDrawTest, ABlendingMaterialLetsWhatIsBehindItThrough)
     {
@@ -225,8 +227,8 @@ namespace {
         add_square(0.8F, k_blue);
         add_pane(0.2F);
 
-        expect_color(middle(), 0, 0, 244);
-        expect_color(middle(), 0, 0, 244);
+        expect_color(middle(), 0, 0, 186);
+        expect_color(middle(), 0, 0, 186);
     }
 
     TEST_F(TransparencyDrawTest, WhatPassesLightSeesDrawsAddedAfterIt)
@@ -234,7 +236,7 @@ namespace {
         add_pane(0.2F);
         add_square(0.8F, k_green);
 
-        expect_color(middle(), 0, 255, 0);
+        expect_color(middle(), 0, 193, 0);
     }
 
     TEST_F(TransparencyDrawTest, TheVolumeOfASurfaceTintsWhatPassesThroughIt)
@@ -246,7 +248,7 @@ namespace {
 
         EXPECT_GT(pixel[0], 200);
         EXPECT_NEAR(pixel[1], pixel[0] / 2, 12);
-        EXPECT_LT(pixel[2], 8);
+        EXPECT_LT(pixel[2], 10);
     }
 
     TEST_F(TransparencyDrawTest, WhatPassesLightBehindAnOpaqueSurfaceIsHidden)
@@ -266,7 +268,7 @@ namespace {
         const auto pixel = middle();
 
         EXPECT_NEAR(pixel[0], 128, 5);
-        EXPECT_NEAR(pixel[2], 122, 8);
+        EXPECT_NEAR(pixel[2], 93, 8);
     }
 
     TEST_F(TransparencyDrawTest, TheTranslucentTexelsOfASurfaceThatPassesLightAreDrawnOnce)
@@ -275,6 +277,59 @@ namespace {
         add_pane(0.2F, glm::vec4(1.0F), 0.0F, 0.5F);
 
         expect_color(middle(), 0, 0, 127);
+    }
+
+    TEST_F(TransparencyDrawTest, AnUnlitColorSeenThroughASurfaceIsNotToneMappedTwice)
+    {
+        add_square(0.8F, { 0.5F, 0.5F, 0.5F, 1.0F });
+        add_pane(0.2F, k_clear_pane);
+
+        expect_color(middle(), 127, 127, 127);
+    }
+
+    TEST_F(TransparencyDrawTest, TheClearColorSeenThroughASurfaceIsNotToneMappedTwice)
+    {
+        target->set_clear_color({ 0.5F, 0.5F, 0.5F, 1.0F });
+        add_pane(0.2F, k_clear_pane);
+
+        expect_color(middle(), 127, 127, 127);
+    }
+
+    TEST_F(TransparencyDrawTest, LitColorSeenThroughASurfaceIsToneMappedOnce)
+    {
+        auto values = LayerDraw::surface_values();
+        values[0] = { 0.0F, 0.0F, 0.0F, 1.0F };
+        values[1] = { 0.5F, 0.5F, 0.5F, 0.0F };
+        add_square(0.8F, glm::vec4(1.0F), LayerTable::create({ { LayerDraw::surface_images(), values } }),
+            "triangle_lit.frag.spv");
+        add_pane(0.2F, k_clear_pane);
+
+        expect_color(middle(), 117, 117, 117);
+    }
+
+    TEST_F(TransparencyDrawTest, ATransparentSurfaceBehindOneThatPassesLightShowsThroughIt)
+    {
+        add_square(0.9F, k_blue);
+        add_glass(0.7F, k_half_red);
+        add_pane(0.5F);
+
+        expect_color(middle(), 93, 0, 93);
+        expect_color(middle(), 93, 0, 93);
+    }
+
+    TEST_F(TransparencyDrawTest, AFartherSurfaceThatPassesLightShowsThroughTheNearer)
+    {
+        add_square(0.9F, glm::vec4(1.0F));
+        add_pane(0.3F);
+        add_pane(0.6F, { 1.0F, 0.5F, 0.0F, 0.0F }, 0.01F);
+
+        for (int cycle = 0; cycle < 2; ++cycle) {
+            const auto pixel = middle();
+
+            EXPECT_GT(pixel[0], 200);
+            EXPECT_NEAR(pixel[1], pixel[0] / 2, 12);
+            EXPECT_LT(pixel[2], 10);
+        }
     }
 
     TEST_F(TransparencyDrawTest, ATransparentSurfaceAloneLiesOverTheClearColor)

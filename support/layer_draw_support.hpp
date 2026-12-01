@@ -10,6 +10,7 @@
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
+#include "MayaFlux/Portal/Graphics/PassMontage.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
 #include "MayaFlux/Portal/Graphics/SamplerForge.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
@@ -27,16 +28,19 @@ inline Portal::Graphics::TextureLoom& loom() { return Portal::Graphics::get_text
 inline void start_drawing(Core::VulkanBackend& backend)
 {
     auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend, [](Core::VulkanBackend*) { });
+    Portal::Graphics::get_pass_montage().shutdown();
     loom().shutdown();
     Portal::Graphics::SamplerForge::instance().shutdown();
     Portal::Graphics::get_render_flow().shutdown();
     ASSERT_TRUE(loom().initialize(borrowed));
     ASSERT_TRUE(Portal::Graphics::SamplerForge::instance().initialize(borrowed));
     ASSERT_TRUE(Portal::Graphics::get_render_flow().initialize());
+    ASSERT_TRUE(Portal::Graphics::get_pass_montage().initialize());
 }
 
 inline void stop_drawing()
 {
+    Portal::Graphics::get_pass_montage().shutdown();
     Portal::Graphics::get_render_flow().shutdown();
     Portal::Graphics::SamplerForge::instance().shutdown();
     loom().shutdown();

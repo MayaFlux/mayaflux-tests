@@ -208,6 +208,51 @@ TEST(RadiometryToneCurveTest, NeutralStaysInRangeAndRisesAlongGreys)
     }
 }
 
+TEST(RadiometryToneCurveTest, InverseNeutralReturnsWhatNeutralMapsBack)
+{
+    constexpr int steps = 24;
+    int checked = 0;
+    for (const float scale : { 0.05F, 0.5F, 1.0F, 3.0F }) {
+        for (int r = 0; r <= steps; ++r) {
+            for (int g = 0; g <= steps; ++g) {
+                for (int b = 0; b <= steps; ++b) {
+                    const glm::vec3 color = glm::vec3(r, g, b) * (scale / static_cast<float>(steps));
+                    const glm::vec3 mapped = Kinesis::pbr_neutral(color);
+                    if (std::max({ mapped.x, mapped.y, mapped.z }) > 0.9F) {
+                        continue;
+                    }
+                    const glm::vec3 again = Kinesis::pbr_neutral(Kinesis::inverse_pbr_neutral(mapped));
+                    ASSERT_NEAR(again.x, mapped.x, 1.0e-4F) << color.x << ' ' << color.y << ' ' << color.z;
+                    ASSERT_NEAR(again.y, mapped.y, 1.0e-4F) << color.x << ' ' << color.y << ' ' << color.z;
+                    ASSERT_NEAR(again.z, mapped.z, 1.0e-4F) << color.x << ' ' << color.y << ' ' << color.z;
+                    ++checked;
+                }
+            }
+        }
+    }
+    EXPECT_GT(checked, steps * steps * steps);
+}
+
+TEST(RadiometryToneCurveTest, InverseNeutralHoldsColorsThatHaveNoSource)
+{
+    const glm::vec3 white = Kinesis::pbr_neutral(Kinesis::inverse_pbr_neutral(glm::vec3(1.0F)));
+    EXPECT_NEAR(white.x, 0.9F, 1.0e-4F);
+    EXPECT_NEAR(white.y, 0.9F, 1.0e-4F);
+    EXPECT_NEAR(white.z, 0.9F, 1.0e-4F);
+
+    const glm::vec3 red = Kinesis::pbr_neutral(Kinesis::inverse_pbr_neutral({ 1.0F, 0.0F, 0.0F }));
+    EXPECT_NEAR(red.x, 0.76F, 1.0e-4F);
+    EXPECT_NEAR(red.y, 0.0F, 1.0e-4F);
+    EXPECT_NEAR(red.z, 0.0F, 1.0e-4F);
+
+    for (const glm::vec3 mapped : { glm::vec3(0.0F), glm::vec3(1.0F), glm::vec3(1.0F, 1.0F, 0.0F),
+             glm::vec3(0.9F, 0.0F, 0.9F), glm::vec3(2.0F, -1.0F, 0.5F) }) {
+        const glm::vec3 color = Kinesis::inverse_pbr_neutral(mapped);
+        ASSERT_TRUE(Radiometry::finite(color));
+        EXPECT_GE(std::min({ color.x, color.y, color.z }), 0.0F);
+    }
+}
+
 TEST(RadiometryTransferTest, SrgbRoundTripsAndMeetsAtItsKnee)
 {
     for (int i = 0; i <= 1000; ++i) {
