@@ -530,5 +530,106 @@ namespace {
             std::vector<glm::vec4>(k_cells, glm::vec4(0.0F)));
     }
 
+    /** A volume whose plane of cells at x = 2 is solid. */
+    class VolumeSolidFlowDeviceTest : public VolumeFlowDeviceTest {
+    protected:
+        std::shared_ptr<VolumeGridBuffer> divided(VolumeGridBuffer::FlowConfig& config)
+        {
+            auto volume = flow_volume();
+            config = basic_flow(volume);
+            config.time_step = 1.0F;
+            config.carried.push_back({ .field = volume->declare_scalar("smoke") });
+            config.solid = volume->declare_scalar("solid");
+
+            std::vector<float> solid(k_cells, 0.0F);
+            std::vector<float> smoke(k_cells, 0.0F);
+            for (size_t i = 0; i < k_cells; ++i) {
+                solid[i] = axis_x(i) == 2U ? 1.0F : 0.0F;
+                smoke[i] = axis_x(i) < 2U ? 1.0F : 0.0F;
+            }
+            seed_raw(volume, "solid", solid);
+            seed_raw(volume, "smoke", smoke);
+            fill(volume, "velocity", glm::vec4(3.0F, 0.5F, 0.25F, 0.0F));
+            fill(volume, "pressure", 0.0F);
+            fill(volume, "divergence", 0.0F);
+            return volume;
+        }
+    };
+
+    TEST_F(VolumeSolidFlowDeviceTest, NothingCarriedCrossesASolidPlaneAndTheOpenSideKeepsItsAmount)
+    {
+        VolumeGridBuffer::FlowConfig config;
+        const auto volume = divided(config);
+        volume->setup_flow(config);
+
+        for (int cycle = 0; cycle < 4; ++cycle) {
+            volume->get_processing_chain()->process(volume);
+        }
+
+        const auto smoke = read<float>(volume, "smoke");
+        for (size_t i = 0; i < k_cells; ++i) {
+            EXPECT_NEAR(smoke[i], axis_x(i) < 2U ? 1.0F : 0.0F, 1e-5F) << "cell " << i;
+        }
+    }
+
+    TEST_F(VolumeSolidFlowDeviceTest, VelocityIsAtRestInSolidCellsAndAcrossTheirFaces)
+    {
+        VolumeGridBuffer::FlowConfig config;
+        const auto volume = divided(config);
+        volume->setup_flow(config);
+
+        volume->get_processing_chain()->process(volume);
+
+        const auto velocity = read<glm::vec4>(volume, "velocity");
+        for (size_t i = 0; i < k_cells; ++i) {
+            if (axis_x(i) == 2U) {
+                EXPECT_EQ(glm::vec3(velocity[i]), glm::vec3(0.0F)) << "cell " << i;
+            } else if (axis_x(i) == 1U || axis_x(i) == 3U) {
+                EXPECT_EQ(velocity[i].x, 0.0F) << "cell " << i;
+            }
+        }
+    }
+
+    TEST_F(VolumeSolidFlowDeviceTest, SolidCellsKeepTheWallStagesWhereTheFacesAreOpen)
+    {
+        VolumeGridBuffer::FlowConfig config;
+        const auto volume = divided(config);
+        config.walls = false;
+
+        const auto stages = volume->setup_flow(config);
+
+        EXPECT_NE(stages.wall_advected, nullptr);
+        EXPECT_NE(stages.wall_projected, nullptr);
+        EXPECT_EQ(volume->get_processing_chain()->get_processors(volume).size(), 7U);
+    }
+
+    TEST_F(VolumeSolidFlowDeviceTest, AVectorFieldIsRefusedAsSolid)
+    {
+        VolumeGridBuffer::FlowConfig config;
+        const auto volume = divided(config);
+        config.solid.name = "velocity";
+
+        const auto stages = volume->setup_flow(config);
+
+        EXPECT_EQ(stages.self_advect, nullptr);
+        EXPECT_TRUE(volume->get_processing_chain()->get_processors(volume).empty());
+    }
+
+    TEST_F(VolumeSolidFlowDeviceTest, StagesRemovedWhileSubmittedWorkIsPendingLeaveTheFieldReadable)
+    {
+        VolumeGridBuffer::FlowConfig config;
+        const auto volume = divided(config);
+        volume->setup_flow(config);
+        const auto chain = volume->get_processing_chain();
+        chain->process(volume);
+
+        for (const auto& processor : chain->get_processors(volume)) {
+            chain->remove_processor_anywhere(processor, volume);
+        }
+
+        const auto smoke = read<float>(volume, "smoke");
+        EXPECT_NEAR(smoke.front(), 1.0F, 1e-5F);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

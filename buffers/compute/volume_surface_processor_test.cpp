@@ -50,6 +50,7 @@ namespace {
         static std::vector<float> corners(const std::shared_ptr<VolumeGridBuffer>& volume)
         {
             const auto surface = volume->surface_processor();
+            Buffers::await_dispatches();
             const auto* data = static_cast<const float*>(surface->grid_buf()->get_mapped_ptr());
             EXPECT_NE(data, nullptr);
             if (!data)

@@ -4,9 +4,13 @@
 
 #include "volume_grid_fixture.hpp"
 
+#include "../../support/layer_draw_support.hpp"
+
+#include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/State/RaymarchBuffer.hpp"
 #include "MayaFlux/Buffers/State/RaymarchProcessor.hpp"
+#include "MayaFlux/Kinesis/Viewport/ViewTransform.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -303,6 +307,140 @@ namespace {
         EXPECT_EQ(bindings.at("volume_field").set, 0U);
         EXPECT_EQ(bindings.at("volume_field").binding, RaymarchProcessor::k_field_binding);
         EXPECT_EQ(bindings.at("volume_field").type, vk::DescriptorType::eStorageBuffer);
+
+        EXPECT_TRUE(marcher->get_render_processor()->depth_bounded());
+        ASSERT_TRUE(bindings.contains("scene_depth"));
+        EXPECT_EQ(bindings.at("scene_depth").binding, Portal::Graphics::PassMontage::k_scene_depth_binding);
+    }
+
+    /**
+     * A red glowing box from -1 to 1, seen along -Z, with a black square facing the view
+     * somewhere along the way.
+     */
+    class VolumeDepthDeviceTest : public VolumeRaymarchDeviceTest {
+    protected:
+        void SetUp() override
+        {
+            VolumeRaymarchDeviceTest::SetUp();
+            if (IsSkipped())
+                return;
+            LayerDraw::start_drawing(backend());
+        }
+
+        void TearDown() override
+        {
+            clear_scene();
+            VolumeRaymarchDeviceTest::TearDown();
+            LayerDraw::stop_drawing();
+        }
+
+        void clear_scene()
+        {
+            root.reset();
+            target.reset();
+            if (wall) {
+                if (auto chain = wall->get_processing_chain()) {
+                    if (auto render = wall->get_render_processor())
+                        chain->remove_processor_anywhere(render, wall);
+                }
+                wall->set_default_processor(nullptr);
+                if (wall->is_initialized() && service)
+                    service->destroy_buffer(wall);
+                wall.reset();
+            }
+        }
+
+        /**
+         * The red at the middle of the picture, seen from @p eye along Z.
+         * @param wall_at Where the square stands, or nullopt for none.
+         * @param depth Whether the target keeps depth.
+         */
+        int red(std::optional<float> wall_at, float eye = 3.0F, bool depth = true)
+        {
+            clear_scene();
+            const Kinesis::Lattice3D lattice {
+                .resolution = { 4U, 4U, 4U },
+                .bounds = { .min = glm::vec3(-1.0F), .max = glm::vec3(1.0F) },
+            };
+            auto field = attach({ scalar_decl("density") }, lattice);
+            fill(field, "density", 1.0F);
+
+            target = LayerDraw::loom().create_image_target(
+                { .width = LayerDraw::k_extent, .height = LayerDraw::k_extent, .depth = depth });
+            const auto view = Kinesis::look_at_perspective(
+                glm::vec3(0.0F, 0.0F, eye), glm::vec3(0.0F, 0.0F, eye - 1.0F), glm::radians(45.0F), 1.0F, 0.05F, 20.0F);
+            root = std::make_shared<Buffers::RootGraphicsBuffer>();
+            root->initialize();
+
+            if (wall_at) {
+                std::vector<Kakshya::MeshVertex> corners(4);
+                const std::array<glm::vec2, 4> places { { { -4.0F, -4.0F }, { 4.0F, -4.0F }, { 4.0F, 4.0F }, { -4.0F, 4.0F } } };
+                for (size_t i = 0; i < places.size(); ++i) {
+                    corners[i].position = glm::vec3(places[i], *wall_at);
+                    corners[i].color = glm::vec4(0.0F, 0.0F, 0.0F, 1.0F);
+                    corners[i].normal = { 0.0F, 0.0F, 1.0F };
+                }
+                const std::vector<uint32_t> indices { 0, 1, 2, 0, 2, 3 };
+                wall = std::make_shared<Buffers::MeshBuffer>(
+                    Kakshya::MeshData::from_vertices(corners, std::span<const uint32_t>(indices)).value());
+                service->initialize_buffer(wall);
+                wall->setup_processors(Buffers::ProcessingToken::GRAPHICS_BACKEND);
+                wall->setup_rendering({ .target_images = { target } });
+                wall->get_render_processor()->set_view_transform(view, true, Portal::Graphics::CullMode::NONE);
+                root->add_child_buffer(wall);
+            }
+
+            auto marcher = std::make_shared<RaymarchBuffer>(
+                lattice, [field] { return field->read_handle("density"); }, field->get_field_bytes("density"));
+            marchers.push_back(marcher);
+            service->initialize_buffer(marcher);
+            marcher->setup_processors(Buffers::ProcessingToken::GRAPHICS_BACKEND);
+            marcher->setup_rendering({ .target_images = { target } });
+            marcher->get_render_processor()->set_view_transform(view, false, Portal::Graphics::CullMode::FRONT);
+            marcher->march_processor()->configure({ .absorption = 0.5F, .emission = 1.0F,
+                .cool = glm::vec3(1.0F, 0.0F, 0.0F), .hot = glm::vec3(1.0F, 0.0F, 0.0F) });
+            root->add_child_buffer(marcher);
+
+            const auto pixels = LayerDraw::draw_cycle(root, target);
+            const int out = LayerDraw::texel_at(pixels, LayerDraw::k_extent / 2, LayerDraw::k_extent / 2)[0];
+            root->remove_child_buffer(marcher);
+            return out;
+        }
+
+        std::shared_ptr<Buffers::MeshBuffer> wall;
+        std::shared_ptr<Buffers::RootGraphicsBuffer> root;
+        std::shared_ptr<Portal::Graphics::ImageTarget> target;
+    };
+
+    TEST_F(VolumeDepthDeviceTest, TheMarchStopsWhereTheDepthAlreadyDrawnIs)
+    {
+        const int open = red(std::nullopt);
+        const int before = red(1.5F);
+        const int within = red(0.0F);
+        const int behind = red(-1.5F);
+
+        EXPECT_GT(open, 20);
+        EXPECT_EQ(before, 0);
+        EXPECT_GT(within, 5);
+        EXPECT_LT(within, behind - 5);
+        EXPECT_NEAR(behind, open, 2);
+    }
+
+    TEST_F(VolumeDepthDeviceTest, AViewInsideTheVolumeStopsAtTheDepthToo)
+    {
+        const int near_wall = red(0.0F, 0.5F);
+        const int far_wall = red(-1.5F, 0.5F);
+
+        EXPECT_GT(near_wall, 5);
+        EXPECT_LT(near_wall, far_wall - 5);
+    }
+
+    TEST_F(VolumeDepthDeviceTest, ATargetWithoutDepthDrawsTheWholeVolume)
+    {
+        const int kept = red(std::nullopt);
+        const int none = red(std::nullopt, 3.0F, false);
+
+        EXPECT_NEAR(none, kept, 2);
     }
 
 } // namespace
