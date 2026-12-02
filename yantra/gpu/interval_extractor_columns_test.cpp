@@ -182,7 +182,7 @@ namespace {
         EXPECT_THROW(std::ignore = extractor.extract_intervals(input_of({ a, shorter })), std::runtime_error);
     }
 
-    TYPED_TEST(IntervalColumnsGpuTest, AResidentGateIsTheBoundScoresOfItsColumn)
+    void expect_a_resident_gate_is_the_bound_scores(bool isolated)
     {
         using namespace Yantra;
         using Portal::Graphics::BufferUsageHint;
@@ -197,8 +197,10 @@ namespace {
         gated.gate_threshold = 0.4;
         config.columns = { config.scan, gated };
 
-        auto recording = std::make_shared<GpuDispatchRecorder>(true);
-        ShaderExecutionContext<> source(GpuComputeConfig { .shader_path = interval_scan_shader, .workgroup_size = { 1, 1, 1 }, .push_constant_size = sizeof(IntervalScanPC) });
+        auto recording = std::make_shared<GpuDispatchRecorder>(isolated);
+        ShaderExecutionContext<> source(
+            GpuComputeConfig { .shader_path = interval_scan_shader, .workgroup_size = { 1, 1, 1 }, .push_constant_size = sizeof(IntervalScanPC) },
+            std::vector<GpuBufferBinding> {}, "source", isolated);
         source.set_recording(recording);
         ASSERT_TRUE(source.ensure_gpu_ready());
         source.ensure_shared_buffer(0, 0, n, f32, BufferUsageHint::COMPUTE);
@@ -219,6 +221,16 @@ namespace {
         ASSERT_EQ(result.channels.size(), 2U);
         EXPECT_EQ(result.channels[0].intervals, on_the_host(config.scan, 0, gate, {}));
         EXPECT_EQ(result.channels[1].intervals, on_the_host(gated, 0, scored, gate));
+    }
+
+    TYPED_TEST(IntervalColumnsGpuTest, AResidentGateIsTheBoundScoresOfItsColumn)
+    {
+        expect_a_resident_gate_is_the_bound_scores(true);
+    }
+
+    TYPED_TEST(IntervalColumnsGpuTest, AResidentGateOnTheGraphicsQueueIsTheBoundScoresOfItsColumn)
+    {
+        expect_a_resident_gate_is_the_bound_scores(false);
     }
 
     TYPED_TEST(IntervalColumnsGpuTest, EachColumnSplitIntoTwoCallsGivesTheSameAsOneCall)

@@ -128,7 +128,7 @@ namespace {
     template <typename T>
     concept NumericallyExtractable = requires(T& datum) { OperationHelper::extract_structured_double(datum); };
     static_assert(NumericallyExtractable<ContainerIO>);
-    static_assert(!NumericallyExtractable<TensorContainerIO>);
+    static_assert(NumericallyExtractable<TensorContainerIO>);
     static_assert(!NumericallyExtractable<CompositeContainerIO>);
     static_assert(std::same_as<native_element_t<Variant>, void>);
     static_assert(std::same_as<native_element_t<Variants>, void>);

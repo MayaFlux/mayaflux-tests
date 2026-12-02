@@ -114,6 +114,74 @@ namespace {
         }
     }
 
+    TYPED_TEST(FftGpuTest, TheQueueAContextRecordsOnDoesNotChangeItsSpectrum)
+    {
+        constexpr uint32_t points = 128;
+        std::vector<double> signal(points);
+        for (uint32_t n = 0; n < points; ++n) {
+            signal[n] = std::sin(0.4 * n) + 0.3 * std::cos(1.9 * n);
+        }
+        FftContext dedicated(points, SpectrumOutput::Complex, false, true);
+        FftContext graphics(points, SpectrumOutput::Complex, false, false);
+
+        const auto want = dedicated.transform(signal, one_window(points));
+        const auto got = graphics.transform(signal, one_window(points));
+
+        ASSERT_EQ(got.size(), want.size());
+        size_t different = 0;
+        for (size_t i = 0; i < want.size(); ++i) {
+            different += std::bit_cast<uint64_t>(got[i]) != std::bit_cast<uint64_t>(want[i]) ? 1 : 0;
+        }
+        EXPECT_EQ(different, 0U);
+    }
+
+    TYPED_TEST(FftGpuTest, ATensorOfSamplesGivesTheSpectraOfTheSamplesAsATensorOfWindowsByValues)
+    {
+        constexpr uint32_t points = 64;
+        std::vector<double> signal(points * 3);
+        for (size_t n = 0; n < signal.size(); ++n) {
+            signal[n] = std::sin(0.21 * static_cast<double>(n)) + 0.1 * std::cos(1.3 * static_cast<double>(n));
+        }
+        const SegmentGeometry geometry { .length = points, .stride = points / 2, .offset = 0, .count = 5 };
+        FftContext context(points, SpectrumOutput::Power);
+
+        const auto want = context.transform(signal, geometry);
+        const auto data = Kakshya::TensorData::from_values<double>(signal, { signal.size() }, "samples");
+        const auto got = context.transform(std::make_shared<Kakshya::TensorContainer>(std::move(*data)), geometry);
+
+        ASSERT_NE(got, nullptr);
+        EXPECT_EQ(got->get_data().spec().shape, (std::vector<uint64_t> { 5, points / 2 + 1 }));
+        const auto channels = Yantra::OperationHelper::extract_numeric_data(got);
+        std::vector<double> flat;
+        for (const auto& channel : channels) {
+            flat.insert(flat.end(), channel.begin(), channel.end());
+        }
+        ASSERT_EQ(flat.size(), want.size());
+        size_t different = 0;
+        for (size_t i = 0; i < want.size(); ++i) {
+            different += std::bit_cast<uint64_t>(flat[i]) != std::bit_cast<uint64_t>(want[i]) ? 1 : 0;
+        }
+        EXPECT_EQ(different, 0U);
+    }
+
+    TYPED_TEST(FftGpuTest, ATensorTransformRefusesANullTensorAndSeveralChannelsAndReturnsNothingWithoutWindows)
+    {
+        constexpr uint32_t points = 16;
+        FftContext context(points);
+        const std::vector<double> samples(points * 2, 0.25);
+
+        EXPECT_THROW((void)context.transform(std::shared_ptr<Kakshya::TensorContainer> {}, one_window(points)), std::invalid_argument);
+
+        const auto two = Kakshya::TensorData::from_values<double>(samples, { 2, points }, "two");
+        auto channels_apart = std::make_shared<Kakshya::TensorContainer>(std::move(*two));
+        channels_apart->insert().set_axes({ Kakshya::DataDimension::channel(2), Kakshya::DataDimension::time(points) });
+        EXPECT_THROW((void)context.transform(channels_apart, one_window(points)), std::invalid_argument);
+
+        const auto one = Kakshya::TensorData::from_values<double>(samples, { samples.size() }, "one");
+        const SegmentGeometry none { .length = points, .stride = points, .offset = 0, .count = 0 };
+        EXPECT_EQ(context.transform(std::make_shared<Kakshya::TensorContainer>(std::move(*one)), none), nullptr);
+    }
+
     TYPED_TEST(FftGpuTest, ASingleToneLandsInItsBinAndItsMirror)
     {
         constexpr uint32_t points = 64;

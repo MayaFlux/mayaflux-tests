@@ -6,6 +6,7 @@
 #include "../../support/gpu_dispatch_test_support.hpp"
 
 #include "MayaFlux/Yantra/Analyzers/SpectralAnalyzer.hpp"
+#include "MayaFlux/Yantra/Executors/SharedSeries.hpp"
 #include "MayaFlux/Yantra/Executors/Audio/WordPairMap.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -49,7 +50,7 @@ namespace {
     using HardwareOptions = ::testing::Types<GpuDispatchFixture<true>, GpuDispatchFixture<false>>;
     TYPED_TEST_SUITE(SpectralChainGpuTest, HardwareOptions);
 
-    TYPED_TEST(SpectralChainGpuTest, TheDescriptorsStayOnTheDeviceAndReachAFloatBufferInOneSubmission)
+    void expect_descriptors_reach_a_float_buffer(bool isolated)
     {
         const auto signal = test_signal(6000, 1);
         const std::vector<Kakshya::DataVariant> input { signal };
@@ -57,12 +58,12 @@ namespace {
         StandardSpectralAnalyzer reference(make_config());
         const auto want = reference.analyze_spectrum(input).channels[0];
 
-        const auto recording = std::make_shared<GpuDispatchRecorder>(true);
+        const auto recording = std::make_shared<GpuDispatchRecorder>(isolated);
         StandardSpectralAnalyzer analyzer(make_config());
         analyzer.share_recording(recording);
         const auto spec = word_pair_map_spec(WordPairOp::ToFloat32);
         auto config = Yantra::config_from_spec(spec);
-        WordPairExecutionContext converter(config, Yantra::bindings_from_spec(spec), false, "ToFloat32");
+        WordPairExecutionContext converter(config, Yantra::bindings_from_spec(spec), false, "ToFloat32", isolated);
         converter.set_recording(recording);
 
         const auto buffer = analyzer.descriptor_buffer();
@@ -74,6 +75,19 @@ namespace {
         const size_t rows = buffer.values_per_window;
         ASSERT_EQ(rows, 2 + want.band_energies[0].size());
         const size_t count = windows * rows;
+
+        const auto recorded = analyzer.descriptor_buffer();
+        const auto series = Yantra::spectral_series(recorded);
+        const auto bands = Yantra::spectral_bands(recorded);
+        EXPECT_EQ(series.records, windows);
+        EXPECT_EQ(series.width, rows);
+        EXPECT_EQ(series.format, Kakshya::GpuDataFormat::VEC2_U32);
+        EXPECT_EQ(bands.records, windows);
+        EXPECT_EQ(bands.width, rows - 2);
+        EXPECT_EQ(bands.offset, 2U);
+        EXPECT_EQ(bands.record_stride, rows);
+        EXPECT_EQ(bands.address, series.address);
+        EXPECT_FALSE(Yantra::spectral_series(buffer));
         converter.ensure_shared_buffer(0, 1, count, GpuBufferBinding::ElementType::FLOAT32);
         converter.record_stages({ word_pair_map_stage(converter, config, WordPairOp::ToFloat32, count) });
         const auto got = Yantra::read_float_results(converter, count);
@@ -86,6 +100,25 @@ namespace {
                     << "window " << w << " band " << b;
             }
         }
+    }
+
+    TYPED_TEST(SpectralChainGpuTest, TheDescriptorsStayOnTheDeviceAndReachAFloatBufferInOneSubmission)
+    {
+        expect_descriptors_reach_a_float_buffer(true);
+    }
+
+    TYPED_TEST(SpectralChainGpuTest, ARecordingOnTheGraphicsQueueGivesTheSameDescriptorsInOneSubmission)
+    {
+        expect_descriptors_reach_a_float_buffer(false);
+    }
+
+    TYPED_TEST(SpectralChainGpuTest, AnAnalyzerRefusesAConsumerWhoseQueueDisagreesWithItsRecording)
+    {
+        const auto recording = std::make_shared<GpuDispatchRecorder>(false);
+        const auto spec = word_pair_map_spec(WordPairOp::ToFloat32);
+        WordPairExecutionContext isolated(Yantra::config_from_spec(spec), Yantra::bindings_from_spec(spec), false, "ToFloat32", true);
+
+        EXPECT_THROW(isolated.set_recording(recording), std::invalid_argument);
     }
 
     TYPED_TEST(SpectralChainGpuTest, ARecordOfAShortChannelHasNoWindowsAndTheRecordingCanOnlyBeSharedFirst)

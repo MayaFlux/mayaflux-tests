@@ -86,6 +86,24 @@ namespace {
     using HardwareOptions = ::testing::Types<GpuDispatchFixture<true>, GpuDispatchFixture<false>>;
     TYPED_TEST_SUITE(SharedResourcesGpuTest, HardwareOptions);
 
+    TYPED_TEST(SharedResourcesGpuTest, AReductionOnTheGraphicsQueueGivesTheBitsOfTheDedicatedQueue)
+    {
+        const auto values = positive_values(3000, 7);
+        const SegmentGeometry geometry { .length = 256, .stride = 128, .offset = 0, .count = 22 };
+        SegmentedReductionContext dedicated(KernelOp::Sum, ReductionMap::Square, 256, true);
+        SegmentedReductionContext graphics(KernelOp::Sum, ReductionMap::Square, 256, false);
+
+        const auto want = dedicated.reduce(values, geometry);
+        const auto got = graphics.reduce(values, geometry);
+
+        ASSERT_EQ(got.size(), want.size());
+        size_t different = 0;
+        for (size_t i = 0; i < want.size(); ++i) {
+            different += shared_resources_same(got[i], want[i]) ? 0 : 1;
+        }
+        EXPECT_EQ(different, 0U);
+    }
+
     TYPED_TEST(SharedResourcesGpuTest, AnOwnedBufferDeclaresItsContractAndCountsEachReplacement)
     {
         auto owner = make_pass(WordPairOp::Mul);
