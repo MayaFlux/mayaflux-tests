@@ -7,6 +7,8 @@
 #include "MayaFlux/IO/Tensor/TensorFormat.hpp"
 #include "MayaFlux/IO/Tensor/TorchFormat.hpp"
 #include "MayaFlux/Kakshya/NDData/TensorConvert.hpp"
+#include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
+#include "MayaFlux/Yantra/OperationSpec/OperationHelper.hpp"
 
 #include "miniz.h"
 
@@ -435,6 +437,27 @@ namespace {
         EXPECT_FALSE(reader.is_open());
         EXPECT_FALSE(reader.read(fs::path(solo).stem().string()).has_value());
         EXPECT_NE(reader.get_last_error().find("no file is open"), std::string::npos);
+    }
+
+    TEST_F(TensorTorchTest, CheckpointTensorsReachComputeOperationsAsDoubleChannels)
+    {
+        TorchCheckpointReader reader;
+        ASSERT_TRUE(reader.open(state_dict())) << reader.get_last_error();
+
+        const std::vector<std::pair<std::string, std::vector<double>>> cases {
+            { "t", { 0, 3, 1, 4, 2, 5 } },
+            { "half", { 0.5, -1.0, 2.0 } },
+            { "brain", { 1.0, -2.0, 0.25, 3.0 } },
+            { "long", { 1, -2, 3, static_cast<double>(int64_t { 1 } << 40) } },
+        };
+        for (const auto& [name, want] : cases) {
+            auto tensor = reader.read(name);
+            ASSERT_TRUE(tensor.has_value()) << name;
+            const auto container = std::make_shared<Kakshya::TensorContainer>(std::move(*tensor));
+            const auto channels = Yantra::OperationHelper::extract_numeric_data(container);
+            ASSERT_EQ(channels.size(), 1U) << name;
+            EXPECT_EQ(std::vector<double>(channels[0].begin(), channels[0].end()), want) << name;
+        }
     }
 
     // ---------------------------------------------------------------------
