@@ -2,6 +2,7 @@
 #include "../support/test_metadata.hpp"
 
 #include "../kakshya/video_test_support.hpp"
+#include "../support/frame_scheduler.hpp"
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
@@ -880,6 +881,95 @@ namespace {
         ASSERT_NE(branch, events.end());
         EXPECT_LT(start, branch);
         EXPECT_LT(branch, end);
+    }
+
+    TEST_F(BufferPipelineTest, ARouteAfterAGatedCaptureWritesOnlyWhatTheGateLetThrough)
+    {
+        const auto stream = std::make_shared<DynamicSoundStream>(k_buffer_pipeline_rate, 1);
+        const auto pipeline = make_pipeline();
+        int asked = 0;
+
+        *pipeline
+            >> BufferOperation::capture(Kriya::BufferCapture(source)
+                    .until_condition([&asked] { return ++asked == 2; })
+                    .on_data_ready([this](DataVariant&, uint32_t) { set_source_block(++next_block); }))
+            >> BufferOperation::route_to_container(stream);
+        pipeline->execute_for_cycles(3);
+        run(pipeline);
+
+        ASSERT_EQ(stream->get_write_head(0), block);
+        const auto frames = stream->get_channel_frames(0, 0, block);
+        EXPECT_EQ(std::vector<double>(frames.begin(), frames.end()), ramp_blocks(1, 1, block));
+    }
+
+    TEST_F(BufferPipelineTest, ARouteAfterAWindowedCaptureWritesTheWindowNotEveryBlock)
+    {
+        const auto stream = std::make_shared<DynamicSoundStream>(k_buffer_pipeline_rate, 1);
+        const auto pipeline = make_pipeline();
+
+        *pipeline
+            >> BufferOperation::capture_from(source).for_cycles(4).with_window(static_cast<uint32_t>(2 * block), 0.0F).on_data_ready(advancing_source())
+            >> BufferOperation::route_to_container(stream);
+        pipeline->execute_for_cycles(1);
+        run(pipeline);
+
+        ASSERT_EQ(stream->get_write_head(0), 2 * block);
+        const auto frames = stream->get_channel_frames(0, 0, 2 * block);
+        EXPECT_EQ(std::vector<double>(frames.begin(), frames.end()), ramp_blocks(2, 2, block));
+    }
+
+    TEST_F(BufferPipelineTest, ATriggeredCaptureDoesNotHandOnAnEarlierCyclesData)
+    {
+        const auto pipeline = make_pipeline();
+        std::vector<size_t> sizes;
+        int asked = 0;
+
+        *pipeline
+            >> BufferOperation::capture_from(source).until_condition([&asked] { return ++asked == 1; })
+            >> BufferOperation::transform([&](DataVariant& data, uint32_t) {
+                   sizes.push_back(size_of(data));
+                   return data;
+               });
+        pipeline->execute_for_cycles(3);
+        run(pipeline);
+
+        EXPECT_EQ(sizes, (std::vector<size_t> { block, 0, 0 }));
+    }
+
+    TEST_F(BufferPipelineTest, FrameRateStreamingRunsEveryOperationEveryCycle)
+    {
+        FrameScheduler frames;
+        const auto pipeline = BufferPipeline::create(frames.scheduler, manager);
+        pipelines.push_back(pipeline);
+        pipeline->with_strategy(ExecutionStrategy::STREAMING);
+        int dispatched = 0;
+
+        *pipeline >> BufferOperation::dispatch_to([&](DataVariant&, uint32_t) { ++dispatched; });
+        pipeline->execute_frame_rate(4);
+        for (int i = 0; i < 12; ++i) {
+            frames.tick();
+        }
+
+        EXPECT_EQ(dispatched, 4);
+    }
+
+    TEST_F(BufferPipelineTest, FrameRateStreamingRunsAStepOnceThoughItIsAlsoFlowedInto)
+    {
+        FrameScheduler frames;
+        const auto pipeline = BufferPipeline::create(frames.scheduler, manager);
+        pipelines.push_back(pipeline);
+        pipeline->with_strategy(ExecutionStrategy::STREAMING);
+        int dispatched = 0;
+
+        *pipeline
+            >> BufferOperation::capture_from(source)
+            >> BufferOperation::dispatch_to([&](DataVariant&, uint32_t) { ++dispatched; });
+        pipeline->execute_frame_rate(3);
+        for (int i = 0; i < 12; ++i) {
+            frames.tick();
+        }
+
+        EXPECT_EQ(dispatched, 3);
     }
 
 } // namespace
