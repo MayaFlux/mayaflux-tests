@@ -31,6 +31,10 @@ namespace {
             return "HarmonicEnhance";
         case SpectralOperation::SPECTRAL_GATE:
             return "SpectralGate";
+        case SpectralOperation::INVERT:
+            return "Invert";
+        case SpectralOperation::TIME_STRETCH:
+            return "TimeStretch";
         }
         return "Unknown";
     }
@@ -41,6 +45,7 @@ namespace {
         cfg.operation = op;
         cfg.shift_hz = 200.0;
         cfg.pitch_ratio = 2.0;
+        cfg.stretch_factor = 1.5;
         cfg.low_freq = 200.0;
         cfg.high_freq = 4000.0;
         cfg.enhancement_factor = 2.0;
@@ -54,13 +59,14 @@ namespace {
         const auto window = cfg.window_size;
         const auto hop = cfg.hop_size;
         switch (static_cast<SpectralOperation>(cfg.operation)) {
-        case SpectralOperation::FREQUENCY_SHIFT: {
-            const double lo = std::max(0.0, cfg.shift_hz);
-            const double hi = cfg.sample_rate / 2.0 + cfg.shift_hz;
-            return D::spectral_filter(src, lo, hi, cfg.sample_rate, window, hop);
-        }
+        case SpectralOperation::FREQUENCY_SHIFT:
+            return D::frequency_shift(src, cfg.shift_hz, cfg.sample_rate, window, hop);
+        case SpectralOperation::INVERT:
+            return D::spectral_invert(src, window, hop);
+        case SpectralOperation::TIME_STRETCH:
+            return D::phase_vocoder_stretch(src, cfg.stretch_factor, window, hop);
         case SpectralOperation::PITCH_SHIFT:
-            return D::pitch_shift(src, 12.0 * std::log2(cfg.pitch_ratio), window, hop);
+            return D::pitch_shift_by_ratio(src, cfg.pitch_ratio, window, hop);
         case SpectralOperation::SPECTRAL_FILTER:
             return D::spectral_filter(src, cfg.low_freq, cfg.high_freq, cfg.sample_rate, window, hop);
         case SpectralOperation::HARMONIC_ENHANCE:
@@ -85,14 +91,18 @@ namespace {
             SpectralOperation::PITCH_SHIFT,
             SpectralOperation::SPECTRAL_FILTER,
             SpectralOperation::HARMONIC_ENHANCE,
-            SpectralOperation::SPECTRAL_GATE),
+            SpectralOperation::SPECTRAL_GATE,
+            SpectralOperation::INVERT,
+            SpectralOperation::TIME_STRETCH),
         [](const ::testing::TestParamInfo<SpectralOperation>& info) {
             return std::string(operation_name(info.param));
         });
 
     TEST_P(SpectralOperationTest, PreservesChannelCountAndSampleCount)
     {
-        SpectralTransformer<> transformer(config_for(GetParam()));
+        auto cfg = config_for(GetParam());
+        cfg.stretch_factor = 1.0;
+        SpectralTransformer<> transformer(cfg);
 
         const auto result = transformer.apply_operation(spectral_transformer_two_channel_input());
 
@@ -134,6 +144,37 @@ namespace {
 
     class SpectralTransformerTest : public ::testing::Test {
     };
+
+    TEST_F(SpectralTransformerTest, AFrequencyShiftMovesAToneByHertzAndNotByRatio)
+    {
+        constexpr std::size_t count = 16384;
+        const double tone = 64.0 * k_sample_rate / 1024.0;
+        const double moved = 20.0 * k_sample_rate / 1024.0;
+        const auto source = sine_samples(count, tone, k_sample_rate, 0.5);
+        const auto out = D::frequency_shift(source, moved, k_sample_rate, 1024, 256);
+
+        const auto energy_at = [&](double frequency) {
+            std::complex<double> sum {};
+            for (std::size_t n = 2048; n < count - 2048; ++n) {
+                sum += out[n] * std::polar(1.0, -2.0 * std::numbers::pi * frequency * static_cast<double>(n) / k_sample_rate);
+            }
+            return std::abs(sum) / static_cast<double>(count - 4096);
+        };
+
+        EXPECT_NEAR(energy_at(tone + moved), 0.25, 0.01);
+        EXPECT_LT(energy_at(tone), 0.005);
+        EXPECT_LT(energy_at(tone - moved), 0.005);
+    }
+
+    TEST_F(SpectralTransformerTest, AFrequencyShiftPastNyquistIsRemovedAndNotFolded)
+    {
+        const auto source = sine_samples(8192, 20000.0, k_sample_rate, 0.5);
+        const auto out = D::frequency_shift(source, 10000.0, k_sample_rate, 1024, 256);
+        ASSERT_EQ(out.size(), source.size());
+        for (std::size_t i = 1024; i < out.size() - 1024; ++i) {
+            EXPECT_LT(std::abs(out[i]), 1.0e-6) << "Sample " << i;
+        }
+    }
 
     TEST_F(SpectralTransformerTest, DefaultsAreTheStandardWindow)
     {

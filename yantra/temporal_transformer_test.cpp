@@ -33,6 +33,8 @@ namespace {
             return "Slice";
         case TemporalOperation::INTERPOLATE:
             return "Interpolate";
+        case TemporalOperation::PITCH_SYNCHRONOUS:
+            return "PitchSynchronous";
         }
         return "Unknown";
     }
@@ -61,7 +63,8 @@ namespace {
             TemporalOperation::DELAY,
             TemporalOperation::FADE_IN_OUT,
             TemporalOperation::SLICE,
-            TemporalOperation::INTERPOLATE),
+            TemporalOperation::INTERPOLATE,
+            TemporalOperation::PITCH_SYNCHRONOUS),
         [](const ::testing::TestParamInfo<TemporalOperation>& info) {
             return std::string(operation_name(info.param));
         });
@@ -273,6 +276,26 @@ namespace {
 
         const std::vector<double> expected { 0.0, 0.0, 1.0, 2.0 };
         EXPECT_EQ(channel_samples(result, 0), expected);
+    }
+
+    TEST_F(TemporalTransformerTest, PitchSynchronousTreatsPointsBelowTheConfidenceAsUnpitched)
+    {
+        TemporalTransformerConfig cfg;
+        cfg.operation = TemporalOperation::PITCH_SYNCHRONOUS;
+        cfg.pitch_ratio = 1.5;
+        cfg.stretch_factor = 1.25;
+        cfg.contour_positions = { 0, 4000 };
+        cfg.contour_frequencies = { 200.0, 200.0 };
+        cfg.contour_confidence = { 0.1, 0.2 };
+        TemporalTransformer<> transformer(cfg);
+
+        const auto source = sine_samples(4000, 200.0);
+        const auto result = transformer.apply_operation(to_datum({ source }));
+
+        const std::vector<double> none { 0.0, 0.0 };
+        EXPECT_EQ(channel_samples(result, 0),
+            D::pitch_synchronous_overlap_add(source, cfg.contour_positions, none, cfg.sample_rate, 1.5, 1.25));
+        EXPECT_EQ(channel_samples(result, 0).size(), 5000U);
     }
 
     TEST_F(TemporalTransformerTest, ConfigReadBackKeepsDelay)

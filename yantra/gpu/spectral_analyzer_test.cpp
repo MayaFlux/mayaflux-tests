@@ -218,6 +218,28 @@ namespace {
         EXPECT_EQ(analysis.channels[1].values.size(), 5U);
     }
 
+    TYPED_TEST(SpectralAnalyzerGpuTest, TheKeptSpectrumSumsToTheTotalPowerAndIsOffByDefault)
+    {
+        const auto input = spectral_analyzer_input_of({ spectral_analyzer_random_signal(700, 21) });
+        StandardSpectralAnalyzer plain(make_config(64, 32, SpectralMethod::TOTAL_POWER));
+        EXPECT_TRUE(plain.analyze_spectrum(input).channels[0].power.empty());
+
+        auto config = make_config(64, 32, SpectralMethod::TOTAL_POWER);
+        config.keep_spectrum = true;
+        StandardSpectralAnalyzer analyzer(config);
+        const auto channel = analyzer.analyze_spectrum(input).channels[0];
+
+        ASSERT_EQ(channel.power.size(), channel.values.size() * 33);
+        for (size_t w = 0; w < channel.values.size(); ++w) {
+            double total = 0.0;
+            for (size_t k = 0; k < 33; ++k) {
+                EXPECT_GE(channel.power[w * 33 + k], 0.0);
+                total += channel.power[w * 33 + k];
+            }
+            spectral_analyzer_expect_close(total, channel.values[w]);
+        }
+    }
+
     TYPED_TEST(SpectralAnalyzerGpuTest, ThePipelineOutputCarriesTheAnalysis)
     {
         StandardSpectralAnalyzer analyzer(make_config(64, 64, SpectralMethod::TOTAL_POWER));

@@ -20,9 +20,10 @@ namespace {
     using Yantra::SpectralTransformerConfig;
     using SpectralDatum = Yantra::Datum<std::vector<Kakshya::DataVariant>>;
 
-    constexpr std::array<SpectralOperation, 5> k_spectral_members {
+    constexpr std::array<SpectralOperation, 7> k_spectral_members {
         SpectralOperation::FREQUENCY_SHIFT, SpectralOperation::PITCH_SHIFT, SpectralOperation::SPECTRAL_FILTER,
-        SpectralOperation::HARMONIC_ENHANCE, SpectralOperation::SPECTRAL_GATE
+        SpectralOperation::HARMONIC_ENHANCE, SpectralOperation::SPECTRAL_GATE,
+        SpectralOperation::INVERT, SpectralOperation::TIME_STRETCH
     };
 
     std::vector<double> spectral_noise(size_t count, uint64_t seed)
@@ -50,6 +51,7 @@ namespace {
         config.hop_size = hop;
         config.shift_hz = 700.0;
         config.pitch_ratio = ratio;
+        config.stretch_factor = ratio;
         config.low_freq = 900.0;
         config.high_freq = 7000.0;
         config.enhancement_factor = 3.0;
@@ -124,11 +126,22 @@ namespace {
         }
     }
 
+    TYPED_TEST(GpuSpectralTransformerTest, FrequencyShiftsBothWaysAndPastNyquistMatchTheCpu)
+    {
+        const auto input = spectral_input(6000, 211);
+        for (const double shift : { -23000.0, -900.0, 0.0, 5.5, 900.0, 23000.0 }) {
+            auto config = spectral_settings(SpectralOperation::FREQUENCY_SHIFT, 512, 128);
+            config.shift_hz = shift;
+            expect_matches_cpu(config, input);
+        }
+    }
+
     TYPED_TEST(GpuSpectralTransformerTest, AChannelTakenInSeveralBatchesHasNoSeam)
     {
         const auto input = spectral_input(140000, 204);
         for (const auto operation : { SpectralOperation::SPECTRAL_FILTER, SpectralOperation::SPECTRAL_GATE,
-                 SpectralOperation::PITCH_SHIFT }) {
+                 SpectralOperation::PITCH_SHIFT, SpectralOperation::FREQUENCY_SHIFT, SpectralOperation::INVERT,
+                 SpectralOperation::TIME_STRETCH }) {
             expect_matches_cpu(spectral_settings(operation, 64, 16), input);
         }
     }

@@ -39,6 +39,21 @@ namespace {
         }
     }
 
+    TEST(RefineFundamentalTest, TheSameSoundAtAnotherRateIsMeasuredAsClosely)
+    {
+        for (const double rate : { 44100.0, 48000.0, 96000.0 }) {
+            for (const double truth : { 61.7, 227.9, 887.77 }) {
+                std::vector<double> signal(static_cast<size_t>(rate / 2));
+                for (size_t i = 0; i < signal.size(); ++i) {
+                    for (int k = 1; k <= 5; ++k)
+                        signal[i] += 0.2 / k * std::sin(2.0 * std::numbers::pi * k * truth * static_cast<double>(i) / rate + k);
+                }
+                const double got = refine_fundamental(signal, signal.size() / 2, truth * 1.01, rate);
+                EXPECT_LT(cents(got, truth), 1.5) << truth << " at " << rate;
+            }
+        }
+    }
+
     TEST(RefineFundamentalTest, AMissingFundamentalIsMeasuredFromItsHarmonics)
     {
         const auto signal = partials(146.3, { 2, 3, 4, 5 });

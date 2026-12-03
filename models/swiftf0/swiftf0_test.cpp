@@ -340,6 +340,75 @@ namespace {
         EXPECT_EQ(again.positions, want.positions);
     }
 
+    TYPED_TEST(SwiftF0GpuTest, AFinerContourFollowsTheSameStreamWholeOrInPieces)
+    {
+        const auto signal = swiftf0_tone(220.0, 16000);
+        PitchAnalyzerConfig config;
+        config.refine_hop = 40;
+
+        auto whole_config = config;
+        whole_config.flush_tail = true;
+        StandardPitchAnalyzer whole(this->weights, whole_config);
+        const auto expected = whole.analyze_pitch(swiftf0_input(signal));
+        ASSERT_FALSE(expected.fine_positions.empty());
+        ASSERT_EQ(expected.fine_positions.size(), expected.fine_frequencies.size());
+        ASSERT_EQ(expected.fine_positions.size(), expected.fine_confidence.size());
+        for (size_t i = 0; i < expected.fine_positions.size(); ++i)
+            EXPECT_EQ(expected.fine_positions[i], i * 40);
+
+        StandardPitchAnalyzer streamed(this->weights, config);
+        std::vector<size_t> positions;
+        std::vector<float> frequencies;
+        for (size_t at = 0; at < signal.size(); at += 700) {
+            const auto part = std::span<const float>(signal).subspan(at, std::min<size_t>(700, signal.size() - at));
+            const auto got = streamed.analyze_pitch(swiftf0_input(part));
+            positions.insert(positions.end(), got.fine_positions.begin(), got.fine_positions.end());
+            frequencies.insert(frequencies.end(), got.fine_frequencies.begin(), got.fine_frequencies.end());
+        }
+        ASSERT_GT(positions.size(), 100U);
+        for (size_t i = 0; i < positions.size(); ++i) {
+            ASSERT_EQ(positions[i], expected.fine_positions[i]);
+            if (positions[i] > 2000 && positions[i] < 12000)
+                EXPECT_NEAR(frequencies[i], 220.0F, 1.0F) << positions[i];
+        }
+    }
+
+    TYPED_TEST(SwiftF0GpuTest, HarmonicsAndCandidatesAreReportedPerFrameWhenAsked)
+    {
+        auto signal = swiftf0_tone(200.0, 16000, 0.4F);
+        const auto second = swiftf0_tone(400.0, 16000, 0.1F);
+        for (size_t i = 0; i < signal.size(); ++i)
+            signal[i] += second[i];
+
+        PitchAnalyzerConfig config;
+        config.flush_tail = true;
+        config.harmonics = 3;
+        config.candidates = 3;
+        StandardPitchAnalyzer analyzer(this->weights, config);
+        const auto got = analyzer.analyze_pitch(swiftf0_input(signal));
+
+        const size_t frames = got.frequencies.size();
+        ASSERT_EQ(got.harmonic_amplitudes.size(), frames * 3);
+        ASSERT_EQ(got.candidate_frequencies.size(), frames * 3);
+        ASSERT_EQ(got.candidate_strengths.size(), frames * 3);
+        for (size_t t = 10; t + 10 < frames; ++t) {
+            EXPECT_NEAR(got.harmonic_amplitudes[t * 3], 0.4F, 0.02F);
+            EXPECT_NEAR(got.harmonic_amplitudes[t * 3 + 1], 0.1F, 0.02F);
+            EXPECT_LT(got.harmonic_amplitudes[t * 3 + 2], 0.02F);
+            EXPECT_FLOAT_EQ(got.candidate_frequencies[t * 3], got.frequencies[t]);
+            EXPECT_FLOAT_EQ(got.candidate_strengths[t * 3], 1.0F);
+            EXPECT_LE(got.candidate_strengths[t * 3 + 1], 1.0F);
+        }
+
+        PitchAnalyzerConfig bare;
+        bare.flush_tail = true;
+        StandardPitchAnalyzer plain(this->weights, bare);
+        const auto without = plain.analyze_pitch(swiftf0_input(signal));
+        EXPECT_TRUE(without.harmonic_amplitudes.empty());
+        EXPECT_TRUE(without.candidate_frequencies.empty());
+        EXPECT_TRUE(without.fine_positions.empty());
+    }
+
     TYPED_TEST(SwiftF0GpuTest, FrequencyLimitsSilenceWhatLiesOutsideAndImpossibleOnesAreRefused)
     {
         PitchAnalyzerConfig config;
