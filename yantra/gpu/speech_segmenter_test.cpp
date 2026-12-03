@@ -113,6 +113,26 @@ namespace {
         EXPECT_DOUBLE_EQ(median[0], 1.5);
     }
 
+    MAYAFLUX_TEST_WITH(TEST, IntervalStatisticsTest, WeightedMeanWeighsEachValueByItsOverlap, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+    {
+        const std::vector<double> values { 0.2, 0.8, 0.4 };
+        const auto mean = D::interval_weighted_mean(values, 10, { { 0, 30 }, { 5, 15 }, { 12, 16 }, { 25, 100 } });
+        ASSERT_EQ(mean.size(), 4U);
+        EXPECT_NEAR(mean[0], 1.4 / 3.0, 1e-12);
+        EXPECT_NEAR(mean[1], 0.5, 1e-12);
+        EXPECT_NEAR(mean[2], 0.8, 1e-12);
+        EXPECT_NEAR(mean[3], 0.4, 1e-12);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, IntervalStatisticsTest, WeightedMeanIsZeroWithoutOverlap, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+    {
+        const std::vector<double> values { 0.2, 0.8, 0.4 };
+        EXPECT_EQ(D::interval_weighted_mean(values, 10, { { 30, 40 }, { 10, 10 }, { 20, 10 } }), (std::vector<double> { 0.0, 0.0, 0.0 }));
+        EXPECT_EQ(D::interval_weighted_mean({}, 10, { { 0, 10 } }), (std::vector<double> { 0.0 }));
+        EXPECT_EQ(D::interval_weighted_mean(values, 0, { { 0, 10 } }), (std::vector<double> { 0.0 }));
+        EXPECT_TRUE(D::interval_weighted_mean(values, 10, {}).empty());
+    }
+
     MAYAFLUX_TEST_WITH(TEST, IntervalStatisticsTest, IntersectionKeepsOnlyWhatBothSetsCover, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
     {
         EXPECT_EQ(D::intersect_intervals({ { 0, 10 }, { 20, 30 } }, { { 5, 25 } }), (Intervals { { 5, 10 }, { 20, 25 } }));
@@ -243,6 +263,126 @@ namespace {
         EXPECT_FALSE(record.speech.empty());
         EXPECT_TRUE(record.voiced_fraction.empty());
         EXPECT_TRUE(record.f0.empty());
+    }
+
+    TYPED_TEST(SpeechSegmenterGpuTest, ScanSettingsReachTheScanAndDefaultToItsOwn)
+    {
+        const Yantra::SpeechSettings defaults;
+        const Yantra::IntervalScanSettings scan;
+        EXPECT_DOUBLE_EQ(defaults.leave_margin, scan.leave_margin);
+        EXPECT_DOUBLE_EQ(defaults.leave_floor, scan.leave_floor);
+        EXPECT_EQ(defaults.gap_at_limit, scan.gap_at_limit);
+        EXPECT_EQ(defaults.use_longest_gap, scan.use_longest_gap);
+        EXPECT_EQ(defaults.emit_on_close, scan.emit_on_close);
+
+        Yantra::SpeechSettings settings;
+        settings.leave_margin = 0.3;
+        settings.leave_floor = 0.05;
+        settings.gap_at_limit = 800;
+        settings.use_longest_gap = false;
+        settings.emit_on_close = true;
+        const auto built = Yantra::speech_scan_settings(settings, 16000);
+        EXPECT_DOUBLE_EQ(built.scan.leave_margin, 0.3);
+        EXPECT_DOUBLE_EQ(built.scan.leave_floor, 0.05);
+        EXPECT_EQ(built.scan.gap_at_limit, 800U);
+        EXPECT_FALSE(built.scan.use_longest_gap);
+        EXPECT_TRUE(built.scan.emit_on_close);
+    }
+
+    TYPED_TEST(SpeechSegmenterGpuTest, NonFiniteLeaveSettingsAreRefused)
+    {
+        for (const double bad : { std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity() }) {
+            SpeechSegmenterConfig config;
+            config.speech.leave_margin = bad;
+            EXPECT_FALSE(RegionSpeechSegmenter::diagnose(config).empty());
+            config = {};
+            config.speech.leave_floor = bad;
+            EXPECT_FALSE(RegionSpeechSegmenter::diagnose(config).empty());
+        }
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, SpeechSegmenterGpuTest, KeepsOneProbabilityPerChunkAndOneConfidencePerInterval, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::silero_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto weights = read_weights(k_vad_weights);
+        const auto speech = read_floats(k_speech);
+        if (!weights || speech.empty()) {
+            GTEST_SKIP() << "the Silero weights or the speech fixture are not present";
+        }
+        RegionSpeechSegmenter segmenter(*weights);
+        const std::vector<double> samples(speech.begin(), speech.end());
+        const SpeechSegmentation record = segmenter.segment(samples, SpeechSegmenterConfig {});
+
+        ASSERT_EQ(record.probabilities.size(), (samples.size() + 511) / 512);
+        for (const float p : record.probabilities) {
+            EXPECT_GE(p, 0.0F);
+            EXPECT_LE(p, 1.0F);
+        }
+        ASSERT_FALSE(record.speech.empty());
+        const std::vector<double> probabilities(record.probabilities.begin(), record.probabilities.end());
+        EXPECT_EQ(record.confidence, D::interval_weighted_mean(probabilities, 512, record.speech));
+        EXPECT_TRUE(record.embeddings.empty());
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, SpeechSegmenterGpuTest, EmbeddingsAreKeptOnlyWhenAsked, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::silero_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto weights = read_weights(k_vad_weights);
+        const auto speech = read_floats(k_speech);
+        if (!weights || speech.empty()) {
+            GTEST_SKIP() << "the Silero weights or the speech fixture are not present";
+        }
+        RegionSpeechSegmenter segmenter(*weights);
+        const std::vector<double> samples(speech.begin(), speech.end());
+        SpeechSegmenterConfig config;
+        config.speech.keep_embeddings = true;
+        const SpeechSegmentation kept = segmenter.segment(samples, config);
+        EXPECT_EQ(kept.embeddings.size(), kept.probabilities.size() * Yantra::SileroVadModel::hidden_width);
+
+        const SpeechSegmentation dropped = segmenter.segment(samples, SpeechSegmenterConfig {});
+        EXPECT_TRUE(dropped.embeddings.empty());
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, SpeechSegmenterGpuTest, RegionsCarryTheirIntervalsConfidence, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::silero_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto weights = read_weights(k_vad_weights);
+        const auto speech = read_floats(k_speech);
+        if (!weights || speech.empty()) {
+            GTEST_SKIP() << "the Silero weights or the speech fixture are not present";
+        }
+        RegionSpeechSegmenter segmenter(*weights);
+        const std::vector<double> samples(speech.begin(), speech.end());
+        const auto output = segmenter.apply_operation(Yantra::Datum<std::vector<Kakshya::DataVariant>> { std::vector<Kakshya::DataVariant> { samples } });
+        const auto* record = output.facets.template get<SpeechSegmentation>();
+        ASSERT_NE(record, nullptr);
+
+        ASSERT_EQ(output.data.regions.size(), record->confidence.size());
+        for (size_t k = 0; k < record->confidence.size(); ++k) {
+            const auto* value = output.data.regions[k].get(Yantra::speech_probability);
+            ASSERT_NE(value, nullptr);
+            EXPECT_DOUBLE_EQ(*value, record->confidence[k]);
+        }
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, SpeechSegmenterGpuTest, AShorterRecordingLeavesNothingBehind, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::silero_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto weights = read_weights(k_vad_weights);
+        const auto speech = read_floats(k_speech);
+        if (!weights || speech.empty()) {
+            GTEST_SKIP() << "the Silero weights or the speech fixture are not present";
+        }
+        RegionSpeechSegmenter segmenter(*weights);
+        const std::vector<double> samples(speech.begin(), speech.end());
+        ASSERT_FALSE(segmenter.segment(samples, SpeechSegmenterConfig {}).speech.empty());
+
+        const std::vector<double> quiet(100, 0.0);
+        const SpeechSegmentation brief = segmenter.segment(quiet, SpeechSegmenterConfig {});
+        EXPECT_EQ(brief.probabilities.size(), 1U);
+        EXPECT_TRUE(brief.speech.empty());
+        EXPECT_TRUE(brief.confidence.empty());
+
+        const SpeechSegmentation none = segmenter.segment(std::span<const double> {}, SpeechSegmenterConfig {});
+        EXPECT_TRUE(none.probabilities.empty());
+        EXPECT_TRUE(none.speech.empty());
+        EXPECT_TRUE(none.confidence.empty());
     }
 
     TYPED_TEST(SpeechSegmenterGpuTest, RefusesAnotherRateAndMissingWeights)

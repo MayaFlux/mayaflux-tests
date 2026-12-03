@@ -267,6 +267,147 @@ namespace {
         }
     }
 
+    template <typename Source>
+    auto silero_vad_collected(Source& source)
+    {
+        while (!source.ready()) {
+            std::this_thread::yield();
+        }
+        return source.collect();
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, SileroVadGpuTest, ASubmittedStreamGivesTheSameProbabilitiesAsProcess, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::silero_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto weights = silero_vad_load_weights();
+        if (!weights) {
+            GTEST_SKIP() << "data/tensors/silero/silero_vad_16k.safetensors is not present";
+        }
+        const auto audio = test_audio(20);
+        SileroVadModel whole(*weights);
+        SileroVadModel submitted(*weights);
+        const auto want = whole.process(audio);
+
+        std::vector<float> got;
+        size_t at = 0;
+        for (const size_t size : { size_t { 100 }, size_t { 700 }, size_t { 3 }, audio.size() - 803 }) {
+            ASSERT_TRUE(submitted.submit(std::span<const float>(audio).subspan(at, size)));
+            at += size;
+            const auto part = silero_vad_collected(submitted);
+            ASSERT_TRUE(part.has_value());
+            got.insert(got.end(), part->begin(), part->end());
+        }
+
+        ASSERT_EQ(got.size(), want.size());
+        for (size_t n = 0; n < want.size(); ++n) {
+            EXPECT_NEAR(got[n], want[n], 1.0e-5) << "chunk " << n;
+        }
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, SileroVadGpuTest, OneSubmissionIsOutstandingAtATime, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::silero_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto weights = silero_vad_load_weights();
+        if (!weights) {
+            GTEST_SKIP() << "data/tensors/silero/silero_vad_16k.safetensors is not present";
+        }
+        const auto audio = test_audio(2);
+        SileroVadModel model(*weights);
+        EXPECT_TRUE(model.ready());
+        EXPECT_FALSE(model.collect().has_value());
+
+        ASSERT_TRUE(model.submit(audio));
+        EXPECT_FALSE(model.submit(audio));
+        EXPECT_THROW(std::ignore = model.process(audio), std::logic_error);
+        EXPECT_THROW(std::ignore = model.record(audio), std::logic_error);
+        EXPECT_THROW(std::ignore = model.flush(), std::logic_error);
+
+        const auto first = silero_vad_collected(model);
+        ASSERT_TRUE(first.has_value());
+        EXPECT_EQ(first->size(), 2U);
+        EXPECT_FALSE(model.collect().has_value());
+        EXPECT_TRUE(model.submit(audio));
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, SileroVadGpuTest, ASubmissionShortOfAChunkKeepsItsSamples, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::silero_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto weights = silero_vad_load_weights();
+        if (!weights) {
+            GTEST_SKIP() << "data/tensors/silero/silero_vad_16k.safetensors is not present";
+        }
+        SileroVadModel model(*weights);
+
+        ASSERT_TRUE(model.submit(std::vector<float>(100, 0.0F)));
+        const auto none = silero_vad_collected(model);
+        ASSERT_TRUE(none.has_value());
+        EXPECT_TRUE(none->empty());
+        EXPECT_EQ(model.pending(), 100U);
+
+        ASSERT_TRUE(model.submit(std::vector<float>(100, 0.0F), true));
+        const auto tail = silero_vad_collected(model);
+        ASSERT_TRUE(tail.has_value());
+        EXPECT_EQ(tail->size(), 1U);
+        EXPECT_EQ(model.pending(), 0U);
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, SileroVadGpuTest, ResetDiscardsAnOutstandingSubmission, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::silero_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto weights = silero_vad_load_weights();
+        if (!weights) {
+            GTEST_SKIP() << "data/tensors/silero/silero_vad_16k.safetensors is not present";
+        }
+        const auto audio = test_audio(6);
+        SileroVadModel model(*weights);
+        const auto want = model.process(audio);
+        model.reset();
+
+        ASSERT_TRUE(model.submit(audio));
+        model.reset();
+        EXPECT_FALSE(model.collect().has_value());
+        EXPECT_EQ(model.process(audio), want);
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, SileroVadGpuTest, TheAnalyzerSubmitsWithPositionsAndEmbeddings, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::silero_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto weights = silero_vad_load_weights();
+        if (!weights) {
+            GTEST_SKIP() << "data/tensors/silero/silero_vad_16k.safetensors is not present";
+        }
+        const auto audio = test_audio(4);
+        VadAnalyzerConfig config;
+        config.keep_embeddings = true;
+        StandardVadAnalyzer blocking(*weights, config);
+        StandardVadAnalyzer submitted(*weights, config);
+        const std::vector<double> clip(audio.begin(), audio.begin() + 1024);
+        const std::vector<double> more(audio.begin() + 1024, audio.end());
+        const auto want_first = blocking.analyze_speech(std::vector<Kakshya::DataVariant> { clip });
+        const auto want_second = blocking.analyze_speech(std::vector<Kakshya::DataVariant> { more });
+
+        ASSERT_TRUE(submitted.submit(std::vector<Kakshya::DataVariant> { clip }));
+        const auto first = silero_vad_collected(submitted);
+        ASSERT_TRUE(submitted.submit(std::vector<Kakshya::DataVariant> { more }));
+        const auto second = silero_vad_collected(submitted);
+
+        ASSERT_TRUE(first.has_value());
+        ASSERT_TRUE(second.has_value());
+        EXPECT_EQ(first->chunk_positions, want_first.chunk_positions);
+        EXPECT_EQ(second->chunk_positions, want_second.chunk_positions);
+        EXPECT_EQ(first->probabilities, want_first.probabilities);
+        EXPECT_EQ(second->embeddings, want_second.embeddings);
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, SileroVadGpuTest, TheAnalyzerRefusesToSubmitTwoChannels, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::silero_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto weights = silero_vad_load_weights();
+        if (!weights) {
+            GTEST_SKIP() << "data/tensors/silero/silero_vad_16k.safetensors is not present";
+        }
+        StandardVadAnalyzer analyzer(*weights);
+        const std::vector<double> channel(1024, 0.0);
+
+        EXPECT_FALSE(analyzer.submit(std::vector<Kakshya::DataVariant> { channel, channel }));
+        EXPECT_FALSE(analyzer.collect().has_value());
+        EXPECT_TRUE(analyzer.submit(std::vector<Kakshya::DataVariant> { channel }));
+    }
+
     std::vector<float> silero_vad_read_floats(const fs::path& path)
     {
         std::ifstream file(path, std::ios::binary | std::ios::ate);
