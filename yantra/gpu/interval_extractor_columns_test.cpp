@@ -212,8 +212,8 @@ namespace {
 
         MatrixIntervalExtractor extractor(config);
         extractor.share_recording(recording);
-        extractor.bind_scores(0, source, 0, 0);
-        extractor.bind_scores(1, source, 0, 1);
+        extractor.bind_scores(0, source.shared_slot(0, 0));
+        extractor.bind_scores(1, source.shared_slot(0, 1));
         const auto n32 = static_cast<uint32_t>(n);
         const std::array<uint32_t, 2> counts { n32, n32 };
         const auto result = extractor.extract_resident(counts);

@@ -91,7 +91,7 @@ namespace {
         MatrixIntervalExtractor chained(config);
         chained.share_recording(recording);
         const auto buffer = model.probability_buffer();
-        chained.bind_scores(0, *buffer.context, buffer.set, buffer.binding);
+        chained.bind_scores(0, buffer);
 
         const size_t recorded = model.record(audio);
         ASSERT_EQ(recorded, probabilities.size());
@@ -125,7 +125,7 @@ namespace {
         MatrixIntervalExtractor chained(config);
         chained.share_recording(recording);
         const auto buffer = model.probability_buffer();
-        chained.bind_scores(0, *buffer.context, buffer.set, buffer.binding);
+        chained.bind_scores(0, buffer);
 
         const size_t recorded = model.record(audio);
         const std::array<uint32_t, 1> counts { static_cast<uint32_t>(recorded) };
@@ -157,7 +157,7 @@ namespace {
         SileroVadModel alone(*weights);
         const auto elsewhere = alone.probability_buffer();
         MatrixIntervalExtractor on_its_own(config);
-        EXPECT_THROW(on_its_own.bind_scores(0, *elsewhere.context, elsewhere.set, elsewhere.binding), std::invalid_argument);
+        EXPECT_THROW(on_its_own.bind_scores(0, elsewhere), std::invalid_argument);
 
         const auto recording = std::make_shared<GpuDispatchRecorder>(true);
         SileroVadModel model(*weights, recording);
@@ -168,7 +168,7 @@ namespace {
 
         MatrixIntervalExtractor started(config);
         started.share_recording(recording);
-        started.bind_scores(0, *buffer.context, buffer.set, buffer.binding);
+        started.bind_scores(0, buffer);
         EXPECT_THROW(started.share_recording(recording), std::logic_error);
     }
 
@@ -197,7 +197,7 @@ namespace {
         MatrixIntervalExtractor chained(config);
         chained.share_recording(recording);
         const auto buffer = analyzer.probability_buffer();
-        chained.bind_scores(0, *buffer.context, buffer.set, buffer.binding);
+        chained.bind_scores(0, buffer);
 
         const size_t recorded = analyzer.record(audio);
         ASSERT_EQ(recorded, probabilities.size());

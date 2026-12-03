@@ -91,6 +91,31 @@ namespace {
         EXPECT_TRUE(watch.expired());
     }
 
+    TYPED_TEST(SharedSeriesGpuTest, ASlotIsFollowedThroughReplacementAndPastItsOwner)
+    {
+        SharedSeries nothing { Yantra::SharedSlot {} };
+        EXPECT_FALSE(nothing.changed(4).has_value());
+
+        auto owner = make_owner();
+        owner->ensure_shared_buffer(0, k_result, 16, k_word);
+        SharedSeries follow { owner->shared_slot(0, k_result) };
+
+        ASSERT_TRUE(follow.changed(4, 2).has_value());
+        EXPECT_FALSE(follow.changed(4, 2).has_value());
+
+        owner->ensure_shared_buffer(0, k_result, 4096, k_word);
+        const auto grown = follow.changed(4, 2);
+        ASSERT_TRUE(grown.has_value());
+        EXPECT_EQ(grown->address, owner->shared_buffer_address(0, k_result));
+
+        const uint64_t address = grown->address;
+        owner.reset();
+        follow.reset();
+        const auto after = follow.changed(4, 2);
+        ASSERT_TRUE(after.has_value());
+        EXPECT_EQ(after->address, address);
+    }
+
     TYPED_TEST(SharedSeriesGpuTest, ASourceOutlivesItsOwner)
     {
         auto owner = make_owner();

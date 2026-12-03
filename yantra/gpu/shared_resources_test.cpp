@@ -184,6 +184,94 @@ namespace {
         EXPECT_EQ(consumer.context->shared_buffer_address(0, k_root_operand), producer.context->shared_buffer_address(0, k_product_result));
     }
 
+    TYPED_TEST(SharedResourcesGpuTest, ASlotFeedsAConsumerAfterItsOwnerIsDestroyed)
+    {
+        const auto recording = std::make_shared<GpuDispatchRecorder>(true);
+        auto consumer = make_pass(WordPairOp::Sqrt, recording);
+        const auto a = positive_values(4000, 11);
+        const auto b = positive_values(4000, 12);
+
+        Yantra::SharedSlot slot;
+        uint64_t address = 0;
+        {
+            auto producer = make_pass(WordPairOp::Mul, recording);
+            producer.context->ensure_shared_buffer(0, k_product_result, a.size(), k_word);
+            producer.context->record_stages({ word_pair_map_stage(*producer.context, producer.config, WordPairOp::Mul, a, b) });
+            slot = producer.context->shared_slot(0, k_product_result);
+            address = slot.address();
+        }
+
+        ASSERT_TRUE(slot);
+        EXPECT_EQ(slot.address(), address);
+        consumer.context->import_shared(0, k_root_operand, slot, k_word);
+        consumer.context->record_stages({ word_pair_map_stage(*consumer.context, consumer.config, WordPairOp::Sqrt, a.size()) });
+        expect_roots_of_products(consumer.context->download_words(k_root_result, a.size()), a, b);
+
+        EXPECT_THROW(consumer.context->ensure_shared_buffer(0, k_root_operand, a.size() * 4, k_word), std::invalid_argument);
+    }
+
+    TYPED_TEST(SharedResourcesGpuTest, ASlotAndAnImportFromItFollowTheOwnersReplacement)
+    {
+        const auto recording = std::make_shared<GpuDispatchRecorder>(true);
+        auto producer = make_pass(WordPairOp::Mul, recording);
+        auto consumer = make_pass(WordPairOp::Sqrt, recording);
+        producer.context->ensure_shared_buffer(0, k_product_result, 16, k_word);
+        const auto slot = producer.context->shared_slot(0, k_product_result);
+        consumer.context->import_shared(0, k_root_operand, slot, k_word);
+        const auto first = slot.hold();
+
+        producer.context->ensure_shared_buffer(0, k_product_result, 4096, k_word);
+
+        EXPECT_EQ(slot.info()->generation, 2U);
+        EXPECT_GE(slot.info()->element_count, 4096U);
+        EXPECT_EQ(slot.address(), producer.context->shared_buffer_address(0, k_product_result));
+        EXPECT_EQ(consumer.context->shared_buffer_address(0, k_root_operand), slot.address());
+        EXPECT_NE(slot.hold(), first);
+    }
+
+    TYPED_TEST(SharedResourcesGpuTest, AnEmptySlotAnswersNothingAndCannotBeImported)
+    {
+        const auto recording = std::make_shared<GpuDispatchRecorder>(true);
+        auto producer = make_pass(WordPairOp::Mul, recording);
+        auto consumer = make_pass(WordPairOp::Sqrt, recording);
+
+        for (const auto& slot : { Yantra::SharedSlot {}, producer.context->shared_slot(0, k_product_result) }) {
+            EXPECT_FALSE(slot);
+            EXPECT_FALSE(slot.info().has_value());
+            EXPECT_EQ(slot.address(), 0U);
+            EXPECT_EQ(slot.hold(), nullptr);
+            EXPECT_THROW(consumer.context->import_shared(0, k_root_operand, slot, k_word), std::invalid_argument);
+        }
+        EXPECT_FALSE(consumer.context->shared_buffer_info(0, k_root_operand).has_value());
+    }
+
+    TYPED_TEST(SharedResourcesGpuTest, ASlotIsRefusedAcrossRecordingsAndWidths)
+    {
+        const auto recording = std::make_shared<GpuDispatchRecorder>(true);
+        auto producer = make_pass(WordPairOp::Mul, recording);
+        producer.context->ensure_shared_buffer(0, k_product_result, 32, k_word);
+        const auto slot = producer.context->shared_slot(0, k_product_result);
+
+        auto alone = make_pass(WordPairOp::Sqrt);
+        EXPECT_THROW(alone.context->import_shared(0, k_root_operand, slot, k_word), std::invalid_argument);
+        auto elsewhere = make_pass(WordPairOp::Sqrt, std::make_shared<GpuDispatchRecorder>(true));
+        EXPECT_THROW(elsewhere.context->import_shared(0, k_root_operand, slot, k_word), std::invalid_argument);
+        auto narrow = make_pass(WordPairOp::Sqrt, recording);
+        EXPECT_THROW(narrow.context->import_shared(0, k_root_operand, slot, GpuBufferBinding::ElementType::FLOAT32), std::invalid_argument);
+    }
+
+    TYPED_TEST(SharedResourcesGpuTest, ABufferMadeBeforeTheRecordingIsAttachedCanStillBeImported)
+    {
+        const auto recording = std::make_shared<GpuDispatchRecorder>(true);
+        auto producer = make_pass(WordPairOp::Mul);
+        producer.context->ensure_shared_buffer(0, k_product_result, 32, k_word);
+        const auto slot = producer.context->shared_slot(0, k_product_result);
+        producer.context->set_recording(recording);
+
+        auto consumer = make_pass(WordPairOp::Sqrt, recording);
+        EXPECT_NO_THROW(consumer.context->import_shared(0, k_root_operand, slot, k_word));
+    }
+
     TYPED_TEST(SharedResourcesGpuTest, AnImportFollowsTheOwnerWhenItReplacesTheBuffer)
     {
         const auto recording = std::make_shared<GpuDispatchRecorder>(true);

@@ -67,8 +67,8 @@ namespace {
         converter.set_recording(recording);
 
         const auto buffer = analyzer.descriptor_buffer();
-        ASSERT_NE(buffer.context, nullptr);
-        converter.import_shared(0, 0, *buffer.context, buffer.set, buffer.binding, k_spectral_chain_word);
+        ASSERT_TRUE(buffer.slot);
+        converter.import_shared(0, 0, buffer.slot, k_spectral_chain_word);
 
         const size_t windows = analyzer.record(signal);
         ASSERT_EQ(windows, want.band_energies.size());
