@@ -1014,8 +1014,12 @@ namespace {
         EXPECT_TRUE(contains_none(emit_spirv_asm(too_wide), { { "%main = OpFunction", "1024 is the widest group" } }));
     }
 
-    ShaderSpec word_pair_map_spec(Portal::Graphics::WordPairOp op, uint32_t workgroup, size_t binding_count, size_t pc_count = 1)
+    ShaderSpec word_pair_map_spec(Portal::Graphics::WordPairOp op, uint32_t workgroup, size_t binding_count,
+        std::optional<size_t> constants = std::nullopt)
     {
+        const bool unary = op == Portal::Graphics::WordPairOp::Sqrt || op == Portal::Graphics::WordPairOp::ToFloat32
+            || op == Portal::Graphics::WordPairOp::PairPower;
+        const size_t pc_count = constants.value_or(unary ? 1 : 3);
         auto assemble = ShaderSpec::Assemble {};
         assemble.tmpl(KernelTemplate::WordPairMap).word_op(op);
         const char* names[] = { "a", "b", "c", "d" };
@@ -1132,8 +1136,173 @@ namespace {
         EXPECT_TRUE(contains_none(emit_spirv_asm(divide_without_second), { { "%main = OpFunction", "a division needs two operands" } }));
         EXPECT_TRUE(contains_none(emit_spirv_asm(root_with_second), { { "%main = OpFunction", "a root takes one operand" } }));
         EXPECT_TRUE(contains_none(emit_spirv_asm(no_count), { { "%main = OpFunction", "the count is a push constant" } }));
-        EXPECT_TRUE(contains_none(emit_spirv_asm(two_counts), { { "%main = OpFunction", "exactly one push constant" } }));
+        EXPECT_TRUE(contains_none(emit_spirv_asm(two_counts), { { "%main = OpFunction", "a binary operation takes three push constants" } }));
+        EXPECT_TRUE(contains_none(emit_spirv_asm(word_pair_map_spec(WordPairOp::Div, 64, 3, 1)),
+            { { "%main = OpFunction", "a binary operation needs repeat and period" } }));
+        EXPECT_TRUE(contains_none(emit_spirv_asm(word_pair_map_spec(WordPairOp::Sqrt, 64, 2, 3)),
+            { { "%main = OpFunction", "a unary operation takes the count alone" } }));
         EXPECT_TRUE(contains_none(emit_spirv_asm(too_wide), { { "%main = OpFunction", "1024 is the widest group" } }));
+    }
+
+    TEST(WordPairMapAsmTest, OnlyABinaryOperationIndexesItsSecondOperandByRepeatAndPeriod)
+    {
+        using Portal::Graphics::WordPairOp;
+        const std::string binary = emit_spirv_asm(word_pair_map_spec(WordPairOp::Mul, 64, 3));
+        const std::string unary = emit_spirv_asm(word_pair_map_spec(WordPairOp::Sqrt, 64, 2));
+
+        EXPECT_EQ(occurrences(binary, "= OpUMod "), 1U);
+        EXPECT_TRUE(contains_none(unary, { { "= OpUMod ", "a unary operation has no second operand to wrap" } }));
+    }
+
+    TEST(WordPairMapAsmTest, APairPowerSquaresBothWordsOfAPairAndAnAtLeastOnlyOrders)
+    {
+        using Portal::Graphics::WordPairOp;
+        const std::string power = emit_spirv_asm(word_pair_map_spec(WordPairOp::PairPower, 64, 2));
+        const std::string order = emit_spirv_asm(word_pair_map_spec(WordPairOp::AtLeast, 64, 3));
+
+        EXPECT_TRUE(contains_all(power, { { "%sd_f64_mul = OpFunction", "both parts are squared" }, { "%sd_f64_add = OpFunction", "and summed" }, { "%main = OpFunction", "the entry point is emitted" } }));
+        EXPECT_TRUE(contains_none(power, { { "%buf_b", "the partner is the neighbouring element of a" } }));
+        EXPECT_TRUE(contains_all(order, { { "%sd_f64_less = OpFunction", "the result is an ordering" }, { "%main = OpFunction", "the entry point is emitted" } }));
+        EXPECT_TRUE(contains_none(order, { { "%sd_f64_add = OpFunction", "no arithmetic" }, { "%sd_f64_mul = OpFunction", "no arithmetic" } }));
+        EXPECT_TRUE(contains_none(emit_spirv_asm(word_pair_map_spec(WordPairOp::PairPower, 64, 3)), { { "%main = OpFunction", "a pair power takes one operand" } }));
+    }
+
+    ShaderSpec overlap_add_asm_spec(uint32_t workgroup, size_t binding_count = 3, size_t pc_count = 6)
+    {
+        auto assemble = ShaderSpec::Assemble {};
+        assemble.tmpl(KernelTemplate::OverlapAdd);
+        const char* names[] = { "frames", "taper", "result", "extra" };
+        for (size_t i = 0; i < binding_count && i < 4; ++i) {
+            assemble.ssbo(names[i], i + 1 == binding_count ? BindingDirection::Output : BindingDirection::Input, GpuDataFormat::VEC2_U32);
+        }
+        for (size_t i = 0; i < pc_count; ++i) {
+            assemble.pc("field" + std::to_string(i), GpuDataFormat::UINT32);
+        }
+        return assemble.workgroup(workgroup).build();
+    }
+
+    TEST(OverlapAddAsmTest, EmitsTheFourSoftDoubleFunctionsItNeedsAndNoDeviceDouble)
+    {
+        const std::string text = emit_spirv_asm(overlap_add_asm_spec(64));
+
+        EXPECT_TRUE(contains_all(text,
+            { { "%sd_f64_add = OpFunction", "the frames are summed" },
+                { "%sd_f64_mul = OpFunction", "each part is tapered" },
+                { "%sd_f64_div = OpFunction", "the sum is divided by the squared tapers" },
+                { "%sd_f64_less = OpFunction", "only where they exceed the floor" },
+                { "BuiltIn WorkgroupId", "the group id is decorated" },
+                { "OpLoopMerge", "the covering frames are looped over" },
+                { "%main = OpFunction", "the entry point is emitted" } }));
+        EXPECT_TRUE(contains_none(text,
+            { { "OpCapability Float64", "no device float64" },
+                { "OpCapability Int64", "no device int64" },
+                { "OpFDiv", "arithmetic is integer only" } }));
+    }
+
+    TEST(OverlapAddAsmTest, AMalformedSpecEmitsNoEntryPoint)
+    {
+        EXPECT_TRUE(contains_none(emit_spirv_asm(overlap_add_asm_spec(64, 2)), { { "%main = OpFunction", "three bindings are needed" } }));
+        EXPECT_TRUE(contains_none(emit_spirv_asm(overlap_add_asm_spec(64, 3, 5)), { { "%main = OpFunction", "six push constants are needed" } }));
+        EXPECT_TRUE(contains_none(emit_spirv_asm(overlap_add_asm_spec(2048)), { { "%main = OpFunction", "1024 is the widest group" } }));
+    }
+
+    ShaderSpec addressed_asm_spec(KernelTemplate tmpl)
+    {
+        auto assemble = ShaderSpec::Assemble {};
+        assemble.tmpl(tmpl).addressed();
+        const bool transform = tmpl == KernelTemplate::FFT;
+        const std::vector<std::string> names = transform
+            ? std::vector<std::string> { "values", "twiddle", "window", "result" }
+            : std::vector<std::string> { "first", "second", "result" };
+        if (transform) {
+            assemble.points(16).spectrum(Portal::Graphics::SpectrumOutput::Complex);
+        }
+        if (tmpl == KernelTemplate::WordPairMap) {
+            assemble.word_op(Portal::Graphics::WordPairOp::Mul);
+        }
+        for (const auto& name : names) {
+            assemble.ssbo(name, name == "result" ? BindingDirection::Output : BindingDirection::Input, GpuDataFormat::VEC2_U32);
+        }
+        const size_t constants = transform ? 5 : (tmpl == KernelTemplate::OverlapAdd ? 6 : 3);
+        for (size_t i = 0; i < constants; ++i) {
+            assemble.pc("field" + std::to_string(i), GpuDataFormat::UINT32);
+        }
+        return assemble.workgroup(8).build();
+    }
+
+    TEST(AddressedKernelAsmTest, TheBuffersAreReachedByAddressWithNoDescriptor)
+    {
+        for (const auto tmpl : { KernelTemplate::WordPairMap, KernelTemplate::FFT, KernelTemplate::OverlapAdd }) {
+            SCOPED_TRACE(static_cast<int>(tmpl));
+            const std::string text = emit_spirv_asm(addressed_asm_spec(tmpl));
+
+            EXPECT_TRUE(contains_all(text,
+                { { "OpCapability PhysicalStorageBufferAddresses", "physical pointers are declared" },
+                    { "OpMemoryModel PhysicalStorageBuffer64 GLSL450", "with their addressing model" },
+                    { "OpBitcast %pa_v2u32", "an address becomes a pointer" },
+                    { "Aligned 8", "a physical access states its alignment" },
+                    { "%main = OpFunction", "the entry point is emitted" } }));
+            EXPECT_TRUE(contains_none(text,
+                { { "DescriptorSet", "there is no descriptor" },
+                    { "StorageBuffer %blk_", "and no storage block" },
+                    { "OpCapability Int64", "addresses are two words" } }));
+        }
+    }
+
+    TEST(AddressedKernelAsmTest, TheBlockLeadsWithOneAddressForEachBinding)
+    {
+        EXPECT_EQ(addressed_asm_spec(KernelTemplate::WordPairMap).push_constant_bytes, 40U);
+        EXPECT_EQ(addressed_asm_spec(KernelTemplate::FFT).push_constant_bytes, 56U);
+        EXPECT_EQ(addressed_asm_spec(KernelTemplate::OverlapAdd).push_constant_bytes, 48U);
+    }
+
+    TEST(AddressedKernelAsmTest, ATemplateWithoutAnAddressedFormEmitsNothing)
+    {
+        EXPECT_TRUE(emit_spirv_asm(addressed_asm_spec(KernelTemplate::Reduction)).empty());
+    }
+
+    ShaderSpec plain_asm_spec(KernelTemplate tmpl, std::initializer_list<const char*> names, size_t constants, bool addressed)
+    {
+        auto assemble = ShaderSpec::Assemble {};
+        assemble.tmpl(tmpl).addressed(addressed).op(KernelOp::Sum).pair_map(Portal::Graphics::PairMap::RectifiedDifference);
+        for (const auto* name : names) {
+            assemble.ssbo(name, std::string_view(name) == "result" ? BindingDirection::Output : BindingDirection::Input, GpuDataFormat::VEC2_U32);
+        }
+        for (size_t i = 0; i < constants; ++i) {
+            assemble.pc("field" + std::to_string(i), GpuDataFormat::UINT32);
+        }
+        return assemble.workgroup(8).build();
+    }
+
+    TEST(AddressedKernelAsmTest, TheSegmentAndLagTemplatesHaveBothForms)
+    {
+        const std::array<std::pair<KernelTemplate, size_t>, 3> templates { {
+            { KernelTemplate::SegmentedReduction, 3 },
+            { KernelTemplate::LaggedPair, 7 },
+            { KernelTemplate::SegmentedArgMax, 3 },
+        } };
+        for (const auto& [tmpl, constants] : templates) {
+            SCOPED_TRACE(static_cast<int>(tmpl));
+            const std::string addressed = emit_spirv_asm(plain_asm_spec(tmpl, { "values", "result" }, constants, true));
+            const std::string bound = emit_spirv_asm(plain_asm_spec(tmpl, { "values", "result" }, constants, false));
+
+            EXPECT_TRUE(contains_all(addressed, { { "OpMemoryModel PhysicalStorageBuffer64", "physical addressing" }, { "Aligned 8", "aligned access" }, { "%main = OpFunction", "an entry point" } }));
+            EXPECT_TRUE(contains_none(addressed, { { "DescriptorSet", "no descriptor" } }));
+            EXPECT_TRUE(contains_all(bound, { { "OpMemoryModel Logical", "the bound form is unchanged" }, { "DescriptorSet", "it binds" } }));
+            EXPECT_TRUE(contains_none(bound, { { "PhysicalStorageBuffer", "and takes no addresses" } }));
+        }
+    }
+
+    TEST(ComplexMultiplyAccumulateAsmTest, EmitsAddAndMultiplyInBothFormsAndRefusesAnotherShape)
+    {
+        for (const bool addressed : { false, true }) {
+            SCOPED_TRACE(addressed);
+            const std::string text = emit_spirv_asm(plain_asm_spec(KernelTemplate::ComplexMultiplyAccumulate, { "a", "b", "result" }, 10, addressed));
+            EXPECT_TRUE(contains_all(text, { { "%sd_f64_add = OpFunction", "terms are summed" }, { "%sd_f64_mul = OpFunction", "parts are multiplied" }, { "OpLoopMerge", "over the terms" }, { "%main = OpFunction", "an entry point" } }));
+            EXPECT_TRUE(contains_none(text, { { "OpCapability Float64", "no device float64" } }));
+        }
+        EXPECT_TRUE(emit_spirv_asm(plain_asm_spec(KernelTemplate::ComplexMultiplyAccumulate, { "a", "result" }, 10, false)).find("%main = OpFunction") == std::string::npos);
+        EXPECT_TRUE(emit_spirv_asm(plain_asm_spec(KernelTemplate::ComplexMultiplyAccumulate, { "a", "b", "result" }, 9, false)).find("%main = OpFunction") == std::string::npos);
     }
 
     ShaderSpec argmax_spec(uint32_t workgroup, size_t binding_count = 2, size_t pc_count = 3)

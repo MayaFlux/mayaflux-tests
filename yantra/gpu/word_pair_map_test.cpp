@@ -5,6 +5,7 @@
 
 #include "../../support/gpu_dispatch_test_support.hpp"
 
+#include "MayaFlux/Kinesis/Discrete/OrderKey.hpp"
 #include "MayaFlux/Yantra/Executors/Audio/WordPairMap.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -540,6 +541,145 @@ namespace {
         ASSERT_TRUE(info.has_value());
         EXPECT_EQ(info->element_type, Yantra::GpuBufferBinding::ElementType::FLOAT32);
         EXPECT_GE(info->element_count, values.size());
+    }
+
+    std::vector<double> repeated_host_result(WordPairOp op, const std::vector<double>& a, const std::vector<double>& b,
+        size_t period, size_t repeat)
+    {
+        std::vector<double> out(a.size());
+        for (size_t i = 0; i < a.size(); ++i) {
+            out[i] = oracle(op, a[i], b[(i / repeat) % period]);
+        }
+        return out;
+    }
+
+    void expect_words(WordPairMapPass& pass, const std::vector<double>& want)
+    {
+        const auto got = pass.context->download_words(2, want.size());
+        ASSERT_EQ(got.size(), want.size());
+        size_t wrong = 0;
+        size_t first = want.size();
+        for (size_t i = 0; i < want.size(); ++i) {
+            if (!word_pair_map_same(got[i], want[i])) {
+                first = std::min(first, i);
+                ++wrong;
+            }
+        }
+        EXPECT_EQ(wrong, 0U) << wrong << " of " << want.size() << " differ, the first at " << first;
+    }
+
+    TYPED_TEST(WordPairMapGpuTest, ARepeatingOperandWrapsAtItsPeriodAcrossWorkgroups)
+    {
+        const auto a = random_moderate(5003, 91);
+        for (const auto& [period, repeat] : std::vector<std::pair<size_t, uint32_t>> {
+                 { 128, 2 }, { 127, 3 }, { 1, 1 }, { 300, 1 }, { 7, 1000 }, { 6000, 2 } }) {
+            SCOPED_TRACE(::testing::Message() << "period " << period << " repeat " << repeat);
+            const auto b = random_moderate(period, 92 + period);
+            auto pass = word_pair_map_make_pass(WordPairOp::Mul);
+            pass.context->record_stages({ word_pair_map_stage(*pass.context, pass.config, WordPairOp::Mul, a.size(),
+                Yantra::WordPairOperand(a), Yantra::WordPairOperand(b).repeating(period, repeat)) });
+            expect_words(pass, repeated_host_result(WordPairOp::Mul, a, b, period, repeat));
+        }
+    }
+
+    TYPED_TEST(WordPairMapGpuTest, ARepeatWithoutAPeriodNeedsOnlyTheElementsItReaches)
+    {
+        const auto a = random_moderate(1001, 93);
+        const auto b = random_moderate(251, 94);
+        auto pass = word_pair_map_make_pass(WordPairOp::Add);
+
+        pass.context->record_stages({ word_pair_map_stage(*pass.context, pass.config, WordPairOp::Add, a.size(),
+            Yantra::WordPairOperand(a), Yantra::WordPairOperand(b).repeating(0, 4)) });
+
+        expect_words(pass, repeated_host_result(WordPairOp::Add, a, b, a.size(), 4));
+    }
+
+    TYPED_TEST(WordPairMapGpuTest, ARepeatDoesNotCarryIntoTheNextStageOfTheContext)
+    {
+        const auto a = random_moderate(900, 95);
+        const auto mask = random_moderate(10, 96);
+        const auto b = random_moderate(900, 97);
+        auto pass = word_pair_map_make_pass(WordPairOp::Mul);
+
+        pass.context->record_stages({ word_pair_map_stage(*pass.context, pass.config, WordPairOp::Mul, a.size(),
+            Yantra::WordPairOperand(a), Yantra::WordPairOperand(mask).repeating(10, 2)) });
+        pass.context->record_stages({ word_pair_map_stage(*pass.context, pass.config, WordPairOp::Mul, a, b) });
+
+        expect_words(pass, repeated_host_result(WordPairOp::Mul, a, b, b.size(), 1));
+    }
+
+    TYPED_TEST(WordPairMapGpuTest, AnOperandOnTheDeviceRepeatsToo)
+    {
+        const auto a = random_moderate(2000, 98);
+        const auto mask = random_moderate(64, 99);
+        auto pass = word_pair_map_make_pass(WordPairOp::Mul);
+        pass.context->ensure_shared_buffer(0, 1, mask.size(), Yantra::GpuBufferBinding::ElementType::VEC2_U32);
+        const auto words = Yantra::OperationHelper::encode_word_pairs(mask, 0, false, false);
+        pass.context->upload_shared_raw(0, 1, words.data(), words.size());
+
+        pass.context->record_stages({ word_pair_map_stage(*pass.context, pass.config, WordPairOp::Mul, a.size(),
+            Yantra::WordPairOperand(a), Yantra::WordPairOperand::on_device().repeating(mask.size(), 2)) });
+
+        expect_words(pass, repeated_host_result(WordPairOp::Mul, a, mask, mask.size(), 2));
+    }
+
+    TYPED_TEST(WordPairMapGpuTest, ARepeatThatCannotBeReadIsRefused)
+    {
+        const std::vector<double> a(16, 1.0);
+        const std::vector<double> short_b(3, 1.0);
+        auto pass = word_pair_map_make_pass(WordPairOp::Mul);
+        const auto stage = [&](const Yantra::WordPairOperand& first, const Yantra::WordPairOperand& second) {
+            static_cast<void>(word_pair_map_stage(*pass.context, pass.config, WordPairOp::Mul, a.size(), first, second));
+        };
+
+        EXPECT_THROW(stage(a, Yantra::WordPairOperand(a).repeating(0, 0)), std::invalid_argument);
+        EXPECT_THROW(stage(Yantra::WordPairOperand(a).repeating(4), a), std::invalid_argument);
+        EXPECT_THROW(stage(Yantra::WordPairOperand(a).repeating(0, 2), a), std::invalid_argument);
+        EXPECT_THROW(stage(a, Yantra::WordPairOperand(short_b).repeating(4)), std::invalid_argument);
+        EXPECT_THROW(stage(a, Yantra::WordPairOperand(short_b).repeating(0, 4)), std::invalid_argument);
+        EXPECT_NO_THROW(stage(a, Yantra::WordPairOperand(short_b).repeating(3)));
+        EXPECT_NO_THROW(stage(a, Yantra::WordPairOperand(short_b).repeating(0, 6)));
+    }
+
+    TYPED_TEST(WordPairMapGpuTest, APairPowerGivesBothWordsOfAPairTheSameSquaredMagnitude)
+    {
+        const auto a = random_moderate(4098, 111);
+        auto pass = word_pair_map_make_pass(WordPairOp::PairPower);
+
+        pass.context->record_stages({ word_pair_map_stage(*pass.context, pass.config, WordPairOp::PairPower, a,
+            std::span<const double> {}) });
+        const auto got = pass.context->download_words(1, a.size());
+
+        ASSERT_EQ(got.size(), a.size());
+        for (size_t i = 0; i < a.size(); i += 2) {
+            const volatile double re = a[i] * a[i];
+            const volatile double im = a[i + 1] * a[i + 1];
+            const double want = re + im;
+            ASSERT_TRUE(word_pair_map_same(got[i], want)) << "pair " << i / 2;
+            ASSERT_TRUE(word_pair_map_same(got[i + 1], want)) << "pair " << i / 2;
+        }
+        EXPECT_THROW(static_cast<void>(word_pair_map_stage(*pass.context, pass.config, WordPairOp::PairPower, 3)),
+            std::invalid_argument);
+    }
+
+    TYPED_TEST(WordPairMapGpuTest, AtLeastFollowsTheOrderKeyOnEveryPairOfSpecialValues)
+    {
+        const auto values = special_values();
+        std::vector<double> a;
+        std::vector<double> b;
+        cross(values, values, a, b);
+        auto pass = word_pair_map_make_pass(WordPairOp::AtLeast);
+
+        pass.context->record_stages({ word_pair_map_stage(*pass.context, pass.config, WordPairOp::AtLeast, a, b) });
+        const auto got = pass.context->download_words(2, a.size());
+
+        ASSERT_EQ(got.size(), a.size());
+        size_t wrong = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            const double want = Kinesis::Discrete::order_key(a[i]) < Kinesis::Discrete::order_key(b[i]) ? 0.0 : 1.0;
+            wrong += word_pair_map_same(got[i], want) ? 0 : 1;
+        }
+        EXPECT_EQ(wrong, 0U) << wrong << " of " << a.size();
     }
 
 } // namespace

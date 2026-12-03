@@ -418,5 +418,70 @@ namespace {
         }
     }
 
+    constexpr auto k_fft_word = Yantra::GpuBufferBinding::ElementType::VEC2_U32;
+
+    std::vector<double> transform_from_device(FftContext& context, const SegmentGeometry& geometry)
+    {
+        context.stage(geometry);
+        static_cast<void>(context.dispatch_async(Yantra::Datum<std::vector<Kakshya::DataVariant>> {}));
+        return context.download_words(FftContext::result_binding,
+            static_cast<size_t>(geometry.count) * context.points() * 2);
+    }
+
+    void expect_same_words(const std::vector<double>& got, const std::vector<double>& want)
+    {
+        ASSERT_EQ(got.size(), want.size());
+        size_t different = 0;
+        for (size_t i = 0; i < want.size(); ++i) {
+            different += std::bit_cast<uint64_t>(got[i]) != std::bit_cast<uint64_t>(want[i]) ? 1 : 0;
+        }
+        EXPECT_EQ(different, 0U) << different << " of " << want.size();
+    }
+
+    TYPED_TEST(FftGpuTest, AnInverseReadsAForwardResultOnTheDeviceAsItReadsItFromTheHost)
+    {
+        constexpr uint32_t points = 128;
+        const auto signal = random_signal(1000, 41);
+        const SegmentGeometry analysis { .length = points, .stride = 48, .offset = 3, .count = 9 };
+        const SegmentGeometry synthesis { .length = points, .stride = points, .offset = 0, .count = analysis.count };
+        const size_t values = static_cast<size_t>(analysis.count) * points * 2;
+
+        FftContext host_forward(points);
+        FftContext host_inverse(points, SpectrumOutput::Complex, true);
+        const auto want = host_inverse.transform_complex(host_forward.transform(signal, analysis), synthesis);
+
+        const auto recording = std::make_shared<Yantra::GpuDispatchRecorder>(true);
+        FftContext forward(points);
+        FftContext inverse(points, SpectrumOutput::Complex, true);
+        forward.set_recording(recording);
+        inverse.set_recording(recording);
+        forward.ensure_shared_buffer(0, FftContext::result_binding, values, k_fft_word);
+        inverse.import_shared(0, 0, forward.shared_slot(0, FftContext::result_binding), k_fft_word);
+        inverse.ensure_shared_buffer(0, FftContext::result_binding, values, k_fft_word);
+
+        forward.record_real(signal, analysis);
+        expect_same_words(transform_from_device(inverse, synthesis), want);
+    }
+
+    TYPED_TEST(FftGpuTest, ADeviceStageAfterAHostStageDoesNotReadTheStaleHostValues)
+    {
+        constexpr uint32_t points = 32;
+        const auto stale = random_signal(points * 2, 42);
+        const auto resident = random_signal(points * 2, 43);
+
+        FftContext context(points);
+        context.set_recording(std::make_shared<Yantra::GpuDispatchRecorder>(true));
+        static_cast<void>(context.transform_complex(stale, one_window(points)));
+
+        context.ensure_shared_buffer(0, 0, resident.size(), k_fft_word);
+        const auto words = Yantra::OperationHelper::encode_word_pairs(resident, 0, false, false);
+        context.upload_shared_raw(0, 0, words.data(), words.size());
+        context.ensure_shared_buffer(0, FftContext::result_binding, points * 2, k_fft_word);
+
+        const auto got = transform_from_device(context, one_window(points));
+
+        expect_matches(got, naive_dft(padded_window(resident, 0, points, points), false));
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
