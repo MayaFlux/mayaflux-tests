@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
+#include "../support/log_capture.hpp"
 #include "io_manager_fixture.hpp"
 
 #include "MayaFlux/IO/Tensor/NpzFormat.hpp"
@@ -458,6 +459,238 @@ namespace {
             ASSERT_EQ(channels.size(), 1U) << name;
             EXPECT_EQ(std::vector<double>(channels[0].begin(), channels[0].end()), want) << name;
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // data.pkl and storages written by torch.save in PyTorch 2.15
+    //
+    //   types: view=torch.arange(12).reshape(3, 4).to(torch.uint16).t()[1:],
+    //       u32, u64, c32=complex32, f8e4=float8_e4m3fn, f8e5=float8_e5m2
+    //   odd: first, sparse, quant (qint8), meta, conj, neg, held (a tensor
+    //       passed to an unknown class), keyed ({(1, 2): tensor}), last
+    //   containers: default=defaultdict(list), bag=dict subclass holding
+    //       another, row=list subclass, after
+    // ---------------------------------------------------------------------
+
+    constexpr std::string_view tensor_torch_types_pickle_hex =
+        "80027d710028580400000076696577710163746f7263682e5f7574696c730a5f72656275696c645f74656e736f725f76330a71022828580700000073746f7261"
+        "6765710363746f7263682e73746f726167650a556e747970656453746f726167650a71045801000000307105580300000063707571064b18747107514b014b03"
+        "4b038671084b014b048671098963636f6c6c656374696f6e730a4f726465726564446963740a710a2952710b63746f7263680a75696e7431360a710c74710d52"
+        "710e5803000000753332710f6802282868036804580100000031711068064b08747111514b004b028571124b0185711389680a2952711463746f7263680a7569"
+        "6e7433320a7115747116527117580300000075363471186802282868036804580100000032711968064b1074711a514b004b0285711b4b0185711c89680a2952"
+        "711d63746f7263680a75696e7436340a711e74711f527120580300000063333271216802282868036804580100000033712268064b08747123514b004b028571"
+        "244b0185712589680a2952712663746f7263680a636f6d706c657833320a7127747128527129580400000066386534712a680228286803680458010000003471"
+        "2b68064b0274712c514b004b0285712d4b0185712e89680a2952712f63746f7263680a666c6f6174385f65346d33666e0a713074713152713258040000006638"
+        "653571336802282868036804580100000035713468064b02747135514b004b028571364b0185713789680a2952713863746f7263680a666c6f6174385f65356d"
+        "320a713974713a52713b752e";
+
+    constexpr std::array<std::string_view, 6> tensor_torch_types_storage_hex {
+        "00000100020003000400050006000700080009000a000b00",
+        "0100000000286bee",
+        "01000000000000000000000000000040",
+        "003c004000c20038",
+        "38c0",
+        "3844",
+    };
+
+    constexpr std::string_view tensor_torch_odd_pickle_hex =
+        "80027d71002858050000006669727374710163746f7263682e5f7574696c730a5f72656275696c645f74656e736f725f76320a71022828580700000073746f72"
+        "616765710363746f7263680a466c6f617453746f726167650a71045801000000307105580300000063707571064b01747107514b004b018571084b0185710989"
+        "63636f6c6c656374696f6e730a4f726465726564446963740a710a2952710b74710c52710d5806000000737061727365710e63746f7263682e5f7574696c730a"
+        "5f72656275696c645f7370617273655f74656e736f720a710f63746f7263682e73657269616c697a6174696f6e0a5f6765745f6c61796f75740a711058100000"
+        "00746f7263682e7370617273655f636f6f71118571125271132868022828680363746f7263680a4c6f6e6753746f726167650a7114580100000031711568064b"
+        "04747116514b004b024b028671174b024b0186711889680a2952711974711a52711b6802282868036804580100000032711c68064b0274711d514b004b028571"
+        "1e4b0185711f89680a2952712074712152712263746f7263680a53697a650a71234b024b02867124857125527126887471278671285271295805000000717561"
+        "6e74712a63746f7263682e5f7574696c730a5f72656275696c645f7174656e736f720a712b2828680363746f7263680a51496e743853746f726167650a712c58"
+        "0100000033712d68064b0274712e514b004b0285712f4b0185713063746f7263680a7065725f74656e736f725f616666696e650a7131473fb999999999999a4b"
+        "0087713289680a2952713374713452713558040000006d657461713663746f7263682e5f7574696c730a5f72656275696c645f6d6574615f74656e736f725f6e"
+        "6f5f73746f726167650a71372863746f7263680a666c6f617433320a71384b038571394b0185713a8974713b52713c5804000000636f6e6a713d680228286803"
+        "63746f7263680a436f6d706c6578466c6f617453746f726167650a713e580100000034713f68064b01747140514b004b018571414b0185714289680a29527143"
+        "7d71445804000000636f6e6a7145887374714652714758030000006e656771486802282868036804580100000035714968064b0274714a514b014b0185714b4b"
+        "0285714c89680a2952714d7d714e58030000006e6567714f8873747150527151580400000068656c647152635f5f6d61696e5f5f0a486f6c6465720a71536802"
+        "282868036804580100000036715468064b01747155514b004b018571564b0185715789680a2952715874715952715a85715b52715c58050000006b6579656471"
+        "5d7d715e4b014b0286715f6802282868036804580100000037716068064b01747161514b004b018571624b0185716389680a2952716474716552716673580400"
+        "00006c61737471676802282868036804580100000038716868064b02747169514b004b0285716a4b0185716b89680a2952716c74716d52716e752e";
+
+    constexpr std::array<std::string_view, 9> tensor_torch_odd_storage_hex {
+        "0000803f",
+        "0000000000000000010000000000000000000000000000000100000000000000",
+        "0000803f0000803f",
+        "0a14",
+        "0000803f00000040",
+        "0000803f00000040",
+        "00001041",
+        "00000041",
+        "0000004000004040",
+    };
+
+    constexpr std::string_view tensor_torch_containers_pickle_hex =
+        "80027d710028580700000064656661756c74710163636f6c6c656374696f6e730a64656661756c74646963740a7102635f5f6275696c74696e5f5f0a6c697374"
+        "0a7103857104527105580100000077710663746f7263682e5f7574696c730a5f72656275696c645f74656e736f725f76320a71072828580700000073746f7261"
+        "6765710863746f7263680a466c6f617453746f726167650a7109580100000030710a5803000000637075710b4b0274710c514b004b0285710d4b0185710e8963"
+        "636f6c6c656374696f6e730a4f726465726564446963740a710f295271107471115271127358030000006261677113635f5f6d61696e5f5f0a4261670a711429"
+        "81711528580100000061711668072828680868095801000000317117680b4b01747118514b004b018571194b0185711a89680f2952711b74711c52711d580100"
+        "000062711e68142981711f580100000063712068072828680868095801000000327121680b4b01747122514b004b018571234b0185712489680f295271257471"
+        "2652712773755803000000726f777128635f5f6d61696e5f5f0a526f770a71292981712a286807282868086809580100000033712b680b4b0174712c514b004b"
+        "0185712d4b0185712e89680f2952712f74713052713168072828680868095801000000347132680b4b01747133514b004b018571344b0185713589680f295271"
+        "36747137527138655805000000616674657271396807282868086809580100000035713a680b4b0174713b514b004b0185713c4b0185713d89680f2952713e74"
+        "713f527140752e";
+
+    constexpr std::array<std::string_view, 6> tensor_torch_containers_storage_hex {
+        "0000803f00000040",
+        "00004040",
+        "00008040",
+        "0000a040",
+        "0000c040",
+        "0000e040",
+    };
+
+    TorchEntries tensor_torch_entries(std::string_view pickle_hex, std::span<const std::string_view> storages)
+    {
+        TorchEntries entries { { "archive/data.pkl", tensor_torch_unhex(pickle_hex) } };
+        for (size_t i = 0; i < storages.size(); ++i)
+            entries.emplace_back("archive/data/" + std::to_string(i), tensor_torch_unhex(storages[i]));
+        return entries;
+    }
+
+    TorchEntries tensor_torch_types()
+    {
+        return tensor_torch_entries(tensor_torch_types_pickle_hex, tensor_torch_types_storage_hex);
+    }
+
+    void tensor_torch_expect_types(TorchCheckpointReader& reader)
+    {
+        using Kind = Kakshya::TensorDTypeKind;
+        EXPECT_EQ(tensor_torch_names(reader), (std::vector<std::string> { "view", "u32", "u64", "c32", "f8e4", "f8e5" }));
+
+        const auto view = reader.read("view");
+        ASSERT_TRUE(view.has_value()) << reader.get_last_error();
+        EXPECT_EQ(view->spec().dtype, TensorDType::of<uint16_t>());
+        EXPECT_EQ(view->spec().shape, (std::vector<uint64_t> { 3, 3 }));
+        EXPECT_EQ(tensor_torch_values<uint16_t>(view), (std::vector<uint16_t> { 1, 5, 9, 2, 6, 10, 3, 7, 11 }));
+
+        const auto u32 = reader.read("u32");
+        ASSERT_TRUE(u32.has_value()) << reader.get_last_error();
+        EXPECT_EQ(u32->spec().dtype, TensorDType::of<uint32_t>());
+        EXPECT_EQ(tensor_torch_values<uint32_t>(u32), (std::vector<uint32_t> { 1, 4000000000U }));
+
+        const auto u64 = reader.read("u64");
+        ASSERT_TRUE(u64.has_value()) << reader.get_last_error();
+        EXPECT_EQ(u64->spec().dtype, TensorDType::of<uint64_t>());
+        EXPECT_EQ(tensor_torch_values<uint64_t>(u64), (std::vector<uint64_t> { 1, uint64_t { 1 } << 62 }));
+
+        const auto c32 = reader.read("c32");
+        ASSERT_TRUE(c32.has_value()) << reader.get_last_error();
+        EXPECT_EQ(c32->spec().dtype, (TensorDType { .kind = Kind::COMPLEX, .bits = 32, .lanes = 1 }));
+        EXPECT_EQ(tensor_torch_values<uint16_t>(c32), (std::vector<uint16_t> { 0x3c00, 0x4000, 0xc200, 0x3800 }));
+
+        const auto e4 = reader.read("f8e4");
+        ASSERT_TRUE(e4.has_value()) << reader.get_last_error();
+        EXPECT_EQ(e4->spec().dtype.kind, Kind::FLOAT8_E4M3FN);
+        EXPECT_EQ(tensor_torch_values<uint8_t>(e4), (std::vector<uint8_t> { 0x38, 0xc0 }));
+
+        const auto e5 = reader.read("f8e5");
+        ASSERT_TRUE(e5.has_value()) << reader.get_last_error();
+        EXPECT_EQ(e5->spec().dtype.kind, Kind::FLOAT8_E5M2);
+        EXPECT_EQ(tensor_torch_values<uint8_t>(e5), (std::vector<uint8_t> { 0x38, 0x44 }));
+    }
+
+    TEST_F(TensorTorchTest, ElementTypesSavedBesideUntypedStorageAreRead)
+    {
+        TorchCheckpointReader reader;
+        ASSERT_TRUE(reader.open(write_zip(".pt", tensor_torch_types()))) << reader.get_last_error();
+        tensor_torch_expect_types(reader);
+    }
+
+    TEST_F(TensorTorchTest, BigEndianUntypedStorageIsSwappedByTheTensorsElementNotTheStorages)
+    {
+        const std::array<size_t, 6> component_bytes { 2, 4, 8, 2, 1, 1 };
+        auto entries = tensor_torch_types();
+        for (size_t i = 0; i < component_bytes.size(); ++i) {
+            auto& content = entries[i + 1].second;
+            for (size_t at = 0; at + component_bytes[i] <= content.size(); at += component_bytes[i])
+                std::reverse(content.begin() + static_cast<std::ptrdiff_t>(at), content.begin() + static_cast<std::ptrdiff_t>(at + component_bytes[i]));
+        }
+        entries.emplace_back("archive/byteorder", "big");
+
+        TorchCheckpointReader reader;
+        ASSERT_TRUE(reader.open(write_zip(".pt", entries))) << reader.get_last_error();
+        tensor_torch_expect_types(reader);
+    }
+
+    TEST_F(TensorTorchTest, AnElementTypeThisBuildDoesNotKnowCostsOnlyItsOwnTensor)
+    {
+        auto entries = tensor_torch_types();
+        auto& pickle = entries.front().second;
+        const auto at = pickle.find("torch\nuint32\n");
+        ASSERT_NE(at, std::string::npos);
+        pickle.replace(at, 13, "torch\nuint3x\n");
+
+        LogCapture::install();
+        LogCapture::clear();
+        TorchCheckpointReader reader;
+        ASSERT_TRUE(reader.open(write_zip(".pt", entries))) << reader.get_last_error();
+
+        EXPECT_EQ(tensor_torch_names(reader), (std::vector<std::string> { "view", "u64", "c32", "f8e4", "f8e5" }));
+        EXPECT_TRUE(LogCapture::contains("skipping 'u32'"));
+        EXPECT_TRUE(LogCapture::contains("torch.uint3x"));
+    }
+
+    TEST_F(TensorTorchTest, AViewReachingPastItsUntypedStorageIsRefused)
+    {
+        auto entries = tensor_torch_types();
+        entries[1].second.resize(entries[1].second.size() - 2);
+
+        TorchCheckpointReader reader;
+        EXPECT_FALSE(reader.open(write_zip(".pt", entries)));
+        EXPECT_NE(reader.get_last_error().find("past the end of its storage"), std::string::npos) << reader.get_last_error();
+    }
+
+    TEST_F(TensorTorchTest, TensorsThatCannotBeReadAreEachReportedAndTheRestStayReadable)
+    {
+        LogCapture::install();
+        LogCapture::clear();
+        TorchCheckpointReader reader;
+        ASSERT_TRUE(reader.open(write_zip(".pt", tensor_torch_entries(tensor_torch_odd_pickle_hex, tensor_torch_odd_storage_hex))))
+            << reader.get_last_error();
+
+        EXPECT_EQ(tensor_torch_names(reader), (std::vector<std::string> { "first", "last" }));
+        const auto set = reader.read_tensors();
+        ASSERT_TRUE(set.has_value()) << reader.get_last_error();
+        EXPECT_EQ(tensor_torch_values<float>(reader.read("first")), (std::vector<float> { 1 }));
+        EXPECT_EQ(tensor_torch_values<float>(reader.read("last")), (std::vector<float> { 2, 3 }));
+        EXPECT_FALSE(reader.read("conj").has_value());
+
+        const std::array<std::pair<std::string_view, std::string_view>, 7> reported { {
+            { "sparse", "_rebuild_sparse_tensor" },
+            { "quant", "_rebuild_qtensor" },
+            { "meta", "_rebuild_meta_tensor_no_storage" },
+            { "conj", "conjugate bit" },
+            { "neg", "negative bit" },
+            { "held", "__main__.Holder" },
+            { "keyed", "neither a string nor an integer" },
+        } };
+        const auto messages = LogCapture::messages();
+        for (const auto& [name, reason] : reported) {
+            const std::string quoted = "skipping '" + std::string(name) + "'";
+            EXPECT_TRUE(std::ranges::any_of(messages, [&](const std::string& message) {
+                return message.find(quoted) != std::string::npos && message.find(reason) != std::string::npos;
+            })) << name;
+        }
+    }
+
+    TEST_F(TensorTorchTest, DictionaryAndListSubclassesKeepTheirTensors)
+    {
+        TorchCheckpointReader reader;
+        ASSERT_TRUE(reader.open(write_zip(".pt", tensor_torch_entries(tensor_torch_containers_pickle_hex, tensor_torch_containers_storage_hex))))
+            << reader.get_last_error();
+
+        EXPECT_EQ(tensor_torch_names(reader),
+            (std::vector<std::string> { "default.w", "bag.a", "bag.b.c", "row.0", "row.1", "after" }));
+        EXPECT_EQ(tensor_torch_values<float>(reader.read("default.w")), (std::vector<float> { 1, 2 }));
+        EXPECT_EQ(tensor_torch_values<float>(reader.read("bag.b.c")), (std::vector<float> { 4 }));
+        EXPECT_EQ(tensor_torch_values<float>(reader.read("row.1")), (std::vector<float> { 6 }));
+        EXPECT_EQ(tensor_torch_values<float>(reader.read("after")), (std::vector<float> { 7 }));
     }
 
     // ---------------------------------------------------------------------
