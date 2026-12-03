@@ -11,6 +11,7 @@
 #include "MayaFlux/IO/Tensor/TorchFormat.hpp"
 #include "MayaFlux/Kriya/Earshot.hpp"
 #include "MayaFlux/Yantra/Analyzers/PitchAnalyzer.hpp"
+#include "MayaFlux/Yantra/ComputeGrammar.hpp"
 #include "MayaFlux/Yantra/Extractors/IntervalExtractor.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::swiftf0_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -27,6 +28,10 @@ namespace {
     using Yantra::PitchAnalyzerConfig;
     using Yantra::StandardPitchAnalyzer;
     using Yantra::SwiftF0Model;
+
+    enum class SwiftF0Stage : uint8_t {
+        Pitch
+    };
 
     constexpr size_t k_width = SwiftF0Model::values_per_frame;
     static_assert(Kriya::EarshotConsumer<StandardPitchAnalyzer> && Kriya::SubmittableConsumer<StandardPitchAnalyzer>);
@@ -431,6 +436,26 @@ namespace {
         config = {};
         config.sample_rate = 48000.0;
         EXPECT_THROW(StandardPitchAnalyzer(this->weights, config), std::invalid_argument);
+    }
+
+    TYPED_TEST(SwiftF0GpuTest, BuiltFromItsConfigItRunsAsAGrammarRuleAndFollowsItsPath)
+    {
+        PitchAnalyzerConfig config;
+        config.flush_tail = true;
+        const auto analyzer = std::make_shared<StandardPitchAnalyzer>(config);
+        const auto grammar = Yantra::ComputationGrammar::Builder()
+                                 .rule(SwiftF0Stage::Pitch)
+                                 .uses(analyzer)
+                                 .build();
+
+        const Yantra::Datum<std::vector<Kakshya::DataVariant>> input { swiftf0_input(swiftf0_tone(220.0, 16000)) };
+        const auto out = grammar->template process<Eigen::MatrixXd>(input, SwiftF0Stage::Pitch);
+        EXPECT_EQ(out.data.cols(), 2);
+        EXPECT_GT(out.data.rows(), 10);
+
+        config.weights_path = "data/tensors/nowhere/missing.pt";
+        analyzer->set_config(config);
+        EXPECT_THROW(static_cast<void>(analyzer->record(std::vector<float>(1024, 0.0F))), std::runtime_error);
     }
 
     TYPED_TEST(SwiftF0GpuTest, WeightsMissingOrMisshapenAreRefusedWithTheirName)
