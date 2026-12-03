@@ -199,6 +199,39 @@ namespace {
         std::vector<std::shared_ptr<SamplingPipeline>> pipelines;
     };
 
+    TEST_F(TapSetTest, APositionFollowsEachTapAtItsOwnRate)
+    {
+        auto described = builder();
+        described.tap().tap().speed(2.0).enters_after(blocks_in_seconds(8.0));
+        const TapSet taps = start(described);
+
+        tick(1);
+        EXPECT_EQ(taps.position(0), block);
+        EXPECT_EQ(taps.position(1), 0U);
+        tick(1);
+        EXPECT_EQ(taps.position(0), 2 * block);
+        EXPECT_THROW(static_cast<void>(taps.position(2)), std::out_of_range);
+        EXPECT_THROW(static_cast<void>(taps.position(0, 1)), std::out_of_range);
+    }
+
+    TEST_F(TapSetTest, APositionStaysWhereAStoppedVoiceWasAndReturnsToTheStartWhenOneEnds)
+    {
+        auto looping = builder();
+        const TapSet taps = start(looping.tap().speed(2.0));
+        tick(1);
+        const auto sampler = taps.sampler(0);
+        EXPECT_EQ(sampler->position(0), 2 * block);
+        sampler->stop(0);
+        tick(2);
+        EXPECT_EQ(sampler->position(0), 2 * block);
+        EXPECT_FALSE(sampler->position(7));
+
+        auto once = builder();
+        const TapSet ended = start(once.tap().loop(false));
+        tick(static_cast<uint32_t>(k_tap_set_stream_blocks) + 2);
+        EXPECT_EQ(ended.position(0), 0U);
+    }
+
     TEST_F(TapSetTest, ATapSliceIsRefusedWithoutAStreamOrTwoFramesToRead)
     {
         EXPECT_FALSE(Kriya::tap_slice(nullptr, {}, 512));
