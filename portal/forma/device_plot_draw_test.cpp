@@ -111,6 +111,24 @@ TEST_F(FormaDevicePlotDrawTest, ARasterDrawsRowZeroAtTheBottomAndColumnZeroAtThe
     EXPECT_LT(green(48, 16), 60);
 }
 
+TEST_F(FormaDevicePlotDrawTest, ARasterDrawsOnlyItsWindow)
+{
+    store({ 0.0, 1.0, 0.0, 0.0 });
+    auto plot = place(raster(2, 2));
+    draw();
+    EXPECT_LT(green(16, 48), 60);
+    EXPECT_GT(green(48, 48), 180);
+
+    auto next = raster(2, 2);
+    next.look = Plot::PlotRaster { .window = { .min = { 0.5F, 0.0F }, .max = { 1.0F, 0.5F } } };
+    plot.sync(next);
+    draw();
+
+    for (const auto& [column, row] : { std::pair { 16U, 16U }, std::pair { 48U, 16U }, std::pair { 16U, 48U }, std::pair { 48U, 48U } }) {
+        EXPECT_GT(green(column, row), 180) << column << "," << row;
+    }
+}
+
 TEST_F(FormaDevicePlotDrawTest, ADoubleSourceDrawsAsTheSameFloatSourceDoes)
 {
     const std::vector<double> values { 0.0, 0.25, 0.75, 1.0 };

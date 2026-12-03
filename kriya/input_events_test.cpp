@@ -292,6 +292,50 @@ TEST(InputEventsMouseTest, MouseDraggedFiresOnlyWhileTheButtonIsHeld)
     EXPECT_EQ(seen.size(), 1U);
 }
 
+TEST(InputEventsMouseTest, ADragWithEndsPairsEveryStartWithOneEnd)
+{
+    InputRig rig;
+    std::vector<std::string> seen;
+    rig.start("drag", Kriya::mouse_dragged(
+                          rig.window, IO::MouseButtons::Left,
+                          [&seen](double, double) { seen.emplace_back("move"); },
+                          [&seen](double, double) { seen.emplace_back("start"); },
+                          [&seen](double, double) { seen.emplace_back("end"); }));
+
+    rig.window->release(IO::MouseButtons::Left);
+    rig.window->move_to_pixel(1.0, 1.0);
+    EXPECT_TRUE(seen.empty());
+
+    rig.window->press(IO::MouseButtons::Left);
+    rig.window->move_to_pixel(6.0, 7.0);
+    rig.window->release(IO::MouseButtons::Left);
+    rig.window->release(IO::MouseButtons::Left);
+    rig.window->press(IO::MouseButtons::Left);
+    rig.window->release(IO::MouseButtons::Left);
+
+    EXPECT_EQ(seen, (std::vector<std::string> { "start", "move", "end", "start", "end" }));
+}
+
+TEST(InputEventsMouseTest, ADragWithEndsReportsWhereItStartedAndFinishedAndIgnoresOtherButtons)
+{
+    InputRig rig;
+    std::vector<std::pair<double, double>> ends;
+    rig.start("drag", Kriya::mouse_dragged(
+                          rig.window, IO::MouseButtons::Left, {},
+                          [&ends](double x, double y) { ends.emplace_back(x, y); },
+                          [&ends](double x, double y) { ends.emplace_back(x, y); }));
+
+    rig.window->move_to_pixel(2.0, 3.0);
+    rig.window->press(IO::MouseButtons::Left);
+    rig.window->press(IO::MouseButtons::Right);
+    rig.window->move_to_pixel(400.0, 500.0);
+    rig.window->release(IO::MouseButtons::Right);
+    EXPECT_EQ(ends.size(), 1U);
+    rig.window->release(IO::MouseButtons::Left);
+
+    EXPECT_EQ(ends, (std::vector<std::pair<double, double>> { { 2.0, 3.0 }, { 400.0, 500.0 } }));
+}
+
 TEST(InputEventsMouseTest, MouseScrolledReportsBothOffsets)
 {
     InputRig rig;

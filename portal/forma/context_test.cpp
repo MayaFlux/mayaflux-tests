@@ -329,6 +329,87 @@ TEST_F(FormaContextTest, DragKeepsTrackingThePressedElementOutsideItsBounds)
     expect_near(drags[0], k_right);
 }
 
+TEST_F(FormaContextTest, ADragBeginsOnThePressedElementAfterItsPressAndEndsThereWhereverItIsLetGo)
+{
+    const uint32_t id = left_half();
+    const uint32_t other = right_half();
+    std::vector<std::string> seen;
+    int elsewhere = 0;
+    ctx->on_press(id, MouseButtons::Left, [&](uint32_t, glm::vec2) { seen.emplace_back("press"); });
+    ctx->on_drag_begin(id, MouseButtons::Left, [&](uint32_t, glm::vec2) { seen.emplace_back("begin"); });
+    ctx->on_drag(id, MouseButtons::Left, [&](uint32_t, glm::vec2) { seen.emplace_back("move"); });
+    ctx->on_drag_end(id, MouseButtons::Left, [&](uint32_t, glm::vec2 at) {
+        seen.emplace_back("end");
+        expect_near(at, k_right);
+    });
+    ctx->on_drag_end(other, MouseButtons::Left, [&](uint32_t, glm::vec2) { ++elsewhere; });
+
+    window->move_to_ndc(k_left);
+    window->press(MouseButtons::Left);
+    window->move_to_ndc(k_right);
+    window->release(MouseButtons::Left);
+    window->release(MouseButtons::Left);
+
+    EXPECT_EQ(seen, (std::vector<std::string> { "press", "begin", "move", "end" }));
+    EXPECT_EQ(elsewhere, 0);
+}
+
+TEST_F(FormaContextTest, ADragEndsOverEmptySpaceAndAClickStillBeginsAndEnds)
+{
+    const uint32_t id = left_half();
+    int begins = 0;
+    int ends = 0;
+    ctx->on_drag_begin(id, MouseButtons::Left, [&](uint32_t, glm::vec2) { ++begins; });
+    ctx->on_drag_end(id, MouseButtons::Left, [&](uint32_t, glm::vec2) { ++ends; });
+
+    window->move_to_ndc(k_left);
+    window->press(MouseButtons::Left);
+    window->move_to_ndc({ 0.0F, 0.0F });
+    window->release(MouseButtons::Left);
+    window->move_to_ndc(k_left);
+    window->press(MouseButtons::Left);
+    window->release(MouseButtons::Left);
+
+    EXPECT_EQ(begins, 2);
+    EXPECT_EQ(ends, 2);
+}
+
+TEST_F(FormaContextTest, ADragThatStartsOverNothingBeginsOnTheElementItReachesAndEndsOnce)
+{
+    const uint32_t id = right_half();
+    std::vector<std::string> seen;
+    const auto note = [&seen](const char* what) { return [&seen, what](uint32_t, glm::vec2) { seen.emplace_back(what); }; };
+    ASSERT_TRUE(ctx->subscribe_drag(id, MouseButtons::Left, note("move"), note("begin"), note("end")));
+    EXPECT_FALSE(ctx->subscribe_drag(id, MouseButtons::Left, {}));
+
+    window->move_to_ndc({ 0.0F, 0.0F });
+    window->press(MouseButtons::Left);
+    window->move_to_ndc(k_right);
+    window->release(MouseButtons::Left);
+
+    EXPECT_EQ(seen, (std::vector<std::string> { "begin", "move", "end" }));
+}
+
+TEST_F(FormaContextTest, EachButtonEndsOnlyItsOwnDragAndAnUnboundElementHearsNoEnd)
+{
+    const uint32_t id = left_half();
+    int left = 0;
+    int right = 0;
+    ctx->on_drag_end(id, MouseButtons::Left, [&](uint32_t, glm::vec2) { ++left; });
+    ctx->on_drag_end(id, MouseButtons::Right, [&](uint32_t, glm::vec2) { ++right; });
+
+    window->move_to_ndc(k_left);
+    window->press(MouseButtons::Left);
+    window->press(MouseButtons::Right);
+    window->release(MouseButtons::Right);
+    EXPECT_EQ(left, 0);
+    EXPECT_EQ(right, 1);
+
+    ctx->unbind(id);
+    window->release(MouseButtons::Left);
+    EXPECT_EQ(left, 0);
+}
+
 TEST_F(FormaContextTest, MotionWithoutAHeldButtonIsNotADrag)
 {
     const uint32_t id = whole();
