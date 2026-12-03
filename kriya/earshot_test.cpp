@@ -5,7 +5,10 @@
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/BufferProcessor.hpp"
+#include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
+#include "MayaFlux/Kakshya/Source/StreamSlice.hpp"
 #include "MayaFlux/Kriya/Earshot.hpp"
+#include "MayaFlux/Yantra/ComputePipeline.hpp"
 #include "MayaFlux/Yantra/Data/DataIO.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract }))
@@ -63,6 +66,51 @@ namespace {
         std::thread::id ran_on;
     };
 
+    using Stretches = std::vector<std::pair<uint64_t, uint64_t>>;
+
+    /** [first, end) of every region, in order. */
+    Stretches spans_of(const Kakshya::RegionGroup& group)
+    {
+        Stretches out;
+        for (const auto& region : group.regions) {
+            out.emplace_back(region.start_coordinates[0], region.end_coordinates[0] + 1);
+        }
+        return out;
+    }
+
+    /** A filled mono stream whose frame n holds n. */
+    std::shared_ptr<Kakshya::DynamicSoundStream> ramp(size_t frames)
+    {
+        std::vector<double> values(frames);
+        std::iota(values.begin(), values.end(), 0.0);
+        auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+        stream->write_frames(std::vector<std::span<const double>> { values }, 0);
+        return stream;
+    }
+
+    /** Finishes at once and keeps what each delivery held and said about itself. */
+    struct Noting {
+        using input_type = Input;
+
+        bool submit(const input_type& input)
+        {
+            taken.push_back(std::get<std::vector<double>>(input.data.front()));
+            const auto* heard = input.facets.get(Kriya::heard_regions);
+            carried.push_back(heard ? spans_of(*heard) : Stretches {});
+            return true;
+        }
+        [[nodiscard]] bool ready() const { return true; }
+        std::optional<int> collect() { return 0; }
+
+        std::vector<std::vector<double>> taken;
+        std::vector<Stretches> carried;
+    };
+
+    /** Has process and names no input_type, as a grammar does. */
+    struct Processing {
+        double process(const Input& input) { return first_of(input); }
+    };
+
     /** Stands for a context whose dispatch fails. */
     struct Unready {
         using input_type = Input;
@@ -84,6 +132,7 @@ namespace {
     static_assert(Kriya::SubmittableConsumer<Stepped>);
     static_assert(Kriya::BlockingConsumer<Blocking>);
     static_assert(Kriya::DispatchableConsumer<Unready>);
+    static_assert(Kriya::BlockingConsumer<Processing>);
 
     class EarshotTest : public ::testing::Test {
     protected:
@@ -324,6 +373,234 @@ namespace {
 
         ASSERT_EQ(consumer->taken.size(), 1U);
         EXPECT_GT(consumer->taken.front(), 0.0);
+    }
+
+    TEST_F(EarshotTest, ADeliveryThatSpansARefusedBlockSaysBothStretches)
+    {
+        bool open = true;
+        const auto consumer = std::make_shared<Noting>();
+        std::vector<Stretches> handled;
+        earshot->capture().until_condition([&open] { return open; });
+        earshot->hook(consumer, [&](int, const Kakshya::RegionGroup& from) { handled.push_back(spans_of(from)); });
+        start();
+
+        for (const bool state : { true, false, true }) {
+            open = state;
+            hear();
+        }
+        frame(3);
+
+        ASSERT_EQ(consumer->carried.size(), 1U);
+        const auto& stretches = consumer->carried[0];
+        ASSERT_EQ(stretches.size(), 2U);
+        EXPECT_EQ(stretches[0].second - stretches[0].first, block());
+        EXPECT_EQ(stretches[1].first - stretches[0].second, block());
+        EXPECT_EQ(stretches[1].second - stretches[1].first, block());
+        ASSERT_EQ(handled.size(), 1U);
+        EXPECT_EQ(handled[0], stretches);
+    }
+
+    TEST_F(EarshotTest, OverlappingWindowsArePlacedAHopApart)
+    {
+        const auto consumer = std::make_shared<Noting>();
+        const auto window = static_cast<uint32_t>(block());
+        earshot->capture().with_window(window, 0.5F);
+        earshot->hook(consumer, [](int) { });
+        start();
+
+        hear();
+        hear();
+        hear();
+        frame(8);
+
+        ASSERT_GE(consumer->carried.size(), 3U);
+        for (size_t i = 1; i < consumer->carried.size(); ++i) {
+            ASSERT_EQ(consumer->carried[i].size(), 1U);
+            EXPECT_EQ(consumer->carried[i][0].first - consumer->carried[i - 1][0].first, window / 2);
+            EXPECT_EQ(consumer->carried[i][0].second - consumer->carried[i][0].first, window);
+        }
+    }
+
+    TEST_F(EarshotTest, ASliceCutHearsItsStreamAndNotTheSourceAndEndsWithIt)
+    {
+        const size_t size = block();
+        const auto stream = ramp(8 * size);
+        const auto consumer = std::make_shared<Noting>();
+        static_cast<void>(earshot->capture(1, Kakshya::StreamSlice::from_frame_range(stream, 2 * size, 4 * size - 1)));
+        earshot->hook(consumer, [](int) { }, 1);
+        start();
+
+        for (int i = 0; i < 6; ++i) {
+            hear(-1.0);
+            frame(2);
+        }
+
+        std::vector<double> heard;
+        Stretches stretches;
+        for (size_t i = 0; i < consumer->taken.size(); ++i) {
+            heard.insert(heard.end(), consumer->taken[i].begin(), consumer->taken[i].end());
+            stretches.insert(stretches.end(), consumer->carried[i].begin(), consumer->carried[i].end());
+        }
+        ASSERT_EQ(heard.size(), 2 * size);
+        EXPECT_EQ(heard.front(), static_cast<double>(2 * size));
+        EXPECT_EQ(heard.back(), static_cast<double>(4 * size - 1));
+        ASSERT_FALSE(stretches.empty());
+        EXPECT_EQ(stretches.front().first, 2 * size);
+        EXPECT_EQ(stretches.back().second, 4 * size);
+    }
+
+    TEST_F(EarshotTest, ALoopingSliceThatWrapsInsideABlockSaysBothEndsOfTheWrap)
+    {
+        const size_t size = block();
+        const auto stream = ramp(8 * size);
+        const auto consumer = std::make_shared<Noting>();
+        static_cast<void>(earshot->capture(1,
+            Kakshya::StreamSlice::from_frame_range(stream, 0, 3 * size - 1).with_looping(true).with_speed(2.0)));
+        earshot->hook(consumer, [](int) { }, 1);
+        start();
+
+        for (int i = 0; i < 4; ++i) {
+            hear();
+            frame(2);
+        }
+
+        const Stretches wrapped { { 2 * size, 3 * size - 1 }, { 0, size - 1 } };
+        const bool split = std::ranges::find(consumer->carried, wrapped) != consumer->carried.end();
+        EXPECT_TRUE(split);
+        for (const auto& stretches : consumer->carried) {
+            for (const auto& [first, end] : stretches) {
+                EXPECT_LT(first, end);
+                EXPECT_LE(end, 3 * size);
+            }
+        }
+    }
+
+    TEST_F(EarshotTest, ASliceChangedWhileListeningCanBeTriggeredFromItsNewRegion)
+    {
+        const size_t size = block();
+        const auto stream = ramp(8 * size);
+        const auto consumer = std::make_shared<Noting>();
+        static_cast<void>(earshot->capture(1, Kakshya::StreamSlice::from_frame_range(stream, 0, size - 1)));
+        earshot->hook(consumer, [](int) { }, 1);
+        start();
+
+        for (int i = 0; i < 3; ++i) {
+            hear();
+            frame(2);
+        }
+        consumer->taken.clear();
+        earshot->slice(1).region = Kakshya::Region::audio_span(5 * size, 6 * size - 1, 0, 0);
+        earshot->trigger(1);
+        for (int i = 0; i < 3; ++i) {
+            hear();
+            frame(2);
+        }
+
+        ASSERT_EQ(consumer->taken.size(), 1U);
+        EXPECT_EQ(consumer->taken[0].front(), static_cast<double>(5 * size));
+    }
+
+    TEST_F(EarshotTest, ACutWithNothingDueIsNotHandedAnotherCutsDelivery)
+    {
+        const auto each = std::make_shared<Stepped>();
+        const auto thirds = std::make_shared<Stepped>();
+        earshot->capture().for_cycles(3);
+        static_cast<void>(earshot->capture(1));
+        earshot->hook(thirds, [](double) { });
+        earshot->hook(each, [](double) { }, 1);
+        start();
+
+        for (int i = 0; i < 2; ++i) {
+            hear();
+            frame();
+            each->finish_now = true;
+            frame();
+        }
+
+        EXPECT_EQ(each->taken.size(), 2U);
+        EXPECT_TRUE(thirds->taken.empty());
+    }
+
+    TEST_F(EarshotTest, ACutThatSkipsANumberOrAHookOnAMissingOneIsRefused)
+    {
+        EXPECT_THROW(static_cast<void>(earshot->capture(2)), std::invalid_argument);
+        earshot->hook(std::make_shared<Stepped>(), [](double) { }, 1);
+
+        EXPECT_THROW(earshot->start(), std::invalid_argument);
+        EXPECT_FALSE(earshot->is_listening());
+    }
+
+    TEST_F(EarshotTest, ASliceCutIsRefusedWithoutAStreamOrOutOfOrderAndALiveCutHasNoSlice)
+    {
+        EXPECT_THROW(static_cast<void>(earshot->capture(1, Kakshya::StreamSlice {})), std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(earshot->capture(2, Kakshya::StreamSlice::from_stream(ramp(64)))), std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(earshot->slice(0)), std::invalid_argument);
+        EXPECT_THROW(earshot->trigger(1), std::invalid_argument);
+        EXPECT_THROW(earshot->record_to(nullptr), std::invalid_argument);
+        EXPECT_THROW(earshot->record_to(ramp(64), 3), std::invalid_argument);
+    }
+
+    TEST_F(EarshotTest, TheRecordKeepsWhatTheConditionRefused)
+    {
+        bool open = false;
+        const auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+        earshot->capture().until_condition([&open] { return open; });
+        earshot->record_to(stream);
+        start();
+
+        const auto before = stream->get_write_head(0);
+        hear();
+        open = true;
+        hear();
+
+        EXPECT_EQ(stream->get_write_head(0) - before, 2 * block());
+    }
+
+    TEST_F(EarshotTest, ARealPipelineAndGrammarHookAndKeepWhereTheyHeard)
+    {
+        std::vector<Stretches> piped;
+        std::vector<Stretches> ruled;
+        const auto note = [](std::vector<Stretches>& into) {
+            return [&into](const Input& result) {
+                const auto* heard = result.facets.get(Kriya::heard_regions);
+                into.push_back(heard ? spans_of(*heard) : Stretches {});
+            };
+        };
+        earshot->hook(std::make_shared<Yantra::ComputationPipeline<>>(), note(piped));
+        earshot->hook(std::make_shared<Yantra::ComputationGrammar>(), note(ruled));
+        start();
+
+        hear();
+        for (int i = 0; i < 2000 && (piped.empty() || ruled.empty()); ++i) {
+            frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        ASSERT_EQ(piped.size(), 1U);
+        ASSERT_EQ(ruled.size(), 1U);
+        ASSERT_EQ(piped[0].size(), 1U);
+        EXPECT_EQ(piped, ruled);
+    }
+
+    TEST_F(EarshotTest, AProcessCallAndAMatrixChainBothComeBack)
+    {
+        const auto matrix = Yantra::ComputeMatrix::create();
+        std::vector<double> processed;
+        std::vector<double> chained;
+        earshot->hook(std::make_shared<Processing>(), [&](double value) { processed.push_back(value); });
+        earshot->hook(
+            matrix, [](auto chain) { return chain.to_io(); },
+            [&](const Input& result) { chained.push_back(first_of(result)); });
+        start();
+
+        hear(9.0);
+        for (int i = 0; i < 2000 && (processed.empty() || chained.empty()); ++i) {
+            frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        EXPECT_EQ(processed, (std::vector<double> { 9.0 }));
+        EXPECT_EQ(chained, (std::vector<double> { 9.0 }));
     }
 
 } // namespace
