@@ -1,6 +1,6 @@
-#include "gtest/gtest.h"
 #include "../support/frame_scheduler.hpp"
 #include "../support/test_metadata.hpp"
+#include "gtest/gtest.h"
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"

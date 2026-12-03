@@ -199,6 +199,39 @@ namespace {
         std::vector<std::shared_ptr<SamplingPipeline>> pipelines;
     };
 
+    TEST_F(TapSetTest, ATapSliceIsRefusedWithoutAStreamOrTwoFramesToRead)
+    {
+        EXPECT_FALSE(Kriya::tap_slice(nullptr, {}, 512));
+        EXPECT_FALSE(Kriya::tap_slice(stream, { .start_frame = 5, .end_frame = 6 }, 512));
+        EXPECT_FALSE(Kriya::tap_slice(stream, { .start_frame = k_tap_set_stream_blocks * block }, 512));
+    }
+
+    TEST_F(TapSetTest, ATapSliceMadeAloneReadsAlongTheSameTimelineAsATap)
+    {
+        const auto slice = Kriya::tap_slice(stream,
+            { .speed = 2.0, .backward = true, .start_frame = 100, .end_frame = 1500 }, 512);
+
+        ASSERT_TRUE(slice);
+        EXPECT_EQ(slice->start_frame(), 100U);
+        EXPECT_EQ(slice->end_frame(), 1499U);
+        EXPECT_DOUBLE_EQ((*slice->time_map)(0.0), 1499.0);
+        EXPECT_DOUBLE_EQ((*slice->time_map)(0.01), 1499.0 - 2.0 * k_tap_set_rate * 0.01);
+    }
+
+    TEST_F(TapSetTest, ATapSliceLagCountsFromTheHeadAndTheEntryAndNeverFallsBelowTwoBlocks)
+    {
+        constexpr uint32_t frames = 512;
+        const auto slice = Kriya::tap_slice(stream,
+            { .lag = std::make_shared<const Kinesis::TimeMap>(Kinesis::constant<double, double>(0.0)),
+                .repeat = std::make_shared<const Kinesis::TimeMap>(Kinesis::constant<double, double>(1.0)),
+                .enters_after = 1.0 },
+            frames, nullptr, 700);
+
+        ASSERT_TRUE(slice);
+        EXPECT_DOUBLE_EQ((*slice->time_map)(0.0), 700.0 + k_tap_set_rate - 2.0 * frames);
+        EXPECT_FALSE(slice->repeat);
+    }
+
     TEST_F(TapSetTest, ANullStreamGivesAnEmptySet)
     {
         auto taps = builder(nullptr);
