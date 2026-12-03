@@ -1,0 +1,190 @@
+#include "gtest/gtest.h"
+#include "../../support/test_metadata.hpp"
+
+#include <random>
+
+#include "../../support/gpu_dispatch_test_support.hpp"
+
+#include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
+#include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
+#include "MayaFlux/Yantra/Executors/TensorKernels/Weights.hpp"
+
+MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+
+namespace MayaFlux::Test {
+namespace {
+
+    using namespace GpuDispatch;
+    using Portal::Graphics::KernelOp;
+    using Yantra::GpuBufferBinding;
+    using Yantra::TensorKernels::Activation;
+    using Yantra::TensorKernels::map_stage;
+    using Yantra::TensorKernels::reduce_stage;
+
+    class MapReduceBuffers {
+    public:
+        static constexpr uint32_t source = 0;
+        static constexpr uint32_t destination = 1;
+
+        explicit MapReduceBuffers(size_t count)
+            : context(Yantra::GpuComputeConfig { .shader_path = Yantra::TensorKernels::map_shader, .workgroup_size = { Yantra::TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(Yantra::TensorKernels::MapPC) },
+                  std::vector<Yantra::GpuBufferBinding> {}, "MapReduce", true)
+            , m_count(count)
+        {
+            EXPECT_TRUE(context.ensure_gpu_ready());
+            context.ensure_shared_buffer(0, source, count, GpuBufferBinding::ElementType::FLOAT32);
+            context.ensure_shared_buffer(0, destination, count, GpuBufferBinding::ElementType::FLOAT32);
+        }
+
+        void load(uint32_t buffer, const std::vector<float>& values)
+        {
+            context.upload_shared_raw(0, buffer, reinterpret_cast<const uint8_t*>(values.data()), values.size() * sizeof(float));
+        }
+
+        std::vector<float> read(uint32_t buffer)
+        {
+            std::vector<float> out(m_count);
+            context.download_shared(0, buffer, out.data(), out.size() * sizeof(float));
+            return out;
+        }
+
+        uint64_t at(uint32_t buffer, size_t element = 0) const
+        {
+            return context.shared_buffer_address(0, buffer) + element * sizeof(float);
+        }
+
+        Yantra::ShaderExecutionContext<> context;
+
+    private:
+        size_t m_count;
+    };
+
+    std::vector<float> map_reduce_values(size_t count, uint32_t seed, float low, float high)
+    {
+        std::mt19937 engine(seed);
+        std::uniform_real_distribution<float> draw(low, high);
+        std::vector<float> out(count);
+        for (auto& value : out)
+            value = draw(engine);
+        return out;
+    }
+
+    template <typename Fixture>
+    class MapReduceGpuTest : public Fixture { };
+
+    using HardwareOptions = ::testing::Types<GpuDispatchFixture<true>, GpuDispatchFixture<false>>;
+    TYPED_TEST_SUITE(MapReduceGpuTest, HardwareOptions);
+
+    TYPED_TEST(MapReduceGpuTest, AStridedMapFromUnalignedAddressesTouchesOnlyItsRuns)
+    {
+        constexpr uint32_t rows = 37;
+        constexpr uint32_t inner = 5;
+        constexpr uint32_t from = 9;
+        constexpr uint32_t to = 7;
+        constexpr size_t count = 400;
+        MapReduceBuffers buffers(count);
+        const auto values = map_reduce_values(count, 1, -3.0F, 3.0F);
+        buffers.load(MapReduceBuffers::source, values);
+        buffers.load(MapReduceBuffers::destination, std::vector<float>(count, 99.0F));
+
+        buffers.context.record_stages({ map_stage(buffers.at(MapReduceBuffers::source, 3), buffers.at(MapReduceBuffers::destination, 1),
+            rows, inner, from, to, Activation::Relu, 2.0F, -1.0F) });
+        const auto got = buffers.read(MapReduceBuffers::destination);
+
+        std::vector<float> want(count, 99.0F);
+        for (uint32_t r = 0; r < rows; ++r)
+            for (uint32_t i = 0; i < inner; ++i)
+                want[1 + r * to + i] = std::max(values[3 + r * from + i] * 2.0F - 1.0F, 0.0F);
+        for (size_t i = 0; i < count; ++i)
+            ASSERT_FLOAT_EQ(got[i], want[i]) << i;
+    }
+
+    TYPED_TEST(MapReduceGpuTest, EveryFunctionAgreesWithTheHostAndAMapMayBeInPlace)
+    {
+        constexpr uint32_t count = 1000;
+        MapReduceBuffers buffers(count);
+        const auto values = map_reduce_values(count, 2, 0.001F, 4.0F);
+
+        const std::vector<std::pair<Activation, std::function<float(float)>>> cases {
+            { Activation::None, [](float x) { return x; } },
+            { Activation::Relu, [](float x) { return std::max(x, 0.0F); } },
+            { Activation::Sigmoid, [](float x) { return 1.0F / (1.0F + std::exp(-x)); } },
+            { Activation::Gelu, [](float x) { return 0.5F * x * (1.0F + std::erf(x / std::sqrt(2.0F))); } },
+            { Activation::Log, [](float x) { return std::log(x); } },
+            { Activation::Exp, [](float x) { return std::exp(x); } },
+        };
+        for (const auto& [function, host] : cases) {
+            buffers.load(MapReduceBuffers::source, values);
+            buffers.context.record_stages({ map_stage(buffers.at(MapReduceBuffers::source), buffers.at(MapReduceBuffers::source),
+                1, count, count, count, function) });
+            const auto got = buffers.read(MapReduceBuffers::source);
+            for (size_t i = 0; i < count; ++i)
+                ASSERT_NEAR(got[i], host(values[i]), 2.0e-5F * std::max(1.0F, std::abs(host(values[i])))) << static_cast<int>(function) << " at " << i;
+        }
+    }
+
+    TYPED_TEST(MapReduceGpuTest, ReductionsAlongAMiddleAxisAgreeWithTheHost)
+    {
+        constexpr uint32_t outer = 11;
+        constexpr uint32_t extent = 23;
+        constexpr uint32_t inner = 3;
+        constexpr size_t count = static_cast<size_t>(outer) * extent * inner;
+        MapReduceBuffers buffers(count);
+        const auto values = map_reduce_values(count, 3, -50.0F, -1.0F);
+        buffers.load(MapReduceBuffers::source, values);
+
+        for (const auto op : { KernelOp::Sum, KernelOp::Max, KernelOp::Min }) {
+            buffers.context.record_stages({ reduce_stage(buffers.at(MapReduceBuffers::source), buffers.at(MapReduceBuffers::destination),
+                outer, extent, inner, op, 0.5F) });
+            const auto got = buffers.read(MapReduceBuffers::destination);
+            for (uint32_t o = 0; o < outer; ++o) {
+                for (uint32_t i = 0; i < inner; ++i) {
+                    double want = values[(o * extent) * inner + i];
+                    for (uint32_t l = 1; l < extent; ++l) {
+                        const double x = values[(o * extent + l) * inner + i];
+                        want = op == KernelOp::Sum ? want + x : (op == KernelOp::Max ? std::max(want, x) : std::min(want, x));
+                    }
+                    ASSERT_NEAR(got[o * inner + i], want * 0.5, 1.0e-4) << o << "," << i;
+                }
+            }
+        }
+    }
+
+    TEST(MapReduceStageTest, EmptyExtentsShortStridesAndUnknownCombinesAreRefused)
+    {
+        EXPECT_THROW(std::ignore = map_stage(0, 0, 0, 4, 4, 4), std::invalid_argument);
+        EXPECT_THROW(std::ignore = map_stage(0, 0, 4, 0, 4, 4), std::invalid_argument);
+        EXPECT_THROW(std::ignore = map_stage(0, 0, 2, 4, 3, 4), std::invalid_argument);
+        EXPECT_THROW(std::ignore = map_stage(0, 0, 2, 4, 4, 3), std::invalid_argument);
+        EXPECT_THROW(std::ignore = reduce_stage(0, 0, 1, 0, 1, KernelOp::Sum), std::invalid_argument);
+        EXPECT_THROW(std::ignore = reduce_stage(0, 0, 1, 1, 1, KernelOp::Multiply), std::invalid_argument);
+        EXPECT_THROW(std::ignore = Yantra::TensorKernels::conv1d_stage(
+                         { .c_in = 1, .c_out = 1, .kernel = 1, .activation = Activation::Log }, 0, 0, 0, 0, 1, 4),
+            std::invalid_argument);
+    }
+
+    TEST(FoldBatchNormTest, FoldedWeightsGiveWhatNormalisingTheOutputGives)
+    {
+        std::vector<float> weights { 1, 2, 3, 4 };
+        std::vector<float> bias { 0.5F, -0.5F };
+        const std::vector<float> gamma { 2.0F, 0.5F };
+        const std::vector<float> beta { 1.0F, -1.0F };
+        const std::vector<float> mean { 3.0F, 4.0F };
+        const std::vector<float> variance { 4.0F, 0.25F };
+        const std::vector<float> x { 0.7F, -1.3F };
+
+        std::array<float, 2> want {};
+        for (size_t c = 0; c < 2; ++c) {
+            const float out = weights[c * 2] * x[0] + weights[c * 2 + 1] * x[1] + bias[c];
+            want[c] = (out - mean[c]) / std::sqrt(variance[c] + 1.0e-5F) * gamma[c] + beta[c];
+        }
+        Yantra::TensorKernels::fold_batch_norm(weights, bias, gamma, beta, mean, variance);
+        for (size_t c = 0; c < 2; ++c)
+            EXPECT_NEAR(weights[c * 2] * x[0] + weights[c * 2 + 1] * x[1] + bias[c], want[c], 1.0e-5F);
+
+        std::vector<float> uneven { 1, 2, 3 };
+        EXPECT_THROW(Yantra::TensorKernels::fold_batch_norm(uneven, {}, gamma, beta, mean, variance), std::invalid_argument);
+    }
+
+} // namespace
+} // namespace MayaFlux::Test

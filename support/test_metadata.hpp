@@ -39,7 +39,8 @@ enum class Capability : std::uint8_t {
     hubert_weights,
     process_exec,
     homebrew_paths,
-    pseudo_terminal
+    pseudo_terminal,
+    swiftf0_weights
 };
 
 template <Capability... Values>
