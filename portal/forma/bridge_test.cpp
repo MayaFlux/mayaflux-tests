@@ -891,4 +891,103 @@ MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, ADataWriteProcessorReceivesTheValue,
     EXPECT_TRUE(processor->has_pending());
 }
 
+// =============================================================================
+// Typed chain
+// =============================================================================
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, StagesRunInOrderOverAnyValueTypeAndWriteOnce, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+{
+    auto state = rig.add<std::string>(20, "a");
+    ASSERT_TRUE(rig.bridge.feed(state, [](const std::string& v) { return v.size() < 3 ? std::optional(v + "b") : std::nullopt; }));
+    ASSERT_TRUE(rig.bridge.feed(state, [](const std::string& v) { return std::optional(v.size() < 3 ? v + "c" : v); }));
+    const auto before = state->version;
+
+    rig.frames.tick();
+
+    EXPECT_EQ(state->value, "abc");
+    EXPECT_EQ(state->version, before + 1);
+
+    rig.frames.tick(3);
+    EXPECT_EQ(state->value, "abc");
+    EXPECT_EQ(state->version, before + 1);
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, ASinkHearsTheValueOnceThenOnlyOnChange, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+{
+    auto state = rig.add<double>(21, 2.0);
+    std::vector<double> heard;
+    rig.bridge.deliver(state, [&](const double& v) { heard.push_back(v); });
+
+    rig.frames.tick(3);
+    state->write(2.0);
+    rig.frames.tick();
+    state->write(5.0);
+    rig.frames.tick(2);
+
+    EXPECT_EQ(heard, (std::vector<double> { 2.0, 2.0, 5.0 }));
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, AStageMayReleaseItselfAndTheRestStillRun, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+{
+    auto state = rig.add<int>(22, 0);
+    auto once = std::make_shared<Forma::BindingHandle>();
+    *once = rig.bridge.feed(state, [this, once](const int& v) {
+        rig.bridge.release(*once);
+        return std::optional(v + 100);
+    });
+    rig.bridge.feed(state, [](const int& v) { return std::optional(v + 1); });
+
+    rig.frames.tick();
+    EXPECT_EQ(state->value, 101);
+    rig.frames.tick();
+    EXPECT_EQ(state->value, 102);
+    rig.bridge.release(*once);
+    rig.frames.tick();
+    EXPECT_EQ(state->value, 103);
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, ASinkAddedFromASinkStartsNextFrame, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+{
+    auto state = rig.add<int>(23, 7);
+    int inner = 0;
+    bool added = false;
+    rig.bridge.deliver(state, [&](const int&) {
+        if (!std::exchange(added, true))
+            rig.bridge.deliver(state, [&](const int&) { ++inner; });
+    });
+
+    rig.frames.tick();
+    EXPECT_EQ(inner, 0);
+    rig.frames.tick();
+    EXPECT_EQ(inner, 1);
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, UnbindDropsTheChainAndTheFloatBindingIsSeparate, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+{
+    auto state = rig.add<float>(24, 0.F);
+    rig.bridge.bind(rig.ref(24), std::function<float()>([] { return 1.F; }));
+    const auto handle = rig.bridge.feed(state, [](const float& v) { return std::optional(v + 10.F); });
+    rig.frames.tick();
+    EXPECT_GE(state->value, 1.F);
+
+    rig.bridge.unbind(rig.ref(24));
+    const float held = state->value;
+    rig.frames.tick(3);
+    rig.bridge.release(handle);
+
+    EXPECT_EQ(state->value, held);
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, AnUnregisteredStateBindsNothing, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+{
+    auto loose = std::make_shared<Forma::MappedState<int>>();
+    int calls = 0;
+
+    EXPECT_FALSE(rig.bridge.deliver(loose, [&](const int&) { ++calls; }));
+    EXPECT_FALSE(rig.bridge.feed(std::shared_ptr<Forma::MappedState<int>> {}, [](const int& v) { return std::optional(v); }));
+    rig.frames.tick();
+
+    EXPECT_EQ(calls, 0);
+}
+
 }

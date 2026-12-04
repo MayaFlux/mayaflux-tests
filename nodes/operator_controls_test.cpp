@@ -109,6 +109,18 @@ namespace {
 
 }
 
+TEST_F(PhysicsControlsTest, ReadBackSaysWhichMembersAreFlagsAndEnums)
+{
+    auto operation = std::make_shared<Nodes::Network::PhysicsOperator>();
+    const auto controls = operation->get();
+
+    EXPECT_EQ(controls.bonds_enabled.type()->id, std::type_index(typeid(bool)));
+    EXPECT_EQ(controls.spatial_interactions.type()->id, std::type_index(typeid(bool)));
+    EXPECT_EQ(controls.force_internal_dt.type()->id, std::type_index(typeid(bool)));
+    EXPECT_TRUE(controls.bounds_mode.type()->enumeration);
+    EXPECT_TRUE(controls.drag.type()->number);
+}
+
 TEST_F(PhysicsControlsTest, ANumberGravityIsAppliedOnce)
 {
     op.initialize(particles(1));

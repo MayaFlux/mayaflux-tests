@@ -277,4 +277,31 @@ TEST_F(FormaCollapsibleTest, AttachBeforePlaceDoesNothing)
     EXPECT_TRUE(layer->get(body)->visible);
 }
 
+// =============================================================================
+// reposition
+// =============================================================================
+
+TEST_F(FormaCollapsibleTest, ARepositionedHeaderTogglesWhereItNowIs)
+{
+    auto header = place_header(true);
+    const AABB2D to { .min = { -1.F, -1.F }, .max = { 0.F, -0.8F } };
+
+    header.reposition(to);
+    click(header_centre);
+    EXPECT_TRUE(header.open->value);
+    click({ -0.5F, -0.9F });
+    EXPECT_FALSE(header.open->value);
+
+    EXPECT_EQ(header.bounds().min, to.min);
+    EXPECT_EQ(header.bounds().max, to.max);
+}
+
+TEST_F(FormaCollapsibleTest, RepositionBeforePlaceDoesNothing)
+{
+    Forma::Collapsible header;
+    header.reposition({ .min = { 0.F, 0.F }, .max = { 1.F, 1.F } });
+
+    EXPECT_EQ(header.bounds().max, glm::vec2(0.F));
+}
+
 }

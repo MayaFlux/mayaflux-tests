@@ -314,4 +314,38 @@ TEST_F(FormaDropdownTest, TrackingMovesTheHeaderAndEveryRowWithThePanel)
     EXPECT_NEAR(surface->layer().get(rows.front())->bounds_hint->max.y, row_top + 0.2F, 1e-5F);
 }
 
+// =============================================================================
+// reposition
+// =============================================================================
+
+TEST_F(FormaDropdownTest, ARepositionedDropdownOpensUnderItsNewPlace)
+{
+    auto dropdown = place_dropdown(3);
+
+    dropdown.reposition({ .min = { -1.F, 0.F }, .max = { 0.F, 0.2F } });
+    click(header_centre);
+    EXPECT_FALSE(dropdown.open->value);
+    click({ -0.5F, 0.1F });
+    ASSERT_TRUE(dropdown.open->value);
+    click({ -0.5F, -0.3F });
+
+    EXPECT_EQ(dropdown.selected->value, 1U);
+    EXPECT_FALSE(dropdown.open->value);
+}
+
+TEST_F(FormaDropdownTest, ARepositionedScrollingListFollowsItsHeader)
+{
+    auto dropdown = Forma::Dropdown {}
+                        .options(labels(12))
+                        .max_visible(3)
+                        .place(*surface, cursor, -1.F, 1.F, 0.2F);
+
+    dropdown.reposition({ .min = { -1.F, 0.F }, .max = { 0.F, 0.2F } });
+    click({ -0.5F, 0.1F });
+    ASSERT_TRUE(dropdown.open->value);
+    click({ -0.5F, -0.5F });
+
+    EXPECT_EQ(dropdown.selected->value, 2U);
+}
+
 }

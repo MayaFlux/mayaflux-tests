@@ -1751,4 +1751,50 @@ TEST_F(FormaContextTest, AFocusedTextElementTakesEveryKey)
     source.unclaim(below);
 }
 
+// =============================================================================
+// unwire
+// =============================================================================
+
+TEST_F(FormaContextTest, UnwireDropsOwnCallbacksAndKeepsSubscriptions)
+{
+    const uint32_t id = whole();
+    int own = 0;
+    int heard = 0;
+    ctx->on_press(id, MouseButtons::Left, [&](uint32_t, glm::vec2) { ++own; });
+    Vruta::WindowEventFilter pressing(Core::WindowEventType::MOUSE_BUTTON_PRESSED);
+    pressing.button = MouseButtons::Left;
+    ASSERT_TRUE(ctx->subscribe(id, pressing, [&](uint32_t, const Core::WindowEvent&, glm::vec2) { ++heard; }));
+
+    ctx->unwire(id);
+    window->move_to_ndc({ 0.F, 0.F });
+    window->press(MouseButtons::Left);
+    window->release(MouseButtons::Left);
+
+    EXPECT_EQ(own, 0);
+    EXPECT_EQ(heard, 1);
+    EXPECT_EQ(ctx->focused(), id);
+}
+
+TEST_F(FormaContextTest, WiringAgainAfterUnwireFiresOnceAndAnUnknownIdIsHarmless)
+{
+    const uint32_t id = whole();
+    int first = 0;
+    int second = 0;
+    ctx->on_press(id, MouseButtons::Left, [&](uint32_t, glm::vec2) {
+        ++first;
+        ctx->unwire(id);
+        ctx->on_press(id, MouseButtons::Left, [&](uint32_t, glm::vec2) { ++second; });
+    });
+    ctx->unwire(9999);
+
+    window->move_to_ndc({ 0.F, 0.F });
+    for (int i = 0; i < 2; ++i) {
+        window->press(MouseButtons::Left);
+        window->release(MouseButtons::Left);
+    }
+
+    EXPECT_EQ(first, 1);
+    EXPECT_EQ(second, 1);
+}
+
 }

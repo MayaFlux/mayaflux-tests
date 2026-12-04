@@ -249,4 +249,23 @@ TEST_F(FormaColorPickerTest, TheWheelOverATrackedPickerScrollsThePanel)
     EXPECT_GT(panel.scroll->offset.y, 0.F);
 }
 
+// =============================================================================
+// reposition
+// =============================================================================
+
+TEST_F(FormaColorPickerTest, ARepositionedPickerPicksFromItsNewBox)
+{
+    auto picker = place_picker();
+    const Kinesis::AABB2D to { .min = { -1.F, -0.9F }, .max = { 0.F, -0.1F } };
+
+    picker.reposition(to);
+    click(square_point(0.5F, 0.5F));
+    expect_near(picker.color->value, { 1.F, 0.F, 0.F });
+
+    click({ -1.F + 0.25F * 0.62F, -0.9F + 0.75F * 0.8F });
+
+    expect_near(picker.hsv->value, { 0.F, 0.25F, 0.75F }, 0.02F);
+    EXPECT_EQ(picker.bounds().min, to.min);
+}
+
 }

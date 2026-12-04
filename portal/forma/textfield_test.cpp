@@ -1092,4 +1092,20 @@ TEST_F(FormaRowPixelDimsTest, ResizingTheWindowScalesTheDimensions)
     EXPECT_EQ(dims.y, 50U);
 }
 
+// =============================================================================
+// reposition
+// =============================================================================
+
+TEST_F(FormaTextFieldTest, ARepositionedFieldIsHitWhereItIsDrawn)
+{
+    auto field = make_field("hello");
+    const Kinesis::AABB2D to { .min = { -1.F, -1.F }, .max = { -0.5F, -0.7F } };
+
+    field.reposition(to);
+
+    EXPECT_EQ(layer->get(field.element_id)->bounds_hint->min, to.min);
+    EXPECT_EQ(layer->hit_test({ -0.75F, -0.85F }), std::optional<uint32_t> { field.element_id });
+    EXPECT_NE(layer->hit_test(k_field.min * 0.5F + k_field.max * 0.5F), std::optional<uint32_t> { field.element_id });
+}
+
 }

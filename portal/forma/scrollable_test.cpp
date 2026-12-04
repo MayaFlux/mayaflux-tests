@@ -536,4 +536,52 @@ TEST_F(FormaScrollableIndicatorTest, IndicatorBeforePlaceIsIgnored)
     EXPECT_EQ(state->version, version);
 }
 
+// =============================================================================
+// reposition and rebase
+// =============================================================================
+
+TEST_F(FormaScrollableTest, RepositionCarriesTrackedContentAndKeepsTheOffset)
+{
+    auto panel = make_panel();
+    const auto rows = add_rows(panel, 8, true);
+    panel.scroll_by(*layer, { 0.F, 0.3F });
+    const float offset = panel.scroll->offset.y;
+    ASSERT_GT(offset, 0.F);
+    const AABB2D before = *rows[2].drawn;
+
+    panel.reposition(*layer, k_viewport.translated({ 0.2F, -0.1F }));
+
+    EXPECT_FLOAT_EQ(panel.scroll->offset.y, offset);
+    EXPECT_NEAR(rows[2].drawn->min.x, before.min.x + 0.2F, 1e-5F);
+    EXPECT_NEAR(rows[2].drawn->max.y, before.max.y - 0.1F, 1e-5F);
+    EXPECT_EQ(panel.viewport_bounds.min, k_viewport.translated({ 0.2F, -0.1F }).min);
+}
+
+TEST_F(FormaScrollableTest, ATallerViewportClampsTheOffsetItCanNoLongerHold)
+{
+    auto panel = make_panel();
+    add_rows(panel, 6);
+    panel.scroll_by(*layer, { 0.F, 100.F });
+    ASSERT_GT(panel.scroll->offset.y, 0.F);
+
+    panel.reposition(*layer, { .min = { -0.5F, -1.5F }, .max = { 0.5F, 0.5F } });
+
+    EXPECT_FLOAT_EQ(panel.scroll->offset.y, 0.F);
+}
+
+TEST_F(FormaScrollableTest, RebaseMovesOneTrackedElementAndIgnoresAStranger)
+{
+    auto panel = make_panel();
+    const auto rows = add_rows(panel, 2);
+    const AABB2D untouched = *rows[1].drawn;
+    const AABB2D to { .min = { -0.4F, -0.4F }, .max = { 0.F, -0.2F } };
+
+    panel.rebase(*layer, rows[0].id, to);
+    panel.rebase(*layer, 9999, to);
+
+    EXPECT_EQ(rows[0].drawn->min, to.min);
+    EXPECT_EQ(rows[0].drawn->max, to.max);
+    EXPECT_EQ(rows[1].drawn->min, untouched.min);
+}
+
 }

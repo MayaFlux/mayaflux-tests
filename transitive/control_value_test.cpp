@@ -3,6 +3,7 @@
 
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Kinesis/VertexSampler.hpp"
+#include "MayaFlux/Nexus/Quantity.hpp"
 #include "MayaFlux/Transitive/Facet/ControlValueStore.hpp"
 #include "MayaFlux/Transitive/Facet/ControlValueText.hpp"
 
@@ -17,6 +18,11 @@ namespace {
         OFF,
         SOFT,
         HARD
+    };
+
+    enum class SlotFar : int {
+        LOW = 1000,
+        HIGH = 2000
     };
 
     struct SlotBox {
@@ -720,6 +726,77 @@ namespace {
 
         EXPECT_DOUBLE_EQ(slot.value(), 0.5);
         EXPECT_FALSE(slot.due());
+    }
+
+
+    TEST(ControlTypeTest, ASlotSaysWhatItWasGivenAndNothingWhenEmpty)
+    {
+        EXPECT_EQ(ControlValue().type(), nullptr);
+
+        const ControlValue flag(true);
+        const ControlValue mode(SlotMode::SOFT);
+        const ControlValue place(glm::vec3(1.0F));
+
+        EXPECT_EQ(flag.type()->id, std::type_index(typeid(bool)));
+        EXPECT_FALSE(flag.type()->number);
+        ASSERT_TRUE(mode.type()->enumeration);
+        ASSERT_EQ(mode.type()->names.size(), 3U);
+        EXPECT_EQ(mode.type()->names[2], "HARD");
+        EXPECT_EQ(mode.type()->values[2], 2.0);
+        EXPECT_EQ(place.type()->id, std::type_index(typeid(glm::vec3)));
+    }
+
+    TEST(ControlTypeTest, APlainNumberDoesNotRetypeABoolOrAnEnum)
+    {
+        ControlValue slot(SlotMode::OFF);
+
+        slot.assign(ControlValue(2.0));
+        EXPECT_TRUE(slot.type()->enumeration);
+        EXPECT_EQ(slot.value<SlotMode>(), SlotMode::HARD);
+
+        slot.observe(1);
+        EXPECT_TRUE(slot.type()->enumeration);
+
+        ControlValue flag(false);
+        flag.observe(1.0);
+        EXPECT_EQ(flag.type()->id, std::type_index(typeid(bool)));
+        EXPECT_TRUE(flag.value<bool>());
+    }
+
+    TEST(ControlTypeTest, AFlagOrAnEnumReplacesANumberAndAnotherWidthStartsAgain)
+    {
+        ControlValue slot(3.0);
+        slot.assign(ControlValue(SlotMode::SOFT));
+        EXPECT_TRUE(slot.type()->enumeration);
+
+        slot.assign(ControlValue(glm::vec2(1.0F)));
+        slot.assign(ControlValue(4.0));
+        EXPECT_TRUE(slot.type()->number);
+    }
+
+    TEST(ControlTypeTest, CopiesCarryTheTypeExactlyAndAClearDropsIt)
+    {
+        ControlValue number(1.0);
+        const ControlValue flag(true);
+
+        number = flag;
+        EXPECT_EQ(number.type()->id, std::type_index(typeid(bool)));
+
+        number = ControlValue(2.0);
+        EXPECT_TRUE(number.type()->number);
+
+        Nexus::Quantity slot(true);
+        slot.assign(Nexus::Quantity::unset());
+        EXPECT_EQ(slot.type(), nullptr);
+    }
+
+    TEST(ControlTypeTest, AnEnumThatCannotBeListedStillStoresAndSaysItIsOne)
+    {
+        const ControlValue far(SlotFar::HIGH);
+
+        EXPECT_TRUE(far.type()->enumeration);
+        EXPECT_TRUE(far.type()->names.empty());
+        EXPECT_EQ(far.value<SlotFar>(), SlotFar::HIGH);
     }
 
 }
