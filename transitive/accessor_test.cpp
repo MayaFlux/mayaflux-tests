@@ -15,7 +15,30 @@ MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta:
 
 namespace MayaFlux::Test {
 
+enum class Mark : uint8_t {
+    NONE = 0,
+    FIRST = 1,
+    SECOND = 2,
+    BOTH = 3,
+    THIRD = 4,
+};
+MF_BITMASK_OPERATORS(Mark)
+
+enum class Step : uint8_t {
+    LOW,
+    MIDDLE,
+    HIGH,
+};
+
 namespace {
+
+    template <typename T>
+    Accessor over(const std::shared_ptr<T>& value)
+    {
+        return accessor<T>(
+            [value]() -> std::optional<T> { return *value; },
+            [value](const T& next) { *value = next; }, "value");
+    }
 
     using Nodes::Network::PhysicsControls;
     using Nodes::Network::PhysicsOperator;
@@ -533,6 +556,83 @@ TEST(AccessorActionTest, AMethodRunsWhileItsObjectLivesAndNotAfter)
     EXPECT_FALSE(last.ready());
     EXPECT_FALSE(last.run());
     EXPECT_FALSE(AccessorAction {}.ready());
+}
+
+TEST(AccessorChoiceTest, FlagsOfferOnlySingleBitsAndCombineWhatIsChosen)
+{
+    auto value = std::make_shared<Mark>(Mark::NONE);
+    const Accessor marks = over(value);
+
+    const ControlType* type = marks.facets.get<ControlType>();
+    ASSERT_NE(type, nullptr);
+    EXPECT_TRUE(type->combines);
+    ASSERT_EQ(type->names.size(), 3U);
+    EXPECT_EQ(type->names[2], "THIRD");
+
+    EXPECT_EQ(marks.text(), "");
+    EXPECT_TRUE(marks.chosen()->empty());
+
+    EXPECT_TRUE(marks.assign(marks.from_chosen(std::vector<size_t> { 2, 0 })));
+    EXPECT_EQ(*value, Mark::FIRST | Mark::THIRD);
+    EXPECT_EQ(marks.text(), "FIRST THIRD");
+    EXPECT_EQ(*marks.chosen(), (std::vector<size_t> { 0, 2 }));
+
+    EXPECT_FALSE(marks.from_chosen(std::vector<size_t> { 3 }).has_value());
+    EXPECT_TRUE(marks.assign(marks.from_chosen(std::vector<size_t> {})));
+    EXPECT_EQ(*value, Mark::NONE);
+}
+
+TEST(AccessorChoiceTest, FlagsParseAnyOrderAndACombinedNameAndRefuseAnUnknownOne)
+{
+    auto value = std::make_shared<Mark>(Mark::NONE);
+    const Accessor marks = over(value);
+
+    EXPECT_TRUE(marks.parse("  THIRD \t FIRST "));
+    EXPECT_EQ(*value, Mark::FIRST | Mark::THIRD);
+
+    EXPECT_FALSE(marks.parse("SECOND FOURTH"));
+    EXPECT_EQ(*value, Mark::FIRST | Mark::THIRD);
+
+    EXPECT_TRUE(marks.parse("BOTH"));
+    EXPECT_EQ(marks.text(), "FIRST SECOND");
+
+    EXPECT_TRUE(marks.parse(""));
+    EXPECT_EQ(*value, Mark::NONE);
+}
+
+TEST(AccessorChoiceTest, ASequenceOfEnumeratorsKeepsItsOrderAndRepeats)
+{
+    auto value = std::make_shared<std::vector<Step>>();
+    const Accessor steps = over(value);
+
+    ASSERT_NE(steps.facets.get<ControlType>(), nullptr);
+    EXPECT_TRUE(steps.facets.get<ControlType>()->combines);
+    EXPECT_FALSE(steps.facets.get<ControlType>()->enumeration);
+
+    EXPECT_TRUE(steps.parse("HIGH LOW HIGH"));
+    EXPECT_EQ(*value, (std::vector<Step> { Step::HIGH, Step::LOW, Step::HIGH }));
+    EXPECT_EQ(steps.text(), "HIGH LOW HIGH");
+    EXPECT_EQ(*steps.chosen(), (std::vector<size_t> { 2, 0, 2 }));
+
+    EXPECT_FALSE(steps.parse("LOW HIGHEST"));
+    EXPECT_EQ(value->size(), 3U);
+
+    const auto made = safe_any_cast<std::vector<Step>>(steps.from_chosen(std::vector<size_t> { 1, 0 }));
+    ASSERT_TRUE(made.value.has_value());
+    EXPECT_EQ(*made.value, (std::vector<Step> { Step::MIDDLE, Step::LOW }));
+}
+
+TEST(AccessorChoiceTest, AReadOnlyOrAPlainValueOffersNothingToChoose)
+{
+    auto value = std::make_shared<std::vector<Step>>(1, Step::LOW);
+    Accessor steps = over(value);
+    steps.read_only();
+    EXPECT_TRUE(steps.chosen().has_value());
+    EXPECT_FALSE(steps.from_chosen(std::vector<size_t> { 1 }).has_value());
+
+    const Accessor step = over(std::make_shared<Step>(Step::LOW));
+    EXPECT_FALSE(step.facets.get<ControlType>()->combines);
+    EXPECT_FALSE(step.chosen().has_value());
 }
 
 }

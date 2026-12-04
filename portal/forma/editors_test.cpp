@@ -3,6 +3,7 @@
 
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/PitchAnalyzer.hpp"
+#include "MayaFlux/Yantra/Extractors/PhonemeExtractor.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Editors.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -12,14 +13,16 @@ namespace MayaFlux::Test {
 namespace Forma = Portal::Forma;
 using Yantra::EnergyAnalyzerConfig;
 using Yantra::EnergyMethod;
+using Yantra::PhonemeExtractorConfig;
+using Yantra::PhonemeFamily;
 using Yantra::PitchAnalyzerConfig;
 
 std::vector<Forma::Editor> by_type(const Accessor& accessor)
 {
     if (accessor.as<bool>())
         return { Forma::toggle_editor() };
-    if (accessor.facets.get<ControlType>())
-        return { Forma::dropdown_editor() };
+    if (const ControlType* type = accessor.facets.get<ControlType>())
+        return { type->combines ? Forma::choice_editor() : Forma::dropdown_editor() };
     return { Forma::text_editor() };
 }
 
@@ -71,6 +74,14 @@ protected:
         window->move_to_ndc(ndc);
         window->press(IO::MouseButtons::Left);
         window->release(IO::MouseButtons::Left);
+    }
+
+    glm::vec2 choice_point(const std::shared_ptr<Forma::Presented>& view, size_t index)
+    {
+        const auto box = row(view);
+        const float width = (1.F - box.max.x) / 4.F;
+        return { box.max.x + width * (static_cast<float>(index % 4) + 0.5F),
+            box.center().y - static_cast<float>(index / 4) * box.height() };
     }
 
     void tap(IO::Keys key)
@@ -181,6 +192,47 @@ TEST_F(FormaEditorsTest, AStageFedAfterwardsSeesAChosenEnumerator)
     ASSERT_FALSE(seen.empty());
     EXPECT_EQ(seen.back(), values[1]);
     EXPECT_EQ(static_cast<EnergyMethod>(config->method), values[1]);
+}
+
+TEST_F(FormaEditorsTest, EachChoiceIsPressedOnAndOffByItselfAcrossRows)
+{
+    auto config = std::make_shared<PhonemeExtractorConfig>();
+    auto view = show(member<&PhonemeExtractorConfig::families>(config));
+    const auto families = [&config] { return static_cast<PhonemeFamily>(config->families); };
+
+    click(choice_point(view, 1));
+    frames.tick(3);
+    click(choice_point(view, 4));
+    frames.tick(3);
+    EXPECT_EQ(families(), PhonemeFamily::STOP | PhonemeFamily::ASPIRATE);
+
+    click(choice_point(view, 1));
+    frames.tick(3);
+    EXPECT_EQ(families(), PhonemeFamily::ASPIRATE);
+
+    config->families = PhonemeFamily::VOWEL;
+    frames.tick(3);
+    click(choice_point(view, 1));
+    frames.tick(3);
+    EXPECT_EQ(families(), PhonemeFamily::VOWEL | PhonemeFamily::STOP);
+}
+
+TEST_F(FormaEditorsTest, ADropdownPlacesNothingForNamesThatCombine)
+{
+    auto config = std::make_shared<PhonemeExtractorConfig>();
+    const auto accessor = member<&PhonemeExtractorConfig::families>(config);
+
+    Forma::PresentOptions options;
+    options.editors = [](const Accessor&) { return std::vector<Forma::Editor> { Forma::dropdown_editor() }; };
+    const size_t before = surface->layer().size();
+    auto bare = Forma::present({ .name = "root", .values = { accessor } }, *surface, {});
+    frames.tick(2);
+    const size_t without = surface->layer().size() - before;
+    bare->close();
+
+    auto view = Forma::present({ .name = "root", .values = { accessor } }, *surface, std::move(options));
+    frames.tick(2);
+    EXPECT_EQ(surface->layer().size() - before, without);
 }
 
 TEST_F(FormaEditorsTest, ClosingTheViewRemovesEveryEditorsElements)
