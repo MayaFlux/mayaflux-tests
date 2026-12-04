@@ -183,13 +183,13 @@ namespace {
     TEST(KinesisSpectralPhaseVocoderTest, PitchShiftZeroIsCopy)
     {
         const auto src = discrete_spectral_sine(2048, 300.0);
-        EXPECT_EQ(D::pitch_shift_by_ratio(src, 1.0, 256, 64), src);
+        EXPECT_EQ(D::pitch_shift(src, 1.0, 256, 64), src);
     }
 
     TEST(KinesisSpectralPhaseVocoderTest, PitchShiftOctaveDoublesFrequency)
     {
         const auto src = discrete_spectral_sine(8000, 100.0);
-        const auto out = D::pitch_shift_by_ratio(src, 2.0, 512, 128);
+        const auto out = D::pitch_shift(src, 2.0, 512, 128);
 
         ASSERT_EQ(out.size(), src.size());
         const double ratio = static_cast<double>(zero_crossings(out))

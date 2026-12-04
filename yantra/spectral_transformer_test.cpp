@@ -66,7 +66,7 @@ namespace {
         case SpectralOperation::TIME_STRETCH:
             return D::phase_vocoder_stretch(src, cfg.stretch_factor, window, hop);
         case SpectralOperation::PITCH_SHIFT:
-            return D::pitch_shift_by_ratio(src, cfg.pitch_ratio, window, hop);
+            return D::pitch_shift(src, cfg.pitch_ratio, window, hop);
         case SpectralOperation::SPECTRAL_FILTER:
             return D::spectral_filter(src, cfg.low_freq, cfg.high_freq, cfg.sample_rate, window, hop);
         case SpectralOperation::HARMONIC_ENHANCE:
