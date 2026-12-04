@@ -1,0 +1,168 @@
+#include "../../support/forma_rig.hpp"
+#include "../../support/test_metadata.hpp"
+
+#include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
+#include "MayaFlux/Transitive/Facet/AccessorSources.hpp"
+#include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/ConfigView.hpp"
+
+MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+
+namespace MayaFlux::Test {
+namespace {
+
+    using Yantra::TemporalOperation;
+    using Yantra::TemporalTransformer;
+    using Yantra::TemporalTransformerConfig;
+    using Yantra::Common::ConfigView;
+
+    constexpr uint32_t k_wide = 900;
+    constexpr uint32_t k_tall = 360;
+
+    class ConfigViewTest : public FormaRigTest {
+    protected:
+        void SetUp() override
+        {
+            FormaRigTest::SetUp();
+            if (IsSkipped())
+                return;
+            target = Portal::Graphics::get_texture_manager().create_image_target({ .width = k_wide, .height = k_tall });
+            ASSERT_NE(target, nullptr);
+            surface = std::make_unique<Portal::Forma::Surface>(
+                Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }));
+            operation = std::make_shared<TemporalTransformer<>>();
+            view = std::make_shared<ConfigView>(*surface, config(operation),
+                std::vector<Yantra::Common::ConfigAction> { { .name = "apply", .run = [this] { ++applied; } } });
+            view->build({ .min = { -0.98F, -0.98F }, .max = { 0.98F, 0.98F } });
+            step();
+        }
+
+        void TearDown() override
+        {
+            if (view)
+                view->clear();
+            view.reset();
+            surface.reset();
+            target.reset();
+            FormaRigTest::TearDown();
+        }
+
+        void step()
+        {
+            for (int i = 0; i < 3; ++i) {
+                frames.tick(1);
+                view->follow();
+            }
+        }
+
+        static std::pair<double, double> pixel(glm::vec2 at)
+        {
+            return { (at.x + 1.0) * 0.5 * k_wide, (1.0 - at.y) * 0.5 * k_tall };
+        }
+
+        void drag(std::pair<double, double> from, std::pair<double, double> to)
+        {
+            auto& ctx = surface->ctx();
+            ctx.feed_move(from.first, from.second);
+            ctx.feed_press(from.first, from.second, IO::MouseButtons::Left);
+            ctx.feed_move(to.first, to.second);
+            ctx.feed_release(to.first, to.second, IO::MouseButtons::Left);
+            step();
+        }
+
+        void click(std::string_view part)
+        {
+            const auto box = view->area(part);
+            ASSERT_TRUE(box) << part;
+            drag(pixel(box->center()), pixel(box->center()));
+        }
+
+        /** Move down the list until a row is on screen. */
+        void reveal(const std::string& name)
+        {
+            for (int i = 0; i < 40 && !view->area("row " + name); ++i) {
+                click("down");
+            }
+            ASSERT_TRUE(view->area("row " + name)) << name;
+        }
+
+        [[nodiscard]] TemporalTransformerConfig held() const { return operation->template config<TemporalTransformerConfig>(); }
+
+        std::shared_ptr<Portal::Graphics::ImageTarget> target;
+        std::unique_ptr<Portal::Forma::Surface> surface;
+        std::shared_ptr<TemporalTransformer<>> operation;
+        std::shared_ptr<ConfigView> view;
+        int applied { 0 };
+    };
+
+    TEST_F(ConfigViewTest, OnlyTheRowsThatFitAreMadeAndTheRestAreScrolledTo)
+    {
+        EXPECT_TRUE(view->area("row strategy"));
+        EXPECT_FALSE(view->area("row confidence_threshold"));
+        EXPECT_TRUE(view->area("down"));
+
+        reveal("confidence_threshold");
+        EXPECT_FALSE(view->area("row strategy"));
+        click("up");
+        click("up");
+        click("up");
+        EXPECT_TRUE(view->area("row strategy"));
+    }
+
+    TEST_F(ConfigViewTest, AnEnumIsChosenFromAllItsNamesOnTheStage)
+    {
+        reveal("operation");
+        click("row operation");
+        EXPECT_EQ(view->selected().substr(view->selected().rfind('/') + 1), "operation");
+        click("stage DELAY");
+        EXPECT_EQ(static_cast<TemporalOperation>(held().operation), TemporalOperation::DELAY);
+    }
+
+    TEST_F(ConfigViewTest, ANumberIsScrubbedDoubledAndPutBack)
+    {
+        reveal("stretch_factor");
+        click("row stretch_factor");
+        const auto pad = view->area("stage scrub");
+        ASSERT_TRUE(pad);
+        const auto from = pixel(pad->center());
+        drag(from, { from.first + 100.0, from.second });
+        EXPECT_NEAR(held().stretch_factor, 1.4, 0.02);
+
+        click("stage reset");
+        EXPECT_DOUBLE_EQ(held().stretch_factor, 1.0);
+        click("stage double");
+        EXPECT_DOUBLE_EQ(held().stretch_factor, 2.0);
+
+        const auto row = view->area("row stretch_factor");
+        ASSERT_TRUE(row);
+        const auto start = pixel(row->center());
+        drag(start, { start.first - 50.0, start.second });
+        EXPECT_NEAR(held().stretch_factor, 1.6, 0.02);
+    }
+
+    TEST_F(ConfigViewTest, AWholeUnsignedNumberStaysWholeAndNotBelowZero)
+    {
+        reveal("delay_samples");
+        click("row delay_samples");
+        const auto pad = view->area("stage scrub");
+        ASSERT_TRUE(pad);
+        const auto from = pixel(pad->center());
+        drag(from, { from.first - 400.0, from.second });
+        EXPECT_EQ(held().delay_samples, 0U);
+    }
+
+    TEST_F(ConfigViewTest, APressFlipsABoolAndAnActionRuns)
+    {
+        reveal("use_cubic");
+        click("row use_cubic");
+        EXPECT_TRUE(held().use_cubic);
+        click("stage off");
+        EXPECT_FALSE(held().use_cubic);
+
+        click("action apply");
+        EXPECT_EQ(applied, 1);
+    }
+
+} // namespace
+} // namespace MayaFlux::Test
