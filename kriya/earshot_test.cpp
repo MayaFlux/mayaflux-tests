@@ -8,6 +8,7 @@
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kakshya/Source/StreamSlice.hpp"
 #include "MayaFlux/Kriya/Earshot.hpp"
+#include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
 #include "MayaFlux/Yantra/ComputePipeline.hpp"
 #include "MayaFlux/Yantra/Data/DataIO.hpp"
 
@@ -128,6 +129,51 @@ namespace {
 
         int runs {};
     };
+
+    /** Takes the heard stream itself. */
+    struct Contained {
+        using input_type = Yantra::ContainerIO;
+
+        bool submit(const input_type& input)
+        {
+            streams.push_back(std::dynamic_pointer_cast<Kakshya::DynamicSoundStream>(input.data));
+            records.push_back(input.facets.get(Kriya::heard_from));
+            return true;
+        }
+        [[nodiscard]] bool ready() const { return true; }
+        std::optional<int> collect() { return 0; }
+
+        std::vector<std::shared_ptr<Kakshya::DynamicSoundStream>> streams;
+        std::vector<std::shared_ptr<Kakshya::DynamicSoundStream>> records;
+    };
+
+    /** Takes what was heard as regions of its stream. */
+    struct Regioned {
+        using input_type = Yantra::RegionGroupIO;
+
+        bool submit(const input_type& input)
+        {
+            covered.push_back(spans_of(input.data));
+            frames_held.push_back(input.get_container() ? input.get_container()->get_num_frames() : 0);
+            return true;
+        }
+        [[nodiscard]] bool ready() const { return true; }
+        std::optional<int> collect() { return 0; }
+
+        std::vector<Stretches> covered;
+        std::vector<uint64_t> frames_held;
+    };
+
+    std::vector<double> samples_in(const std::shared_ptr<Kakshya::DynamicSoundStream>& stream, uint32_t channel = 0)
+    {
+        std::vector<double> out(stream->get_num_frames());
+        stream->get_channel_frames(std::span<double>(out), channel, 0);
+        return out;
+    }
+
+    static_assert(Kriya::EarshotConsumer<Contained>);
+    static_assert(Kriya::EarshotConsumer<Regioned>);
+    static_assert(Kriya::EarshotConsumer<Yantra::ContainerEnergyAnalyzer>);
 
     static_assert(Kriya::SubmittableConsumer<Stepped>);
     static_assert(Kriya::BlockingConsumer<Blocking>);
@@ -601,6 +647,199 @@ namespace {
 
         EXPECT_EQ(processed, (std::vector<double> { 9.0 }));
         EXPECT_EQ(chained, (std::vector<double> { 9.0 }));
+    }
+
+    TEST_F(EarshotTest, EveryFormOfADeliveryIsTheSameStreamOfExactlyWhatWasHeard)
+    {
+        const auto kept = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+        const auto contained = std::make_shared<Contained>();
+        const auto regioned = std::make_shared<Regioned>();
+        std::vector<std::shared_ptr<Kakshya::DynamicSoundStream>> handled;
+        std::vector<std::shared_ptr<Kakshya::DynamicSoundStream>> beside;
+        std::vector<Stretches> at;
+
+        earshot->record_to(kept);
+        earshot->hook(contained, [&](int, const Kakshya::RegionGroup&, const std::shared_ptr<Kakshya::DynamicSoundStream>& stream) {
+            beside.push_back(stream);
+        });
+        earshot->hook(regioned, [](int) { });
+        earshot->on_heard([&](const std::shared_ptr<Kakshya::DynamicSoundStream>& stream, const Kakshya::RegionGroup& where) {
+            handled.push_back(stream);
+            at.push_back(spans_of(where));
+        });
+        start();
+
+        hear(5.0);
+        frame(3);
+
+        ASSERT_EQ(contained->streams.size(), 1U);
+        ASSERT_EQ(handled.size(), 1U);
+        ASSERT_EQ(regioned->covered.size(), 1U);
+        const auto stream = contained->streams.front();
+        ASSERT_TRUE(stream);
+        EXPECT_EQ(stream, handled.front());
+        EXPECT_EQ(beside, handled);
+        EXPECT_EQ(stream->get_sample_rate(), 48000U);
+        EXPECT_EQ(samples_in(stream), std::vector<double>(block(), 5.0));
+        EXPECT_EQ(contained->records.front(), kept);
+        EXPECT_EQ(regioned->covered.front(), (Stretches { { 0, block() } }));
+        EXPECT_EQ(regioned->frames_held.front(), block());
+
+        ASSERT_EQ(at.front().size(), 1U);
+        std::vector<double> back(block());
+        kept->get_channel_frames(std::span<double>(back), 0, at.front().front().first);
+        EXPECT_EQ(back, samples_in(stream));
+    }
+
+    TEST_F(EarshotTest, SampleConsumersAreGivenTheContainerAndAContainerAnalyzerRuns)
+    {
+        struct Looking {
+            using input_type = Input;
+            double apply_operation(const input_type& input)
+            {
+                const auto container = input.get_container();
+                return container ? static_cast<double>(container->get_num_frames()) : -1.0;
+            }
+        };
+        std::vector<double> seen;
+        size_t analyzed = 0;
+        earshot->hook(std::make_shared<Looking>(), [&](double frames) { seen.push_back(frames); });
+        earshot->hook(std::make_shared<Yantra::ContainerEnergyAnalyzer>(), [&](const auto&) { ++analyzed; });
+        start();
+
+        hear(1.0);
+        for (int i = 0; i < 2000 && (seen.empty() || analyzed == 0); ++i) {
+            frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        EXPECT_EQ(seen, (std::vector<double> { static_cast<double>(block()) }));
+        EXPECT_EQ(analyzed, 1U);
+    }
+
+    TEST_F(EarshotTest, EveryCutKeepsItsOwnRecordAndSpansArriveAsStreams)
+    {
+        const size_t size = block();
+        const auto live = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+        const auto sliced = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+        bool open = true;
+        std::vector<std::vector<double>> spans;
+
+        earshot->capture().until_condition([&open] { return open; });
+        static_cast<void>(earshot->capture(1, Kakshya::StreamSlice::from_frame_range(ramp(8 * size), 2 * size, 4 * size - 1)));
+        earshot->record_to(live);
+        earshot->record_to(sliced, 0, 1);
+        earshot->on_span([&](const std::shared_ptr<Kakshya::DynamicSoundStream>& stream, const Kakshya::RegionGroup&) {
+            spans.push_back(samples_in(stream));
+        });
+        EXPECT_THROW(earshot->record_to(live, 0, 2), std::invalid_argument);
+        EXPECT_EQ(earshot->record(1), sliced);
+        EXPECT_FALSE(earshot->record(2));
+        start();
+
+        hear(1.0);
+        hear(2.0);
+        open = false;
+        hear(3.0);
+        frame(4);
+
+        ASSERT_EQ(spans.size(), 1U);
+        EXPECT_EQ(spans.front().size(), 2 * size);
+        EXPECT_GE(live->get_write_head(0), 3 * size);
+        const auto sliced_heard = samples_in(sliced);
+        EXPECT_NE(std::ranges::find(sliced_heard, static_cast<double>(2 * size)), sliced_heard.end());
+        EXPECT_EQ(std::ranges::find(sliced_heard, 3.0), sliced_heard.end());
+    }
+
+    TEST_F(EarshotTest, ASliceCutSaysItWasHeardFromTheStreamItReads)
+    {
+        const size_t size = block();
+        const auto stream = ramp(8 * size);
+        const auto consumer = std::make_shared<Contained>();
+        static_cast<void>(earshot->capture(1, Kakshya::StreamSlice::from_frame_range(stream, 0, 2 * size - 1)));
+        earshot->record_to(std::make_shared<Kakshya::DynamicSoundStream>(48000, 1), 0, 1);
+        earshot->hook(consumer, [](int) { }, 1);
+        start();
+
+        hear(-1.0);
+        frame(3);
+
+        ASSERT_FALSE(consumer->records.empty());
+        EXPECT_EQ(consumer->records.front(), stream);
+    }
+
+    TEST_F(EarshotTest, SeveralSourcesAreHeardAsChannelsOfOneStreamUnderOneCondition)
+    {
+        const auto other = std::make_shared<Buffers::AudioBuffer>(1);
+        earshot = std::make_shared<Earshot>(manager, frames.scheduler,
+            std::vector<std::shared_ptr<Buffers::AudioBuffer>> { source, other });
+        const auto kept = std::make_shared<Kakshya::DynamicSoundStream>(48000, 3);
+        const auto consumer = std::make_shared<Contained>();
+        std::vector<Stretches> at;
+        std::vector<uint32_t> last_channels;
+        bool open = true;
+        int asked = 0;
+
+        earshot->capture().until_condition([&] {
+            ++asked;
+            return open;
+        });
+        EXPECT_EQ(earshot->channels(), 2U);
+        EXPECT_THROW(earshot->record_to(kept, 2), std::invalid_argument);
+        earshot->record_to(kept, 1);
+        earshot->hook(consumer, [&](int, const Kakshya::RegionGroup& from) {
+            at.push_back(spans_of(from));
+            last_channels.push_back(static_cast<uint32_t>(from.regions.front().end_coordinates[1]));
+        });
+        start();
+
+        const int before = asked;
+        std::ranges::fill(other->get_data(), -4.0);
+        hear(4.0);
+        EXPECT_EQ(asked, before + 1);
+        frame(3);
+
+        ASSERT_FALSE(consumer->streams.empty());
+        const auto stream = consumer->streams.back();
+        ASSERT_EQ(stream->get_num_channels(), 2U);
+        EXPECT_EQ(samples_in(stream, 0), std::vector<double>(block(), 4.0));
+        EXPECT_EQ(samples_in(stream, 1), std::vector<double>(block(), -4.0));
+        EXPECT_EQ(last_channels.back(), 2U);
+
+        std::vector<double> back(block());
+        kept->get_channel_frames(std::span<double>(back), 2, at.back().front().first);
+        EXPECT_EQ(back, std::vector<double>(block(), -4.0));
+    }
+
+    TEST_F(EarshotTest, ASliceOfAMultichannelStreamIsHeardInEveryChannelOrTheOneItNames)
+    {
+        const size_t size = block();
+        const std::vector<double> left(4 * size, 1.0);
+        const std::vector<double> right(4 * size, 2.0);
+        const auto stereo = std::make_shared<Kakshya::DynamicSoundStream>(48000, 2);
+        stereo->write_frames(std::vector<std::span<const double>> { left, right }, 0);
+
+        const auto both = std::make_shared<Contained>();
+        const auto one = std::make_shared<Contained>();
+        static_cast<void>(earshot->capture(1, Kakshya::StreamSlice::from_stream(stereo)));
+        static_cast<void>(earshot->capture(2, Kakshya::StreamSlice::from_stream(stereo).with_source_channel(1)));
+        earshot->hook(both, [](int) { }, 1);
+        earshot->hook(one, [](int) { }, 2);
+        EXPECT_EQ(earshot->channels(1), 2U);
+        EXPECT_EQ(earshot->channels(2), 1U);
+        EXPECT_THROW(static_cast<void>(earshot->slice(1, 2)), std::invalid_argument);
+        start();
+
+        hear(0.0);
+        frame(3);
+
+        ASSERT_FALSE(both->streams.empty());
+        ASSERT_FALSE(one->streams.empty());
+        ASSERT_EQ(both->streams.front()->get_num_channels(), 2U);
+        EXPECT_EQ(samples_in(both->streams.front(), 0).front(), 1.0);
+        EXPECT_EQ(samples_in(both->streams.front(), 1).front(), 2.0);
+        EXPECT_EQ(one->streams.front()->get_num_channels(), 1U);
+        EXPECT_EQ(samples_in(one->streams.front()).front(), 2.0);
     }
 
 } // namespace
