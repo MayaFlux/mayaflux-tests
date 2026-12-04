@@ -638,7 +638,7 @@ TEST_F(FormaManifestSurfaceTest, AnElementPlacesTheFunctionsFormWithTheStateTheD
 
     const Forma::Element* fader = layer.get(placed->at("f").element);
     ASSERT_NE(fader, nullptr);
-    expect_bounds(*fader, { -0.02F, -0.1F }, { 0.02F, 0.1F });
+    expect_bounds(*fader, { -0.5F, -0.1F }, { 0.5F, 0.1F });
 }
 
 TEST_F(FormaManifestSurfaceTest, AnElementsLayerAttributesApplyThroughTheLayer)

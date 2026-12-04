@@ -189,9 +189,12 @@ TEST_P(FormaFaderValueTest, HorizontalHandleTravelsTrackMinusOneHandle)
     const Rendered r = render(form, v);
 
     ASSERT_TRUE(r.element.bounds_hint.has_value());
+    form_factory_expect_near(*r.element.bounds_hint, k_bounds);
+    const auto verts = decode<MeshVertex>(r.bytes);
+    ASSERT_EQ(verts.size(), 16U);
     const float expected_x = k_bounds.min.x + v * (k_bounds.width() - handle_w);
-    form_factory_expect_near(*r.element.bounds_hint,
-        AABB2D { .min = { expected_x, k_bounds.min.y }, .max = { expected_x + handle_w, k_bounds.max.y } });
+    EXPECT_NEAR(verts[12].position.x, expected_x, k_eps);
+    EXPECT_NEAR(verts[15].position.x, expected_x + handle_w, k_eps);
 }
 
 TEST_P(FormaFaderValueTest, HorizontalGeometryFitsDeclaredCapacity)
@@ -213,7 +216,11 @@ TEST_P(FormaFaderValueTest, HorizontalProjectionInvertsHandlePlacement)
 
     const Rendered r = render(form, v);
 
-    EXPECT_NEAR(project(r.element.bounds_hint->center()), v, 1e-4F);
+    const auto verts = decode<MeshVertex>(r.bytes);
+    ASSERT_EQ(verts.size(), 16U);
+    const glm::vec2 handle_center =
+        0.5F * (glm::vec2(verts[12].position) + glm::vec2(verts[15].position));
+    EXPECT_NEAR(project(handle_center), v, 1e-4F);
 }
 
 TEST_P(FormaFaderValueTest, HorizontalTrackIsTheCentreBandOfTheBounds)
@@ -240,9 +247,12 @@ TEST_P(FormaFaderValueTest, VerticalHandleTravelsTrackMinusOneHandle)
     const Rendered r = render(form, v);
 
     ASSERT_TRUE(r.element.bounds_hint.has_value());
+    form_factory_expect_near(*r.element.bounds_hint, k_bounds);
+    const auto verts = decode<MeshVertex>(r.bytes);
+    ASSERT_EQ(verts.size(), 16U);
     const float expected_y = k_bounds.min.y + v * (k_bounds.height() - handle_h);
-    form_factory_expect_near(*r.element.bounds_hint,
-        AABB2D { .min = { k_bounds.min.x, expected_y }, .max = { k_bounds.max.x, expected_y + handle_h } });
+    EXPECT_NEAR(verts[12].position.y, expected_y, k_eps);
+    EXPECT_NEAR(verts[15].position.y, expected_y + handle_h, k_eps);
 }
 
 TEST_P(FormaFaderValueTest, VerticalProjectionInvertsHandlePlacement)
@@ -254,7 +264,11 @@ TEST_P(FormaFaderValueTest, VerticalProjectionInvertsHandlePlacement)
 
     const Rendered r = render(form, v);
 
-    EXPECT_NEAR(project(r.element.bounds_hint->center()), v, 1e-4F);
+    const auto verts = decode<MeshVertex>(r.bytes);
+    ASSERT_EQ(verts.size(), 16U);
+    const glm::vec2 handle_center =
+        0.5F * (glm::vec2(verts[12].position) + glm::vec2(verts[15].position));
+    EXPECT_NEAR(project(handle_center), v, 1e-4F);
     EXPECT_EQ(r.bytes.size(), 16 * sizeof(MeshVertex));
     EXPECT_LE(r.bytes.size(), form.capacity);
 }
@@ -282,10 +296,12 @@ TEST(FormaFaderTest, ValuesOutsideUnitRangeAreNotClampedByTheGeometry)
 
     const Rendered over = render(form, 2.F);
 
-    EXPECT_GT(over.element.bounds_hint->max.x, k_bounds.max.x);
+    const auto verts = decode<MeshVertex>(over.bytes);
+    ASSERT_EQ(verts.size(), 16U);
+    EXPECT_GT(verts[15].position.x, k_bounds.max.x);
 }
 
-TEST(FormaFaderTest, HandleHitRegionDefersToItsBoundsHint)
+TEST(FormaFaderTest, TrackHitRegionDefersToItsBoundsHint)
 {
     const auto form = Geo::horizontal_fader(k_bounds, 0.1F);
     Forma::Element el;

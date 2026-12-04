@@ -17,17 +17,16 @@ namespace {
     struct FaderRig {
         Forma::Layer layer;
         Forma::Mapped<float> mapped;
+        glm::vec2 shift {};
 
         FaderRig()
         {
-            auto form = Forma::Geometry::horizontal_fader(k_track, k_handle);
+            auto form = Forma::Geometry::horizontal_fader(
+                k_track, k_handle, {}, {}, [this] { return shift; });
             auto buffer = std::make_shared<Buffers::FormaBuffer>(form.capacity, form.topology);
             mapped = Forma::make_mapped<float>(0.F, form.geometry, std::move(buffer));
             mapped.element.id = layer.add(mapped.element);
         }
-
-        [[nodiscard]] glm::vec2 handle_centre() const { return mapped.element.bounds_hint->center(); }
-        [[nodiscard]] glm::vec2 layer_handle_centre() const { return layer.get(mapped.element.id)->bounds_hint->center(); }
     };
 
 }
@@ -119,45 +118,53 @@ TEST(FormaMappedTest, SyncWithoutABufferStillRunsTheGeometry)
     EXPECT_EQ(rig.mapped.last_version, rig.mapped.state->version);
 }
 
-TEST(FormaMappedTest, SyncWithALayerPublishesTheHandleBoundsAndContains)
+TEST(FormaMappedTest, SyncWithALayerPublishesTheTrackBoundsAndContains)
 {
     FaderRig rig;
 
     rig.mapped.sync(&rig.layer);
 
     ASSERT_TRUE(rig.layer.get(rig.mapped.element.id)->bounds_hint.has_value());
-    EXPECT_EQ(rig.layer_handle_centre(), rig.handle_centre());
-    EXPECT_EQ(rig.layer.hit_test(rig.handle_centre()), rig.mapped.element.id);
+    const auto& bounds = *rig.layer.get(rig.mapped.element.id)->bounds_hint;
+    EXPECT_EQ(bounds.min, k_track.min);
+    EXPECT_EQ(bounds.max, k_track.max);
+    EXPECT_EQ(rig.layer.hit_test({ 0.7F, 0.F }), rig.mapped.element.id);
 }
 
-TEST(FormaMappedTest, SyncWithALayerMovesTheHitRegionWithTheHandle)
+TEST(FormaMappedTest, SyncWithALayerKeepsTheTrackHittableAsTheHandleMoves)
 {
     FaderRig rig;
     rig.mapped.sync(&rig.layer);
-    const glm::vec2 before = rig.handle_centre();
 
     rig.mapped.state->write(1.F);
     rig.mapped.sync(&rig.layer);
-    const glm::vec2 after = rig.handle_centre();
 
-    ASSERT_GT(after.x, before.x + 1.F);
-    EXPECT_EQ(rig.layer.hit_test(after), rig.mapped.element.id);
-    EXPECT_FALSE(rig.layer.hit_test(before).has_value());
+    const auto& bounds = *rig.layer.get(rig.mapped.element.id)->bounds_hint;
+    EXPECT_EQ(bounds.min, k_track.min);
+    EXPECT_EQ(bounds.max, k_track.max);
+    EXPECT_EQ(rig.layer.hit_test({ -0.7F, 0.F }), rig.mapped.element.id);
+    EXPECT_EQ(rig.layer.hit_test({ 0.7F, 0.F }), rig.mapped.element.id);
 }
 
 TEST(FormaMappedTest, SyncWithoutALayerLeavesTheLayerCopyAtItsFirstPosition)
 {
     FaderRig rig;
     rig.mapped.sync(&rig.layer);
-    const glm::vec2 first = rig.handle_centre();
+    const auto first = *rig.layer.get(rig.mapped.element.id)->bounds_hint;
 
+    rig.shift = { 1.F, 0.F };
     rig.mapped.state->write(1.F);
     rig.mapped.sync();
 
-    EXPECT_GT(rig.handle_centre().x, first.x + 1.F);
-    EXPECT_EQ(rig.layer_handle_centre(), first);
-    EXPECT_FALSE(rig.layer.hit_test(rig.handle_centre()).has_value());
-    EXPECT_EQ(rig.layer.hit_test(first), rig.mapped.element.id);
+    ASSERT_TRUE(rig.mapped.element.bounds_hint.has_value());
+    const auto shifted = *rig.mapped.element.bounds_hint;
+    EXPECT_EQ(shifted.min, first.min + rig.shift);
+    EXPECT_EQ(shifted.max, first.max + rig.shift);
+    const auto& layer_bounds = *rig.layer.get(rig.mapped.element.id)->bounds_hint;
+    EXPECT_EQ(layer_bounds.min, first.min);
+    EXPECT_EQ(layer_bounds.max, first.max);
+    EXPECT_FALSE(rig.layer.hit_test({ 1.5F, 0.F }).has_value());
+    EXPECT_EQ(rig.layer.hit_test(first.center()), rig.mapped.element.id);
 }
 
 TEST(FormaMappedTest, SyncPublishesAContainsPredicateWhenTheGeometrySetsOne)

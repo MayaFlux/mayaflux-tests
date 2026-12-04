@@ -188,6 +188,34 @@ TEST_F(FormaArrangedTest, AFormIsMadeAgainForItsBoxAndStillInteracts)
     EXPECT_NEAR(fader.mapped.state->value, 0.75F, 0.03F);
 }
 
+TEST_F(FormaArrangedTest, ATrackPressJumpsAHorizontalFaderWithoutDragging)
+{
+    auto fader = Forma::arranged_form<float>(
+        *surface, [](const Kinesis::AABB2D& box) { return Forma::Geometry::horizontal_fader(box, 0.02F); },
+        0.F, { .size = { 0.F, 0.2F } });
+    auto root = Forma::Arranged::group(Forma::column(), { fader.node });
+    root->arrange(k_area);
+
+    const auto box = *surface->layer().get(fader.mapped.element.id)->bounds_hint;
+    click({ box.max.x - 0.05F, box.center().y });
+
+    EXPECT_GT(fader.mapped.state->value, 0.9F);
+}
+
+TEST_F(FormaArrangedTest, ATrackPressJumpsAVerticalFaderWithoutDragging)
+{
+    auto fader = Forma::arranged_form<float>(
+        *surface, [](const Kinesis::AABB2D& box) { return Forma::Geometry::vertical_fader(box, 0.02F); },
+        0.F, { .size = { 0.F, 0.4F } });
+    auto root = Forma::Arranged::group(Forma::column(), { fader.node });
+    root->arrange(k_area);
+
+    const auto box = *surface->layer().get(fader.mapped.element.id)->bounds_hint;
+    click({ box.center().x, box.max.y - 0.02F });
+
+    EXPECT_GT(fader.mapped.state->value, 0.9F);
+}
+
 TEST_F(FormaArrangedTest, AFollowedTreeResolvesPixelClaimsAgainAfterAResize)
 {
     const uint32_t a = add_element();
