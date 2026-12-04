@@ -68,6 +68,23 @@ namespace {
         EXPECT_GT(amplitude_at(out, 1440.0), 4.0 * amplitude_at(out, 2160.0));
     }
 
+    TEST(PitchSynchronousTest, ATargetMovesOnlyPitchedStretchesThatAskForOne)
+    {
+        const auto source = vowel(120.0, 1440.0);
+        const std::vector<double> frequencies { 120.0, 120.0 };
+        const auto by_ratio = pitch_synchronous_overlap_add(source, k_ends, frequencies, k_psola_rate, 1.5, 1.0);
+
+        const std::vector<double> wanted { 180.0, 180.0 };
+        EXPECT_EQ(pitch_synchronous_overlap_add(source, k_ends, frequencies, k_psola_rate, 1.0, 1.0, wanted), by_ratio);
+
+        const std::vector<double> none { 0.0, 0.0 };
+        EXPECT_EQ(pitch_synchronous_overlap_add(source, k_ends, frequencies, k_psola_rate, 1.5, 1.0, none), by_ratio);
+
+        const std::vector<double> unpitched { 0.0, 0.0 };
+        EXPECT_EQ(pitch_synchronous_overlap_add(source, k_ends, unpitched, k_psola_rate, 1.0, 1.0, wanted),
+            pitch_synchronous_overlap_add(source, k_ends, unpitched, k_psola_rate, 1.0, 1.0));
+    }
+
     TEST(PitchSynchronousTest, StretchingKeepsThePitchAndChangesTheLength)
     {
         const auto source = vowel(150.0, 900.0);

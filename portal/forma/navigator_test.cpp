@@ -78,6 +78,23 @@ TEST_F(FormaNavigatorTest, ADragSelectsTheSameContentInEitherDirection)
     expect_stretch(navigator.selection()->up, 2.5, 7.5);
 }
 
+TEST_F(FormaNavigatorTest, ANamedButtonSelectsAndLeavesTheLeftOneFree)
+{
+    Forma::NavigatorOptions options;
+    options.select_button = IO::MouseButtons::Right;
+    auto navigator = attach(add(-0.5F, -0.5F, 0.5F, 0.5F), -0.5F, 0.5F, options);
+
+    drag({ -0.25F, -0.25F }, { 0.25F, 0.25F });
+    EXPECT_FALSE(navigator.selection().has_value());
+
+    drag({ -0.25F, -0.25F }, { 0.25F, 0.25F }, IO::MouseButtons::Right);
+    ASSERT_TRUE(navigator.selection().has_value());
+    expect_stretch(navigator.selection()->across, 25.0, 75.0);
+
+    drag({ 0.0F, 0.0F }, { 0.1F, 0.1F });
+    EXPECT_TRUE(navigator.selection().has_value());
+}
+
 TEST_F(FormaNavigatorTest, ADragThatLeavesTheElementStopsAtTheEndsOfTheContent)
 {
     auto navigator = attach(add(-0.5F, -0.5F, 0.5F, 0.5F), -0.5F, 0.5F);
