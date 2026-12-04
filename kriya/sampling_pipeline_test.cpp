@@ -198,6 +198,23 @@ namespace {
         }
     }
 
+    TEST_F(SamplingPipelineTest, AMappedVoiceSaysHowFarIntoItsMapItIs)
+    {
+        auto& rig = make_rig();
+        EXPECT_FALSE(rig.sampler->map_elapsed(0));
+
+        auto slice = rig.sampler->slice_from_stream();
+        rig.sampler->play(0, slice);
+        tick(2);
+        EXPECT_EQ(rig.sampler->map_elapsed(0), 0U);
+
+        slice.with_time_map(MayaFlux::Kinesis::TimeMaps::linear(0.0, 16.0, 1.0));
+        slice.looping = true;
+        rig.sampler->play(0, slice);
+        tick(3);
+        EXPECT_EQ(rig.sampler->map_elapsed(0), 3 * block);
+    }
+
     TEST_F(SamplingPipelineTest, AOneShotVoiceFallsSilentAndDeactivatesAtTheEnd)
     {
         auto& rig = make_rig();

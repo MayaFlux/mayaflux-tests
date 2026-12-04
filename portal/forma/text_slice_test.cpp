@@ -450,7 +450,7 @@ TEST_F(FormaTextSliceTest, TextRowsOfABatchAreSlicesOfOneBuffer)
     EXPECT_EQ(batch->slice_count(), 2U);
 }
 
-TEST_F(FormaTextSliceTest, ATextFieldDrawsItsCaretInTheSliceOfItsGlyphs)
+TEST_F(FormaTextSliceTest, ATextFieldDrawsItsCaretOnlyWhileFocusedInTheSliceOfItsGlyphs)
 {
     auto buffer = text_buffer();
     auto params = std::make_shared<Portal::Text::PressParams>(params_for());
@@ -458,11 +458,20 @@ TEST_F(FormaTextSliceTest, ATextFieldDrawsItsCaretInTheSliceOfItsGlyphs)
     Forma::TextField field;
     field.place(Forma::FormaTarget(buffer), *surface, k_region, params, "hi");
 
+    EXPECT_EQ(vertex_count(buffer), 12U);
+    field.set_text("no");
+    EXPECT_EQ(vertex_count(buffer), 12U);
+
+    ASSERT_TRUE(surface->ctx().set_focus(field.element_id));
     EXPECT_EQ(vertex_count(buffer), 18U);
 
     field.reposition({ .min = { -0.4F, -0.3F }, .max = { 0.6F, 0.1F } });
-
     EXPECT_EQ(vertex_count(buffer), 18U);
+
+    surface->ctx().clear_focus();
+    EXPECT_EQ(vertex_count(buffer), 12U);
+    field.reposition(k_region);
+    EXPECT_EQ(vertex_count(buffer), 12U);
 }
 
 namespace {
