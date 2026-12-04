@@ -15,6 +15,7 @@
 #include "MayaFlux/Buffers/Forma/FormaBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "MayaFlux/Core/GlobalInputConfig.hpp"
 #include "MayaFlux/Core/Windowing/WindowManager.hpp"
 #include "MayaFlux/Kriya/Awaiters/BroadcastAwaiter.hpp"
 #include "MayaFlux/Kriya/Awaiters/GetPromise.hpp"
@@ -171,6 +172,18 @@ TEST_F(FormaWindowApiTest, ASurfaceFromAWindowDescriptionOpensItAndTakesElements
 // =============================================================================
 // Inspect windows
 // =============================================================================
+
+TEST_F(FormaWindowApiTest, ADescribedStructIsInspectedWithNothingRegistered)
+{
+    auto config = std::make_shared<Core::GlobalInputConfig>();
+
+    auto view = Forma::inspect(config, "DescribedInspect");
+
+    ASSERT_NE(view, nullptr);
+    expect_window("DescribedInspect");
+    EXPECT_NE(view->tree().find(FacetMember<&Core::HIDBackendInfo::enabled>::id()), nullptr);
+    EXPECT_TRUE(view->header().has_value());
+}
 
 TEST_F(FormaWindowApiTest, InspectNodeGraphOpensOneWindowAndReusesIt)
 {

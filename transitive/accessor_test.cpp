@@ -35,6 +35,21 @@ namespace {
         [[nodiscard]] Controls get() const { return store.snapshot<Controls>(); }
     };
 
+    struct CountingHost {
+        using Controls = StoreBloomTuning;
+        ControlValueStore<ControlValue> store;
+        Controls& live = store.declare<Controls>();
+        mutable int reads {};
+
+        void set(const Controls& incoming) { store.merge(incoming); }
+
+        [[nodiscard]] Controls get() const
+        {
+            ++reads;
+            return store.snapshot<Controls>();
+        }
+    };
+
     Accessor* named(AccessorTree& tree, std::string_view name)
     {
         for (auto& value : tree.values) {
@@ -286,6 +301,93 @@ TEST(AccessorConfigTest, AnEditKeepsTheOtherMembers)
 
     EXPECT_EQ(energy->config<Yantra::EnergyAnalyzerConfig>().window_size, 4096U);
     EXPECT_EQ(energy->config<Yantra::EnergyAnalyzerConfig>().hop_size, 77U);
+}
+
+TEST(AccessorContainerTest, ASequenceOfStructsOpensAndReportsItsShape)
+{
+    auto config = std::make_shared<Core::GlobalInputConfig>();
+    config->hid.filters.resize(1);
+    AccessorTree tree = members(config);
+
+    AccessorTree* filters = tree.subtree(FacetMember<&Core::HIDBackendInfo::filters>::id());
+    ASSERT_NE(filters, nullptr);
+    ASSERT_EQ(filters->trees.size(), 1U);
+    EXPECT_EQ(filters->trees[0].name, "[0]");
+    EXPECT_FALSE(filters->stale());
+
+    Accessor* vendor = filters->find(FacetMember<&Core::HIDDeviceFilter::vendor_id>::id());
+    ASSERT_NE(vendor, nullptr);
+    EXPECT_TRUE(vendor->parse("1234"));
+    EXPECT_EQ(config->hid.filters[0].vendor_id, 1234);
+
+    config->hid.filters.resize(64);
+    EXPECT_TRUE(filters->stale());
+    EXPECT_TRUE(vendor->parse("7"));
+    EXPECT_EQ(config->hid.filters[0].vendor_id, 7);
+
+    const AccessorTree again = filters->remake();
+    EXPECT_EQ(again.trees.size(), 64U);
+
+    config->hid.filters.clear();
+    EXPECT_TRUE(vendor->text().empty());
+    EXPECT_TRUE(vendor->parse("9"));
+    EXPECT_TRUE(config->hid.filters.empty());
+}
+
+TEST(AccessorContainerTest, TheTreeKeepsNothingAlive)
+{
+    auto config = std::make_shared<Core::GlobalInputConfig>();
+    config->hid.filters.resize(2);
+    AccessorTree tree = members(config);
+    const std::weak_ptr<Core::GlobalInputConfig> watched = config;
+    config.reset();
+
+    EXPECT_TRUE(watched.expired());
+    AccessorTree* filters = tree.subtree(FacetMember<&Core::HIDBackendInfo::filters>::id());
+    ASSERT_NE(filters, nullptr);
+    EXPECT_TRUE(filters->stale());
+    EXPECT_TRUE(filters->remake().trees.empty());
+}
+
+TEST(AccessorSnapshotTest, ARefreshedHostIsReadOnceForAllItsMembers)
+{
+    auto host = std::make_shared<CountingHost>();
+    host->set({ .rate = ControlValue(1.0), .angle = ControlValue(2.0) });
+    AccessorTree tree = controls(host);
+    host->reads = 0;
+
+    tree.refresh();
+    for (int i = 0; i < 3; ++i) {
+        for (const auto& value : tree.values)
+            static_cast<void>(value.text());
+    }
+    EXPECT_EQ(host->reads, 1);
+
+    host->set({ .rate = ControlValue(5.0) });
+    EXPECT_EQ(named(tree, "rate")->text(), "1");
+    tree.refresh();
+    EXPECT_EQ(named(tree, "rate")->text(), "5");
+
+    tree.release();
+    host->set({ .rate = ControlValue(8.0) });
+    EXPECT_EQ(named(tree, "rate")->text(), "8");
+}
+
+TEST(AccessorControlSourceTest, AnyFunctionIsASourceAndAValueDropsIt)
+{
+    auto level = std::make_shared<double>(0.25);
+    auto physics = std::make_shared<PhysicsOperator>();
+    physics->set({ .drag = Nodes::Network::Control::reading<double>([level] { return *level; }) });
+
+    Nodes::Network::Control slot = physics->get().drag;
+    ASSERT_TRUE(slot.sourced());
+    *level = 0.75;
+    slot.refresh();
+    EXPECT_EQ(slot.pending<double>(), 0.75);
+    EXPECT_FALSE(slot.pending<glm::vec3>().has_value());
+
+    physics->set({ .drag = 0.1 });
+    EXPECT_FALSE(physics->get().drag.sourced());
 }
 
 }

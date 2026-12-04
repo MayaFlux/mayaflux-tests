@@ -1,6 +1,7 @@
 #include "../../support/forma_rig.hpp"
 #include "../../support/test_metadata.hpp"
 
+#include "MayaFlux/Core/GlobalInputConfig.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Present.hpp"
 
@@ -324,6 +325,43 @@ TEST_F(FormaPresentTest, AnEmptyTreeIsOneHeader)
     auto view = show({});
 
     ASSERT_TRUE(view->header().has_value());
+    view->close();
+    EXPECT_EQ(surface->layer().size(), before);
+}
+
+TEST_F(FormaPresentTest, AGrowingContainerIsRebuiltWhereItStandsAndStaysOpen)
+{
+    auto config = std::make_shared<Core::GlobalInputConfig>();
+    config->hid.filters.resize(1);
+    Forma::PresentOptions options;
+    options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    options.row_pixels = 10.F;
+    options.open = [](const AccessorTree&, uint32_t) { return true; };
+    const size_t before = surface->layer().size();
+    auto view = Forma::present(members(config), *surface, options);
+    frames.tick(2);
+
+    const void* const filters = FacetMember<&Core::HIDBackendInfo::filters>::id();
+    const void* const enabled = FacetMember<&Core::HIDBackendInfo::enabled>::id();
+    const auto kept = view->value<bool>(enabled);
+    const size_t with_one = surface->layer().size();
+    const uint32_t header = *view->header(filters);
+
+    config->hid.filters.resize(2);
+    frames.tick(3);
+
+    EXPECT_NE(*view->header(filters), header);
+    EXPECT_TRUE(element(*view->header(filters))->visible);
+    EXPECT_GT(surface->layer().size(), with_one);
+    EXPECT_EQ(view->value<bool>(enabled), kept);
+    const auto& rebuilt = *view->tree().subtree(filters);
+    ASSERT_EQ(rebuilt.trees.size(), 2U);
+    EXPECT_TRUE(view->row(rebuilt.trees[1].values.front()).has_value());
+
+    config->hid.filters.clear();
+    frames.tick(3);
+    EXPECT_TRUE(view->tree().subtree(filters)->trees.empty());
+
     view->close();
     EXPECT_EQ(surface->layer().size(), before);
 }

@@ -4,6 +4,10 @@
 #include "../../support/frame_scheduler.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
+#include "MayaFlux/Core/GlobalInputConfig.hpp"
+#include "MayaFlux/Portal/Forma/ControlSource.hpp"
+#include "MayaFlux/Portal/Forma/Mirrored.hpp"
+#include "MayaFlux/Transitive/Facet/Accessor.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Forma/FormaBuffer.hpp"
@@ -1052,6 +1056,72 @@ MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, AMirrorOfNothingReadableWritesOnlyWh
     rig.frames.tick(2);
 
     EXPECT_EQ(written, (std::vector<int> { 7 }));
+}
+
+// =============================================================================
+// Mirrored trees and control sources
+// =============================================================================
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, AMirroredTreeNeedsNoLayerAndFollowsBothWays, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+{
+    auto config = std::make_shared<Core::GlobalInputConfig>();
+    auto mirrored = rig.bridge.mirror(members(config));
+    const auto enabled = mirrored->value<bool>(FacetMember<&Core::HIDBackendInfo::enabled>::id());
+    ASSERT_NE(enabled, nullptr);
+    EXPECT_EQ(mirrored->value<int>(FacetMember<&Core::HIDBackendInfo::enabled>::id()), nullptr);
+
+    config->hid.enabled = true;
+    rig.frames.tick(2);
+    EXPECT_TRUE(enabled->value);
+
+    enabled->write(false);
+    rig.frames.tick(2);
+    EXPECT_FALSE(config->hid.enabled);
+
+    mirrored->close();
+    mirrored->close();
+    config->hid.enabled = true;
+    rig.frames.tick(2);
+    EXPECT_FALSE(enabled->value);
+    EXPECT_EQ(mirrored->value<bool>(FacetMember<&Core::HIDBackendInfo::enabled>::id()), nullptr);
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, AMirroredContainerIsRemadeAndItsOldValuesLetGo, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+{
+    auto config = std::make_shared<Core::GlobalInputConfig>();
+    config->hid.filters.resize(1);
+    auto mirrored = rig.bridge.mirror(members(config));
+    int reshaped = 0;
+    mirrored->on_reshape([&](AccessorTree&) { ++reshaped; });
+    const auto old = mirrored->value<std::optional<uint16_t>>(FacetMember<&Core::HIDDeviceFilter::vendor_id>::id());
+    ASSERT_NE(old, nullptr);
+
+    config->hid.filters.resize(3);
+    rig.frames.tick(2);
+    EXPECT_EQ(reshaped, 1);
+    EXPECT_EQ(mirrored->tree().subtree(FacetMember<&Core::HIDBackendInfo::filters>::id())->trees.size(), 3U);
+
+    old->write(std::optional<uint16_t>(55));
+    rig.frames.tick(2);
+    EXPECT_FALSE(config->hid.filters[0].vendor_id.has_value());
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, AStateDrivesAControlThroughItsOwnCopy, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+{
+    auto state = std::make_shared<Forma::MappedState<double>>();
+    state->write(0.5);
+    rig.bridge.attach(state);
+    Nodes::Network::Control control = Forma::control_source(rig.bridge, state);
+
+    EXPECT_TRUE(control.sourced());
+    EXPECT_EQ(control.pending<double>(), 0.5);
+    rig.frames.tick();
+    state->write(0.9);
+    control.refresh();
+    EXPECT_EQ(control.pending<double>(), 0.5);
+    rig.frames.tick();
+    control.refresh();
+    EXPECT_EQ(control.pending<double>(), 0.9);
 }
 
 }
