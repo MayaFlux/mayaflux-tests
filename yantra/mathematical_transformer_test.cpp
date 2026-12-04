@@ -1,3 +1,4 @@
+#include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kinesis/Discrete/Transform.hpp"
 #include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
 #include "transformer_helpers.hpp"
@@ -372,4 +373,30 @@ namespace {
     }
 
 }
+
+TEST(TransformerCarryTest, WhatTravelsWithTheDataSurvivesAChainOfTransforms)
+{
+    const Facet<int> origin {};
+    auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+
+    MathematicalTransformerConfig config;
+    config.gain_factor = 2.0;
+    MathematicalTransformer<> first(config);
+    MathematicalTransformer<> second(config);
+
+    Yantra::Datum<std::vector<Kakshya::DataVariant>> input { std::vector<Kakshya::DataVariant> { std::vector<double> { 1.0, 2.0 } } };
+    input.set_container(stream);
+    input.facets.set(origin, 7);
+    input.metadata["take"] = std::string("one");
+
+    const auto result = second.apply_operation(first.apply_operation(input));
+
+    EXPECT_EQ(std::get<std::vector<double>>(result.data.front()), (std::vector<double> { 4.0, 8.0 }));
+    ASSERT_NE(result.facets.get(origin), nullptr);
+    EXPECT_EQ(*result.facets.get(origin), 7);
+    EXPECT_EQ(result.get_container(), stream);
+    ASSERT_TRUE(result.metadata.contains("take"));
+    EXPECT_EQ(safe_any_cast_or_default<std::string>(result.metadata.at("take"), ""), "one");
+}
+
 }
