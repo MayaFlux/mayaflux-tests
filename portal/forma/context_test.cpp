@@ -1797,4 +1797,47 @@ TEST_F(FormaContextTest, WiringAgainAfterUnwireFiresOnceAndAnUnknownIdIsHarmless
     EXPECT_EQ(second, 1);
 }
 
+// =============================================================================
+// Key callbacks that remove themselves
+// =============================================================================
+
+TEST_F(FormaContextTest, AKeyCallbackThatUnbindsItsElementStaysAliveWhileItRuns)
+{
+    for (const auto event : { Core::WindowEventType::KEY_PRESSED, Core::WindowEventType::KEY_RELEASED,
+             Core::WindowEventType::KEY_REPEAT }) {
+        const uint32_t id = whole();
+        auto token = std::make_shared<int>(0);
+        const std::weak_ptr<int> watched = token;
+        bool alive = false;
+        bool ran = false;
+
+        Forma::Context* const context = ctx.get();
+        auto callback = [token = std::move(token), context, &watched, &alive, &ran](uint32_t element) {
+            const std::weak_ptr<int>* const weak = &watched;
+            bool* const survived = &alive;
+            ran = true;
+            context->unbind(element);
+            *survived = !weak->expired();
+        };
+        if (event == Core::WindowEventType::KEY_PRESSED) {
+            ctx->on_press(id, Keys::A, std::move(callback));
+        } else if (event == Core::WindowEventType::KEY_RELEASED) {
+            ctx->on_release(id, Keys::A, std::move(callback));
+        } else {
+            ctx->on_held(id, Keys::A, std::move(callback));
+        }
+
+        focus(id, { 0.F, 0.F });
+        window->key_down(Keys::A);
+        if (event == Core::WindowEventType::KEY_REPEAT)
+            window->key_repeat(Keys::A);
+        window->key_up(Keys::A);
+
+        EXPECT_TRUE(ran) << static_cast<int>(event);
+        EXPECT_TRUE(alive) << static_cast<int>(event);
+        EXPECT_TRUE(watched.expired()) << static_cast<int>(event);
+        layer->remove(id);
+    }
+}
+
 }

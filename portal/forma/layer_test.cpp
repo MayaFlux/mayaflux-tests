@@ -989,4 +989,46 @@ TEST(FormaLayerPickTest, AViewSeenEdgeOnHitsNothingFlatButLeavesMappedElements)
     EXPECT_FALSE(layer.local_point(flat, { 0.5F, 0.F }).has_value());
 }
 
+// =============================================================================
+// Ownership
+// =============================================================================
+
+TEST(FormaLayerOwnershipTest, AnOwnedElementGoesWithItsOwnerAndNothingElseFollows)
+{
+    Forma::Layer layer;
+    const uint32_t owner = layer.add(Forma::Element {}).id();
+    const uint32_t owned = layer.add(Forma::Element {}).id();
+    const uint32_t related = layer.add(Forma::Element {}).id();
+    const uint32_t deeper = layer.add(Forma::Element {}).id();
+    ASSERT_TRUE(layer.own(owner, owned));
+    ASSERT_TRUE(layer.relate(owned, related));
+    ASSERT_TRUE(layer.own(related, deeper));
+
+    layer.set_visible(owner, false);
+    EXPECT_TRUE(layer.get(owned)->visible);
+    EXPECT_EQ(layer.closure(owner), (std::vector<uint32_t> { owner }));
+    EXPECT_EQ(layer.lifetime(owner).size(), 4U);
+
+    EXPECT_TRUE(layer.remove(owner));
+    EXPECT_EQ(layer.size(), 0U);
+}
+
+TEST(FormaLayerOwnershipTest, RefusedDisownedAndRemovedEdgesLeaveNothingBehind)
+{
+    Forma::Layer layer;
+    const uint32_t a = layer.add(Forma::Element {}).id();
+    const uint32_t b = layer.add(Forma::Element {}).id();
+
+    EXPECT_FALSE(layer.own(a, a));
+    EXPECT_FALSE(layer.own(a, 99));
+    EXPECT_FALSE(layer.disown(a, b));
+    ASSERT_TRUE(layer.own(a, b));
+    EXPECT_TRUE(layer.own(b, a));
+    EXPECT_EQ(layer.lifetime(a).size(), 2U);
+    EXPECT_TRUE(layer.disown(b, a));
+    EXPECT_TRUE(layer.disown(a, b));
+    EXPECT_TRUE(layer.remove(a));
+    EXPECT_NE(layer.get(b), nullptr);
+}
+
 }

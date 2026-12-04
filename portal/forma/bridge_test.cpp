@@ -990,4 +990,68 @@ MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, AnUnregisteredStateBindsNothing, (::
     EXPECT_EQ(calls, 0);
 }
 
+// =============================================================================
+// attach and mirror
+// =============================================================================
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, AttachedStatesNeedNoElementAndKeepApart, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+{
+    auto first = std::make_shared<Forma::MappedState<int>>();
+    auto second = std::make_shared<Forma::MappedState<int>>();
+    rig.bridge.attach(layer, first);
+    rig.bridge.attach(layer, second);
+    ASSERT_TRUE(rig.bridge.feed(first, [](const int& v) { return std::optional(v + 1); }));
+    ASSERT_TRUE(rig.bridge.feed(second, [](const int& v) { return std::optional(v + 10); }));
+
+    rig.frames.tick();
+    EXPECT_EQ(first->value, 1);
+    EXPECT_EQ(second->value, 10);
+
+    rig.bridge.unbind(first);
+    rig.frames.tick();
+    EXPECT_EQ(first->value, 1);
+    EXPECT_EQ(second->value, 20);
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, AMirrorTakesReadsWritesChangesAndDoesNotEcho, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+{
+    auto state = std::make_shared<Forma::MappedState<double>>();
+    rig.bridge.attach(layer, state);
+    auto held = std::make_shared<double>(3.0);
+    int writes = 0;
+    const auto handles = rig.bridge.mirror(state,
+        { .read = [held]() -> std::optional<double> { return *held; },
+            .write = [&](const double&) { ++writes; } });
+    EXPECT_TRUE(handles[0]);
+    EXPECT_TRUE(handles[1]);
+    EXPECT_EQ(state->value, 3.0);
+
+    rig.frames.tick(2);
+    *held = 4.0;
+    rig.frames.tick(2);
+    EXPECT_EQ(state->value, 4.0);
+    EXPECT_EQ(writes, 0);
+
+    state->write(5.0);
+    rig.frames.tick(3);
+    EXPECT_EQ(writes, 1);
+    EXPECT_EQ(state->value, 5.0);
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBridgeTest, AMirrorOfNothingReadableWritesOnlyWhatChanges, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+{
+    auto state = std::make_shared<Forma::MappedState<int>>();
+    rig.bridge.attach(layer, state);
+    std::vector<int> written;
+    const auto handles = rig.bridge.mirror(state, { .write = [&](const int& v) { written.push_back(v); } });
+
+    EXPECT_FALSE(handles[0]);
+    rig.frames.tick(2);
+    EXPECT_TRUE(written.empty());
+    state->write(7);
+    rig.frames.tick(2);
+
+    EXPECT_EQ(written, (std::vector<int> { 7 }));
+}
+
 }

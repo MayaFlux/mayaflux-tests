@@ -154,6 +154,21 @@ private:
 };
 
 // =============================================================================
+// Surfaces from a window description
+// =============================================================================
+
+TEST_F(FormaWindowApiTest, ASurfaceFromAWindowDescriptionOpensItAndTakesElements)
+{
+    auto surface = Forma::create_surface(
+        Core::WindowCreateInfo { .title = "FormaDescribed", .width = 320, .height = 200 }, "described");
+    auto window = expect_window("FormaDescribed");
+
+    EXPECT_EQ(surface.window(), window);
+    EXPECT_FALSE(window->should_close());
+    EXPECT_NE(surface.layer().add(Forma::Element {}).id(), 0U);
+}
+
+// =============================================================================
 // Inspect windows
 // =============================================================================
 

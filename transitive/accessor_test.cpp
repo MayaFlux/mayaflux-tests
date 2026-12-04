@@ -1,0 +1,291 @@
+#include "gtest/gtest.h"
+#include "../support/test_metadata.hpp"
+
+#include "MayaFlux/Core/GlobalInputConfig.hpp"
+#include "MayaFlux/Nodes/Conduit/Constant.hpp"
+#include "MayaFlux/Nodes/Network/Operators/PhysicsOperator.hpp"
+#include "MayaFlux/Transitive/Facet/AccessorSources.hpp"
+#include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/PitchAnalyzer.hpp"
+
+#include "control_store_fixtures.hpp"
+
+MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+
+namespace MayaFlux::Test {
+
+namespace {
+
+    using Nodes::Network::PhysicsControls;
+    using Nodes::Network::PhysicsOperator;
+    using PitchConfig = Yantra::PitchAnalyzerConfig;
+
+    struct AccessorHost {
+        using Controls = StoreMixedTuning;
+        ControlValueStore<ControlValue> store;
+        Controls& live = store.declare<Controls>();
+        int writes {};
+
+        void set(const Controls& incoming)
+        {
+            ++writes;
+            store.merge(incoming);
+        }
+
+        [[nodiscard]] Controls get() const { return store.snapshot<Controls>(); }
+    };
+
+    Accessor* named(AccessorTree& tree, std::string_view name)
+    {
+        for (auto& value : tree.values) {
+            if (value.name == name)
+                return &value;
+        }
+        return nullptr;
+    }
+
+}
+
+TEST(AccessorMemberTest, NameAndKeyComeFromThePointer)
+{
+    auto config = std::make_shared<PitchConfig>();
+    const Accessor low = member<&PitchConfig::min_frequency>(config);
+
+    EXPECT_EQ(low.name, "min_frequency");
+    EXPECT_EQ(low.key, FacetMember<&PitchConfig::min_frequency>::id());
+    EXPECT_EQ(low.as<float>(), nullptr);
+    ASSERT_NE(low.as<double>(), nullptr);
+    low.as<double>()->write(80.0);
+    EXPECT_EQ(config->min_frequency, 80.0);
+}
+
+TEST(AccessorMemberTest, AGoneObjectIsNeitherReadNorWritten)
+{
+    auto config = std::make_shared<PitchConfig>();
+    const Accessor refine = member<&PitchConfig::refine>(config);
+    const std::weak_ptr<PitchConfig> watched = config;
+    config.reset();
+
+    EXPECT_TRUE(watched.expired());
+    EXPECT_FALSE(refine.as<bool>()->read().has_value());
+    EXPECT_TRUE(refine.text().empty());
+    refine.as<bool>()->write(true);
+}
+
+TEST(AccessorMemberTest, BadTextChangesNothing)
+{
+    auto config = std::make_shared<PitchConfig>();
+    const Accessor low = member<&PitchConfig::min_frequency>(config);
+    const double before = config->min_frequency;
+
+    EXPECT_FALSE(low.parse("12 hz"));
+    EXPECT_FALSE(low.parse(""));
+    EXPECT_FALSE(low.parse("1 2"));
+    EXPECT_EQ(config->min_frequency, before);
+    EXPECT_TRUE(low.parse("55.5"));
+    EXPECT_EQ(low.text(), "55.5");
+}
+
+TEST(AccessorMemberTest, ReadOnlyLosesTheWriteAndKeepsTheRead)
+{
+    auto config = std::make_shared<PitchConfig>();
+    Accessor low = member<&PitchConfig::min_frequency>(config);
+    low.read_only().read_only();
+
+    EXPECT_FALSE(low.writable());
+    EXPECT_FALSE(low.parse("10"));
+    ASSERT_NE(low.as<double>(), nullptr);
+    EXPECT_FALSE(low.as<double>()->write);
+    EXPECT_TRUE(low.as<double>()->read().has_value());
+}
+
+TEST(AccessorMembersTest, NoMemberIsLeftOutAndNestedStructsBecomeTrees)
+{
+    auto config = std::make_shared<Core::GlobalInputConfig>();
+    AccessorTree tree = members(config);
+    ASSERT_FALSE(tree.trees.empty());
+
+    Accessor* enabled = tree.find(FacetMember<&Core::HIDBackendInfo::enabled>::id());
+    ASSERT_NE(enabled, nullptr);
+    enabled->as<bool>()->write(true);
+    EXPECT_TRUE(config->hid.enabled);
+
+    const std::weak_ptr<Core::GlobalInputConfig> watched = config;
+    config.reset();
+    EXPECT_TRUE(watched.expired());
+    EXPECT_FALSE(enabled->as<bool>()->read().has_value());
+}
+
+TEST(AccessorTreeTest, EqualKeysAreToldApartByTheTreeTheySitIn)
+{
+    auto config = std::make_shared<Core::GlobalInputConfig>();
+    AccessorTree both { .trees = { members(config), members(std::make_shared<Core::GlobalInputConfig>()) } };
+    static constexpr char left = 0;
+    static constexpr char right = 0;
+    both.trees[0].key = &left;
+    both.trees[1].key = &right;
+    const void* const enabled = FacetMember<&Core::HIDBackendInfo::enabled>::id();
+
+    ASSERT_NE(both.subtree(&right), nullptr);
+    EXPECT_NE(both.subtree(&left)->find(enabled), both.subtree(&right)->find(enabled));
+    EXPECT_EQ(both.subtree(nullptr), nullptr);
+
+    AccessorTree* hid = both.trees[0].subtree(FacetMember<&Core::GlobalInputConfig::hid>::id());
+    ASSERT_NE(hid, nullptr);
+    EXPECT_NE(hid->find(enabled), nullptr);
+}
+
+TEST(AccessorMembersTest, AnEnumByteIsAnAccessorOfItsEnum)
+{
+    auto config = std::make_shared<Yantra::EnergyAnalyzerConfig>();
+    AccessorTree tree = members(config);
+    Accessor* method = tree.find(FacetMember<&Yantra::EnergyAnalyzerConfig::method>::id());
+
+    ASSERT_NE(method, nullptr);
+    ASSERT_NE(method->as<Yantra::EnergyMethod>(), nullptr);
+    method->as<Yantra::EnergyMethod>()->write(Yantra::EnergyMethod::PEAK);
+    EXPECT_EQ(method->text(), "PEAK");
+    EXPECT_TRUE(method->parse("RMS"));
+    EXPECT_EQ(static_cast<Yantra::EnergyMethod>(config->method), Yantra::EnergyMethod::RMS);
+}
+
+TEST(AccessorFacetTest, AnAbsentEntryReadsNothingUntilWritten)
+{
+    const Facet<double> weight { 0.5 };
+    auto bag = std::make_shared<Facets>();
+    const Accessor entry = facet(bag, weight, "weight");
+
+    EXPECT_FALSE(entry.as<double>()->read().has_value());
+    entry.as<double>()->write(2.0);
+    ASSERT_NE(bag->get(weight), nullptr);
+    EXPECT_EQ(*bag->get(weight), 2.0);
+    EXPECT_EQ(entry.key, weight.id());
+}
+
+TEST(AccessorControlTest, AWriteTouchesOnlyItsMember)
+{
+    auto host = std::make_shared<AccessorHost>();
+    host->set({ .label = ControlSnapshot<std::string>("kept") });
+    const Accessor gain = control<&StoreMixedTuning::gain, double>(host);
+
+    EXPECT_EQ(gain.name, "gain");
+    EXPECT_FALSE(gain.as<double>()->read().has_value());
+    gain.as<double>()->write(0.25);
+
+    EXPECT_EQ(host->get().gain.value(), 0.25);
+    EXPECT_EQ(*host->get().label.value(), "kept");
+}
+
+TEST(AccessorControlTest, ASnapshotCarriesItsTypeAndASlotOfAnotherWidthReadsNothing)
+{
+    auto host = std::make_shared<AccessorHost>();
+    const Accessor label = control<&StoreMixedTuning::label>(host);
+    const Accessor wide = control<&StoreMixedTuning::gain, glm::vec3>(host);
+
+    ASSERT_NE(label.as<std::string>(), nullptr);
+    label.as<std::string>()->write("named");
+    host->set({ .gain = ControlValue(2.0) });
+
+    EXPECT_EQ(label.text(), "named");
+    EXPECT_FALSE(wide.as<glm::vec3>()->read().has_value());
+}
+
+TEST(AccessorControlTest, AValueNeverOverwritesABoundSourceAndTheSlotItselfCanBeAssigned)
+{
+    auto physics = std::make_shared<PhysicsOperator>();
+    auto source = std::make_shared<Nodes::Constant>(0.5);
+    const Accessor slot = control<&PhysicsControls::drag, Nodes::Network::Control>(physics);
+    const Accessor value = control<&PhysicsControls::drag, double>(physics);
+
+    slot.as<Nodes::Network::Control>()->write(Nodes::Network::Control(source));
+    ASSERT_TRUE(physics->get().drag.sourced());
+    value.as<double>()->write(0.9);
+
+    EXPECT_TRUE(physics->get().drag.sourced());
+}
+
+TEST(AccessorControlsTest, SlotsAreTypedByWhatTheyHold)
+{
+    auto physics = std::make_shared<PhysicsOperator>();
+    AccessorTree tree = controls(physics);
+
+    Accessor* bonds = named(tree, "bonds_enabled");
+    Accessor* mode = named(tree, "bounds_mode");
+    Accessor* drag = named(tree, "drag");
+    Accessor* gravity = named(tree, "gravity");
+    ASSERT_TRUE(bonds && mode && drag && gravity);
+
+    EXPECT_NE(bonds->as<bool>(), nullptr);
+    EXPECT_NE(drag->as<double>(), nullptr);
+    EXPECT_NE(gravity->as<glm::vec3>(), nullptr);
+    ASSERT_NE(mode->facets.get<ControlType>(), nullptr);
+    EXPECT_TRUE(mode->facets.get<ControlType>()->enumeration);
+    EXPECT_FALSE(mode->text().empty());
+    EXPECT_FALSE(mode->parse("NOT_A_MODE"));
+}
+
+TEST(AccessorControlsTest, AnEmptySlotIsReadOnly)
+{
+    auto host = std::make_shared<AccessorHost>();
+    AccessorTree tree = controls(host);
+
+    Accessor* gain = named(tree, "gain");
+    ASSERT_NE(gain, nullptr);
+    EXPECT_FALSE(gain->parse("1"));
+    EXPECT_TRUE(gain->text().empty());
+    EXPECT_EQ(host->writes, 0);
+    EXPECT_NE(named(tree, "label"), nullptr);
+}
+
+TEST(AccessorStoreTest, SlotsGoByTheStoresNamesAndOutliveNothing)
+{
+    auto store = std::make_shared<ControlValueStore<ControlValue>>();
+    auto& live = store->declare<StoreBloomTuning>();
+    live.rate = ControlValue(1.0);
+    AccessorTree tree = stored(store, "bloom");
+
+    Accessor* rate = named(tree, "rate");
+    ASSERT_NE(rate, nullptr);
+    EXPECT_TRUE(rate->parse("4"));
+    EXPECT_EQ(store->number("rate"), 4.0);
+
+    store.reset();
+    EXPECT_TRUE(rate->text().empty());
+    EXPECT_TRUE(rate->parse("5"));
+}
+
+TEST(AccessorStoreTest, AnEnumSlotIsWrittenByNameOrNumberAndStaysAnEnum)
+{
+    auto store = std::make_shared<ControlValueStore<ControlValue>>();
+    auto& live = store->declare<StoreBloomTuning>();
+    live.rate = ControlValue(PhysicsOperator::BoundsMode::BOUNCE);
+    AccessorTree tree = stored(store, "bloom");
+
+    Accessor* mode = named(tree, "rate");
+    ASSERT_NE(mode, nullptr);
+    EXPECT_EQ(mode->text(), "BOUNCE");
+    EXPECT_TRUE(mode->parse("WRAP"));
+    EXPECT_EQ(live.rate.value<PhysicsOperator::BoundsMode>(), PhysicsOperator::BoundsMode::WRAP);
+    EXPECT_TRUE(mode->parse("3"));
+    EXPECT_EQ(mode->text(), "CLAMP");
+    EXPECT_TRUE(live.rate.type()->enumeration);
+}
+
+TEST(AccessorConfigTest, AnEditKeepsTheOtherMembers)
+{
+    auto energy = std::make_shared<Yantra::EnergyAnalyzer<>>();
+    auto changed = energy->config<Yantra::EnergyAnalyzerConfig>();
+    changed.hop_size = 77;
+    energy->set_config(changed);
+
+    AccessorTree tree = config(energy);
+    ASSERT_EQ(tree.trees.size(), 1U);
+    Accessor* window = tree.find(FacetMember<&Yantra::AnalyzerConfig::window_size>::id());
+    ASSERT_NE(window, nullptr);
+    window->as<uint32_t>()->write(4096);
+
+    EXPECT_EQ(energy->config<Yantra::EnergyAnalyzerConfig>().window_size, 4096U);
+    EXPECT_EQ(energy->config<Yantra::EnergyAnalyzerConfig>().hop_size, 77U);
+}
+
+}
