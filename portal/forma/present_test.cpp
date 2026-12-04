@@ -366,4 +366,47 @@ TEST_F(FormaPresentTest, AGrowingContainerIsRebuiltWhereItStandsAndStaysOpen)
     EXPECT_EQ(surface->layer().size(), before);
 }
 
+TEST_F(FormaPresentTest, AnActionIsARowThatRunsWhenPressedAndNotWhileItIsNotReady)
+{
+    int ran = 0;
+    bool allowed = true;
+    AccessorTree tree { .name = "doing" };
+    tree.add(AccessorAction { .name = "go", .invoke = [&ran] { ++ran; }, .enabled = [&allowed] { return allowed; } });
+
+    Forma::PresentOptions options;
+    options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    options.row_pixels = 30.F;
+    const size_t before = surface->layer().size();
+    auto view = Forma::present(std::move(tree), *surface, std::move(options));
+    frames.tick(2);
+
+    const auto& action = view->tree().actions.front();
+    const auto id = view->row(action);
+    ASSERT_TRUE(id);
+    const auto box = *surface->layer().get(*id)->bounds_hint;
+    const auto press = [&] {
+        window->move_to_ndc(box.center());
+        window->press(IO::MouseButtons::Left);
+        window->release(IO::MouseButtons::Left);
+        frames.tick(2);
+    };
+
+    press();
+    EXPECT_EQ(ran, 1);
+
+    allowed = false;
+    frames.tick(2);
+    press();
+    EXPECT_EQ(ran, 1);
+
+    allowed = true;
+    frames.tick(2);
+    press();
+    EXPECT_EQ(ran, 2);
+
+    view->close();
+    EXPECT_FALSE(view->row(action));
+    EXPECT_EQ(surface->layer().size(), before);
+}
+
 }

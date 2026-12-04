@@ -543,4 +543,55 @@ TEST(Geometry2DFillPolygonTest, ATriangleReachingPastThePointsOrColorsIsLeftOut)
     EXPECT_TRUE(Kinesis::fill_polygon(pts, tris, std::span<const glm::vec4>(colors).first(2)).empty());
 }
 
+TEST(Geometry2DRingTest, NormalsPointOutwardWhicheverWayTheRingWinds)
+{
+    std::vector<glm::vec2> ring { { -1.F, -1.F }, { 1.F, -1.F }, { 1.F, 1.F }, { -1.F, 1.F } };
+    for (int winding = 0; winding < 2; ++winding) {
+        const auto normals = Kinesis::ring_normals(ring);
+        ASSERT_EQ(normals.size(), ring.size());
+        for (size_t i = 0; i < ring.size(); ++i)
+            EXPECT_GT(glm::dot(normals[i], ring[i]), 0.F);
+        std::ranges::reverse(ring);
+    }
+}
+
+TEST(Geometry2DRingTest, AnOffsetKeepsEdgesAtTheDistanceInEachAxisUnit)
+{
+    const std::vector<glm::vec2> ring { { -1.F, -1.F }, { 1.F, -1.F }, { 1.F, 1.F }, { 1.F, 1.F }, { -1.F, 1.F } };
+    const auto out = Kinesis::offset_ring(ring, 2.F, { 0.1F, 0.05F });
+
+    ASSERT_EQ(out.size(), ring.size());
+    EXPECT_NEAR(out[0].x, -1.2F, 1e-5F);
+    EXPECT_NEAR(out[0].y, -1.1F, 1e-5F);
+    EXPECT_NEAR(out[2].x, out[3].x, 1e-5F);
+    EXPECT_NEAR(out[2].y, out[3].y, 1e-5F);
+}
+
+TEST(Geometry2DRingTest, TooFewPointsOrColorsGiveNothing)
+{
+    const std::vector<glm::vec2> line { { 0.F, 0.F }, { 1.F, 0.F } };
+    const std::vector<glm::vec2> ring { { 0.F, 0.F }, { 1.F, 0.F }, { 0.F, 1.F } };
+    const std::vector<glm::vec4> one { glm::vec4(1.F) };
+    const std::vector<glm::vec4> two { glm::vec4(1.F), glm::vec4(1.F) };
+
+    EXPECT_TRUE(Kinesis::ring_normals(line).empty());
+    EXPECT_EQ(Kinesis::offset_ring(line, 1.F), line);
+    EXPECT_EQ(Kinesis::ring_band(ring, ring, one, one).size(), 18U);
+    EXPECT_TRUE(Kinesis::ring_band(ring, ring, two, one).empty());
+    EXPECT_EQ(Kinesis::rounded_rect_ring({ .min = { 0.F, 0.F }, .max = { 1.F, 1.F } }, {}, 8).size(), 4U);
+}
+
+TEST(Geometry2DRingTest, NoInteriorPointFallsThroughARoundedRing)
+{
+    for (int step = 0; step < 200; ++step) {
+        const float x = -0.9F + 0.0071F * static_cast<float>(step);
+        const Kinesis::AABB2D box { .min = { x, 0.31F }, .max = { x + 0.063F, 0.36F } };
+        const auto ring = Kinesis::rounded_rect_ring(box, { 0.008F, 0.016F }, 6);
+        EXPECT_TRUE(Kinesis::ring_contains(ring, box.center())) << step;
+        EXPECT_FALSE(Kinesis::ring_contains(ring, box.min + glm::vec2(1e-4F))) << step;
+        EXPECT_FALSE(Kinesis::ring_contains(ring, { box.max.x + 0.01F, box.center().y })) << step;
+    }
+    EXPECT_FALSE(Kinesis::ring_contains({}, {}));
+}
+
 } // namespace MayaFlux::Test

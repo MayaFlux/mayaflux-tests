@@ -6,6 +6,7 @@
 #include "MayaFlux/Nodes/Network/Operators/PhysicsOperator.hpp"
 #include "MayaFlux/Transitive/Facet/AccessorSources.hpp"
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
+#include "MayaFlux/Yantra/Extractors/IntervalExtractor.hpp"
 #include "MayaFlux/Yantra/Analyzers/PitchAnalyzer.hpp"
 
 #include "control_store_fixtures.hpp"
@@ -48,6 +49,12 @@ namespace {
             ++reads;
             return store.snapshot<Controls>();
         }
+    };
+
+    struct Counted {
+        int steps {};
+        void step() { ++steps; }
+        [[nodiscard]] int count() const { return steps; }
     };
 
     Accessor* named(AccessorTree& tree, std::string_view name)
@@ -388,6 +395,144 @@ TEST(AccessorControlSourceTest, AnyFunctionIsASourceAndAValueDropsIt)
 
     physics->set({ .drag = 0.1 });
     EXPECT_FALSE(physics->get().drag.sourced());
+}
+
+TEST(AccessorEntryTest, TextAndNumbersBecomeTheAccessorsOwnType)
+{
+    auto config = std::make_shared<PitchConfig>();
+    const Accessor low = member<&PitchConfig::min_frequency>(config);
+
+    const std::any typed = low.decode("90");
+    ASSERT_NE(std::any_cast<double>(&typed), nullptr);
+    EXPECT_NE(config->min_frequency, 90.0);
+    EXPECT_TRUE(low.assign(typed));
+    EXPECT_EQ(config->min_frequency, 90.0);
+    EXPECT_EQ(low.number(), 90.0);
+
+    EXPECT_FALSE(low.decode("1.5 hz").has_value());
+    EXPECT_FALSE(low.assign(std::any(1)));
+    EXPECT_FALSE(low.assign({}));
+    EXPECT_EQ(config->min_frequency, 90.0);
+
+    config.reset();
+    EXPECT_FALSE(low.number().has_value());
+}
+
+TEST(AccessorEntryTest, AnEnumIsANumberAmongItsEnumeratorsAndAReadOnlyOneTakesNothing)
+{
+    auto config = std::make_shared<Yantra::EnergyAnalyzerConfig>();
+    Accessor method = member<&Yantra::EnergyAnalyzerConfig::method>(config);
+
+    const ControlType* type = method.facets.get<ControlType>();
+    ASSERT_NE(type, nullptr);
+    ASSERT_EQ(type->names.size(), type->values.size());
+    ASSERT_GT(type->values.size(), 1U);
+
+    EXPECT_TRUE(method.assign(method.from_number(type->values[1])));
+    EXPECT_EQ(method.number(), type->values[1]);
+    EXPECT_EQ(method.text(), type->names[1]);
+
+    method.read_only();
+    EXPECT_FALSE(method.parsable());
+    EXPECT_FALSE(method.from_number(type->values[0]).has_value());
+    EXPECT_FALSE(method.assign(std::any(Yantra::EnergyMethod::PEAK)));
+}
+
+TEST(AccessorNestedConfigTest, AConfigsNestedStructsAndContainersOpenAndWriteThroughSetConfig)
+{
+    auto extractor = std::make_shared<Yantra::IntervalExtractor<>>();
+    AccessorTree tree = config(extractor);
+
+    AccessorTree* scan = tree.subtree(FacetMember<&Yantra::IntervalExtractorConfig::scan>::id());
+    ASSERT_NE(scan, nullptr);
+    Accessor* enter = scan->find(FacetMember<&Yantra::IntervalScanSettings::enter_threshold>::id());
+    ASSERT_NE(enter, nullptr);
+    EXPECT_TRUE(enter->parse("0.75"));
+    EXPECT_EQ(extractor->config<Yantra::IntervalExtractorConfig>().scan.enter_threshold, 0.75);
+    EXPECT_EQ(enter->number(), 0.75);
+
+    AccessorTree* columns = tree.subtree(FacetMember<&Yantra::IntervalExtractorConfig::columns>::id());
+    ASSERT_NE(columns, nullptr);
+    EXPECT_TRUE(columns->trees.empty());
+
+    auto changed = extractor->config<Yantra::IntervalExtractorConfig>();
+    changed.columns.resize(2);
+    extractor->set_config(changed);
+    ASSERT_TRUE(columns->stale());
+    AccessorTree again = columns->remake();
+    ASSERT_EQ(again.trees.size(), 2U);
+
+    Accessor* second = again.trees[1].find(FacetMember<&Yantra::IntervalScanSettings::min_run>::id());
+    ASSERT_NE(second, nullptr);
+    EXPECT_TRUE(second->parse("7"));
+    EXPECT_EQ(extractor->config<Yantra::IntervalExtractorConfig>().columns[1].min_run, 7U);
+    EXPECT_NE(extractor->config<Yantra::IntervalExtractorConfig>().columns[0].min_run, 7U);
+
+    changed.columns.clear();
+    extractor->set_config(changed);
+    EXPECT_TRUE(second->text().empty());
+    EXPECT_TRUE(second->parse("9"));
+    EXPECT_TRUE(extractor->config<Yantra::IntervalExtractorConfig>().columns.empty());
+
+    extractor.reset();
+    EXPECT_TRUE(enter->text().empty());
+}
+
+TEST(AccessorNestedConfigTest, AValueBehindAReadAndAWriteIsWrittenBackWholeAndOnlyWhenChanged)
+{
+    auto held = std::make_shared<Yantra::IntervalExtractorConfig>();
+    held->columns.resize(1);
+    int writes = 0;
+    AccessorTree tree = members<Yantra::IntervalExtractorConfig>(
+        { .read = [held] { return std::optional(*held); },
+            .write = [held, &writes](const Yantra::IntervalExtractorConfig& next) {
+                *held = next;
+                ++writes;
+            } },
+        "settings");
+
+    Accessor* flush = tree.find(FacetMember<&Yantra::IntervalExtractorConfig::flush>::id());
+    ASSERT_NE(flush, nullptr);
+    const bool before = held->flush;
+    static_cast<void>(flush->text());
+    EXPECT_EQ(writes, 0);
+    EXPECT_TRUE(flush->assign(std::any(!before)));
+    EXPECT_EQ(held->flush, !before);
+    EXPECT_EQ(writes, 1);
+
+    AccessorTree read_only = members<Yantra::IntervalExtractorConfig>(
+        { .read = [held] { return std::optional(*held); } }, "settings");
+    EXPECT_FALSE(read_only.find(FacetMember<&Yantra::IntervalExtractorConfig::flush>::id())->writable());
+    EXPECT_FALSE(read_only.trees.front().values.front().writable());
+}
+
+TEST(AccessorActionTest, AMethodRunsWhileItsObjectLivesAndNotAfter)
+{
+    auto counter = std::make_shared<Counted>();
+    AccessorTree tree { .name = "counter" };
+    tree.add(action<&Counted::step>(counter, "step"));
+    tree.add(action<&Counted::count>(counter, "count"));
+
+    AccessorAction* step = tree.find_action(FacetMember<&Counted::step>::id());
+    ASSERT_NE(step, nullptr);
+    EXPECT_EQ(step->name, "step");
+    EXPECT_NE(step->key, tree.find_action(FacetMember<&Counted::count>::id())->key);
+    EXPECT_TRUE(step->run());
+    EXPECT_TRUE(step->run());
+    EXPECT_EQ(counter->steps, 2);
+
+    bool allowed = false;
+    step->enabled = [&allowed] { return allowed; };
+    EXPECT_FALSE(step->run());
+    EXPECT_EQ(counter->steps, 2);
+
+    AccessorAction last = action<&Counted::step>(counter, "step");
+    const std::weak_ptr<Counted> watched = counter;
+    counter.reset();
+    EXPECT_TRUE(watched.expired());
+    EXPECT_FALSE(last.ready());
+    EXPECT_FALSE(last.run());
+    EXPECT_FALSE(AccessorAction {}.ready());
 }
 
 }
