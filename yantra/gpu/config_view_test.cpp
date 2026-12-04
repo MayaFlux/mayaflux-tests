@@ -18,7 +18,7 @@ namespace {
     using Yantra::Common::ConfigView;
 
     constexpr uint32_t k_wide = 900;
-    constexpr uint32_t k_tall = 360;
+    constexpr uint32_t k_tall = 480;
 
     class ConfigViewTest : public FormaRigTest {
     protected:
@@ -123,7 +123,7 @@ namespace {
     {
         reveal("stretch_factor");
         click("row stretch_factor");
-        const auto pad = view->area("stage scrub");
+        const auto pad = view->area("stage grip");
         ASSERT_TRUE(pad);
         const auto from = pixel(pad->center());
         drag(from, { from.first + 100.0, from.second });
@@ -145,11 +145,40 @@ namespace {
     {
         reveal("delay_samples");
         click("row delay_samples");
-        const auto pad = view->area("stage scrub");
+        const auto pad = view->area("stage grip");
         ASSERT_TRUE(pad);
         const auto from = pixel(pad->center());
         drag(from, { from.first - 400.0, from.second });
         EXPECT_EQ(held().delay_samples, 0U);
+    }
+
+    TEST_F(ConfigViewTest, ANumberGivenItsEndsTakesAFaderAndARadial)
+    {
+        reveal("stretch_factor");
+        click("row stretch_factor");
+        EXPECT_FALSE(view->area("stage fader"));
+        EXPECT_FALSE(view->area("stage radial"));
+
+        click("stage min");
+        click("stage double");
+        click("stage double");
+        click("stage max");
+        ASSERT_TRUE(view->area("stage fader"));
+
+        click("stage fader");
+        auto grip = view->area("stage grip").value();
+        const glm::vec2 quarter { grip.min.x + grip.width() * 0.25F, grip.center().y };
+        drag(pixel(quarter), pixel(quarter));
+        EXPECT_NEAR(held().stretch_factor, 1.75, 0.08);
+
+        click("stage radial");
+        grip = view->area("stage grip").value();
+        const glm::vec2 above { grip.center().x, grip.center().y + grip.height() * 0.3F };
+        drag(pixel(above), pixel(above));
+        EXPECT_NEAR(held().stretch_factor, 2.5, 0.15);
+
+        click("stage clear");
+        EXPECT_FALSE(view->area("stage fader"));
     }
 
     TEST_F(ConfigViewTest, APressFlipsABoolAndAnActionRuns)

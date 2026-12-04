@@ -30,15 +30,15 @@ namespace {
             std::move(name));
     }
 
-    Forma::Editor fader(std::function<std::optional<double>(const float&, const double&)> advance,
+    Forma::Grip fader(std::function<std::optional<double>(const float&, const double&)> advance,
         std::function<std::optional<float>(const double&)> reflect = {})
     {
-        return Forma::edit_with<double, float>(
+        return Forma::grip_with<double, float>(
             [](const Kinesis::AABB2D& box) { return Forma::Geometry::horizontal_fader(box, 0.02F); },
             std::move(advance), std::move(reflect));
     }
 
-    Forma::Editor linear_fader()
+    Forma::Grip linear_fader()
     {
         return fader(
             [](const float& at, const double&) -> std::optional<double> { return static_cast<double>(at); },
@@ -63,21 +63,21 @@ protected:
         FormaRigTest::TearDown();
     }
 
-    std::shared_ptr<Forma::Presented> show(AccessorTree tree, std::vector<Forma::Editor> editors = {})
+    std::shared_ptr<Forma::Presented> show(AccessorTree tree, std::vector<Forma::Grip> grips = {})
     {
         Forma::PresentOptions options;
         options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
         options.row_pixels = 30.F;
-        if (!editors.empty())
-            options.editors = [editors](const Accessor&) { return editors; };
+        if (!grips.empty())
+            options.grips = [grips](const Accessor&) { return grips; };
         auto view = Forma::present(std::move(tree), *surface, std::move(options));
         frames.tick();
         return view;
     }
 
-    std::shared_ptr<Forma::Presented> show_one(const std::shared_ptr<PresentCell>& cell, std::vector<Forma::Editor> editors = {})
+    std::shared_ptr<Forma::Presented> show_one(const std::shared_ptr<PresentCell>& cell, std::vector<Forma::Grip> grips = {})
     {
-        return show({ .name = "root", .values = { watched(cell) } }, std::move(editors));
+        return show({ .name = "root", .values = { watched(cell) } }, std::move(grips));
     }
 
     static const Accessor& first(const std::shared_ptr<Forma::Presented>& view)
@@ -96,7 +96,7 @@ protected:
 
     void click_on(uint32_t id) { click(element(id)->bounds_hint->center()); }
 
-    uint32_t editor_of(const std::shared_ptr<Forma::Presented>& view)
+    uint32_t grip_of(const std::shared_ptr<Forma::Presented>& view)
     {
         const uint32_t row = *view->row(first(view));
         const float y = element(row)->bounds_hint->center().y;
@@ -104,7 +104,7 @@ protected:
         return hit.value_or(0);
     }
 
-    void drag_editor(const std::shared_ptr<Forma::Presented>& view, float fraction)
+    void drag_grip(const std::shared_ptr<Forma::Presented>& view, float fraction)
     {
         const uint32_t row = *view->row(first(view));
         const auto box = *element(row)->bounds_hint;
@@ -234,7 +234,7 @@ TEST_F(FormaPresentTest, ADragWritesThroughTheFormAndAChangeElsewhereMovesIt)
     frames.tick(3);
     EXPECT_EQ(cell->writes, 0);
 
-    drag_editor(view, 0.75F);
+    drag_grip(view, 0.75F);
     frames.tick(3);
 
     EXPECT_NEAR(cell->value, 0.75, 0.05);
@@ -245,7 +245,7 @@ TEST_F(FormaPresentTest, ADragWritesThroughTheFormAndAChangeElsewhereMovesIt)
     EXPECT_NEAR(view->value<double>(first(view))->value, 0.1, 1e-6);
     EXPECT_EQ(cell->writes, 1);
 
-    drag_editor(view, 0.5F);
+    drag_grip(view, 0.5F);
     frames.tick(3);
     EXPECT_NEAR(cell->value, 0.5, 0.05);
 }
@@ -256,10 +256,10 @@ TEST_F(FormaPresentTest, ARelativeAdvanceSeesTheCurrentValue)
     auto view = show_one(cell, { fader([](const float&, const double& now) -> std::optional<double> { return now + 1.0; }) });
     frames.tick(2);
 
-    drag_editor(view, 0.5F);
+    drag_grip(view, 0.5F);
     frames.tick(3);
     EXPECT_EQ(view->value<double>(first(view))->value, 11.0);
-    drag_editor(view, 0.9F);
+    drag_grip(view, 0.9F);
     frames.tick(3);
     EXPECT_EQ(view->value<double>(first(view))->value, 12.0);
 }
@@ -286,9 +286,9 @@ TEST_F(FormaPresentTest, AReadOnlyAccessorIsAskedForNoEditors)
     fixed.read_only();
     int asked = 0;
     Forma::PresentOptions options;
-    options.editors = [&](const Accessor&) {
+    options.grips = [&](const Accessor&) {
         ++asked;
-        return std::vector<Forma::Editor> { linear_fader() };
+        return std::vector<Forma::Grip> { linear_fader() };
     };
 
     auto view = Forma::present({ .name = "root", .values = { fixed } }, *surface, options);

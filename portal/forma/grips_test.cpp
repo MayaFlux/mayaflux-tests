@@ -4,7 +4,7 @@
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/PitchAnalyzer.hpp"
 #include "MayaFlux/Yantra/Extractors/PhonemeExtractor.hpp"
-#include "MayaFlux/Portal/Forma/Primitives/Editors.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Grips.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -17,23 +17,23 @@ using Yantra::PhonemeExtractorConfig;
 using Yantra::PhonemeFamily;
 using Yantra::PitchAnalyzerConfig;
 
-std::vector<Forma::Editor> by_type(const Accessor& accessor)
+std::vector<Forma::Grip> by_type(const Accessor& accessor)
 {
     if (accessor.as<bool>())
-        return { Forma::toggle_editor() };
+        return { Forma::toggle_grip() };
     if (const ControlType* type = accessor.facets.get<ControlType>())
-        return { type->combines ? Forma::choice_editor() : Forma::dropdown_editor() };
-    return { Forma::text_editor() };
+        return { type->combines ? Forma::choice_grip() : Forma::dropdown_grip() };
+    return { Forma::text_grip() };
 }
 
-class FormaEditorsTest : public FormaRigTest {
+class FormaGripsTest : public FormaRigTest {
 protected:
     void SetUp() override
     {
         FormaRigTest::SetUp();
         if (IsSkipped())
             return;
-        surface.emplace(make_surface("editors"));
+        surface.emplace(make_surface("grips"));
     }
 
     void TearDown() override
@@ -47,7 +47,7 @@ protected:
         Forma::PresentOptions options;
         options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
         options.row_pixels = 30.F;
-        options.editors = by_type;
+        options.grips = by_type;
         auto view = Forma::present({ .name = "root", .values = { std::move(accessor) } }, *surface, std::move(options));
         frames.tick(2);
         return view;
@@ -58,15 +58,15 @@ protected:
         return *surface->layer().get(*view->row(view->tree().values.front()))->bounds_hint;
     }
 
-    glm::vec2 editor_point(const std::shared_ptr<Forma::Presented>& view, float below = 0.F)
+    glm::vec2 grip_point(const std::shared_ptr<Forma::Presented>& view, float below = 0.F)
     {
         const auto box = row(view);
         return { box.max.x + 0.05F, box.center().y - below * box.height() };
     }
 
-    uint32_t editor_id(const std::shared_ptr<Forma::Presented>& view)
+    uint32_t grip_id(const std::shared_ptr<Forma::Presented>& view)
     {
-        return surface->layer().hit_test(editor_point(view)).value_or(0);
+        return surface->layer().hit_test(grip_point(view)).value_or(0);
     }
 
     void click(glm::vec2 ndc)
@@ -101,30 +101,30 @@ protected:
     std::optional<Forma::Surface> surface;
 };
 
-TEST_F(FormaEditorsTest, APressFlipsABoolBothWays)
+TEST_F(FormaGripsTest, APressFlipsABoolBothWays)
 {
     auto config = std::make_shared<PitchAnalyzerConfig>();
     auto view = show(member<&PitchAnalyzerConfig::refine>(config));
     const bool before = config->refine;
 
-    click(editor_point(view));
+    click(grip_point(view));
     frames.tick(3);
     EXPECT_EQ(config->refine, !before);
 
-    click(editor_point(view));
+    click(grip_point(view));
     frames.tick(3);
     EXPECT_EQ(config->refine, before);
 }
 
-TEST_F(FormaEditorsTest, AChosenEnumeratorIsWrittenAndAChangeElsewhereIsShown)
+TEST_F(FormaGripsTest, AChosenEnumeratorIsWrittenAndAChangeElsewhereIsShown)
 {
     auto config = std::make_shared<EnergyAnalyzerConfig>();
     auto view = show(member<&EnergyAnalyzerConfig::method>(config));
     const auto values = Reflect::get_enum_values<EnergyMethod>();
 
-    click(editor_point(view));
+    click(grip_point(view));
     frames.tick();
-    click(editor_point(view, 2.F));
+    click(grip_point(view, 2.F));
     frames.tick(3);
     EXPECT_EQ(static_cast<EnergyMethod>(config->method), values[1]);
 
@@ -133,7 +133,7 @@ TEST_F(FormaEditorsTest, AChosenEnumeratorIsWrittenAndAChangeElsewhereIsShown)
     EXPECT_EQ(static_cast<EnergyMethod>(config->method), values[0]);
 }
 
-TEST_F(FormaEditorsTest, TypedTextIsTakenOnEnterAndWhatDoesNotParseIsDropped)
+TEST_F(FormaGripsTest, TypedTextIsTakenOnEnterAndWhatDoesNotParseIsDropped)
 {
     auto config = std::make_shared<PitchAnalyzerConfig>();
     config->min_frequency = 50.0;
@@ -152,7 +152,7 @@ TEST_F(FormaEditorsTest, TypedTextIsTakenOnEnterAndWhatDoesNotParseIsDropped)
     EXPECT_EQ(config->min_frequency, 75.0);
 }
 
-TEST_F(FormaEditorsTest, AStageFedAfterwardsSeesWhatWasTyped)
+TEST_F(FormaGripsTest, AStageFedAfterwardsSeesWhatWasTyped)
 {
     auto config = std::make_shared<PitchAnalyzerConfig>();
     config->min_frequency = 50.0;
@@ -172,7 +172,7 @@ TEST_F(FormaEditorsTest, AStageFedAfterwardsSeesWhatWasTyped)
     EXPECT_EQ(low->value, 100.0);
 }
 
-TEST_F(FormaEditorsTest, AStageFedAfterwardsSeesAChosenEnumerator)
+TEST_F(FormaGripsTest, AStageFedAfterwardsSeesAChosenEnumerator)
 {
     auto config = std::make_shared<EnergyAnalyzerConfig>();
     auto view = show(member<&EnergyAnalyzerConfig::method>(config));
@@ -184,9 +184,9 @@ TEST_F(FormaEditorsTest, AStageFedAfterwardsSeesAChosenEnumerator)
     frames.tick(2);
     seen.clear();
 
-    click(editor_point(view));
+    click(grip_point(view));
     frames.tick();
-    click(editor_point(view, 2.F));
+    click(grip_point(view, 2.F));
     frames.tick(3);
 
     ASSERT_FALSE(seen.empty());
@@ -194,7 +194,7 @@ TEST_F(FormaEditorsTest, AStageFedAfterwardsSeesAChosenEnumerator)
     EXPECT_EQ(static_cast<EnergyMethod>(config->method), values[1]);
 }
 
-TEST_F(FormaEditorsTest, EachChoiceIsPressedOnAndOffByItselfAcrossRows)
+TEST_F(FormaGripsTest, EachChoiceIsPressedOnAndOffByItselfAcrossRows)
 {
     auto config = std::make_shared<PhonemeExtractorConfig>();
     auto view = show(member<&PhonemeExtractorConfig::families>(config));
@@ -217,13 +217,13 @@ TEST_F(FormaEditorsTest, EachChoiceIsPressedOnAndOffByItselfAcrossRows)
     EXPECT_EQ(families(), PhonemeFamily::VOWEL | PhonemeFamily::STOP);
 }
 
-TEST_F(FormaEditorsTest, ADropdownPlacesNothingForNamesThatCombine)
+TEST_F(FormaGripsTest, ADropdownPlacesNothingForNamesThatCombine)
 {
     auto config = std::make_shared<PhonemeExtractorConfig>();
     const auto accessor = member<&PhonemeExtractorConfig::families>(config);
 
     Forma::PresentOptions options;
-    options.editors = [](const Accessor&) { return std::vector<Forma::Editor> { Forma::dropdown_editor() }; };
+    options.grips = [](const Accessor&) { return std::vector<Forma::Grip> { Forma::dropdown_grip() }; };
     const size_t before = surface->layer().size();
     auto bare = Forma::present({ .name = "root", .values = { accessor } }, *surface, {});
     frames.tick(2);
@@ -235,12 +235,86 @@ TEST_F(FormaEditorsTest, ADropdownPlacesNothingForNamesThatCombine)
     EXPECT_EQ(surface->layer().size() - before, without);
 }
 
-TEST_F(FormaEditorsTest, ClosingTheViewRemovesEveryEditorsElements)
+TEST_F(FormaGripsTest, AScrubbedNumberMovesByAShareOfWhereItStarted)
+{
+    auto config = std::make_shared<PitchAnalyzerConfig>();
+    config->min_frequency = 50.0;
+
+    Forma::PresentOptions options;
+    options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    options.row_pixels = 30.F;
+    options.grips = [](const Accessor&) { return std::vector<Forma::Grip> { Forma::scrub_grip() }; };
+    auto view = Forma::present({ .name = "root", .values = { member<&PitchAnalyzerConfig::min_frequency>(config) } },
+        *surface, std::move(options));
+    frames.tick(2);
+
+    const auto from = grip_point(view);
+    const float hundred = 200.F / static_cast<float>(surface->extent().x);
+    window->move_to_ndc(from);
+    window->press(IO::MouseButtons::Left);
+    window->move_to_ndc({ from.x + hundred, from.y });
+    window->release(IO::MouseButtons::Left);
+    frames.tick(3);
+
+    EXPECT_NEAR(config->min_frequency, 70.0, 0.5);
+}
+
+TEST_F(FormaGripsTest, ScrubbingKeepsAWholeTypeWholeAndAnUnsignedOneAtZeroOrMore)
+{
+    auto config = std::make_shared<EnergyAnalyzerConfig>();
+    config->window_size = 100;
+    const auto accessor = member<&EnergyAnalyzerConfig::window_size>(config);
+
+    ASSERT_TRUE(accessor.assign(Forma::scrub_value(accessor, 100.0, 7.0)));
+    EXPECT_EQ(config->window_size, 103U);
+    ASSERT_TRUE(accessor.assign(Forma::scrub_value(accessor, 100.0, -100000.0)));
+    EXPECT_EQ(config->window_size, 0U);
+}
+
+TEST_F(FormaGripsTest, AFaderAndARadialNeedARangeAndWriteWithinIt)
+{
+    auto config = std::make_shared<PitchAnalyzerConfig>();
+    config->min_frequency = 100.0;
+    auto accessor = member<&PitchAnalyzerConfig::min_frequency>(config);
+
+    const auto shown = [this](const Accessor& value, Forma::Grip grip) {
+        Forma::PresentOptions options;
+        options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+        options.row_pixels = 30.F;
+        options.grips = [grip](const Accessor&) { return std::vector<Forma::Grip> { grip }; };
+        auto view = Forma::present({ .name = "root", .values = { value } }, *surface, std::move(options));
+        frames.tick(2);
+        return view;
+    };
+
+    const size_t before = surface->layer().size();
+    auto bare = shown(accessor, Forma::fader_grip());
+    const size_t without = surface->layer().size() - before;
+    bare->close();
+
+    accessor.facets.set(ControlRange { .low = 0.0, .high = 400.0 });
+    auto view = shown(accessor, Forma::fader_grip());
+    EXPECT_GT(surface->layer().size() - before, without);
+
+    const auto box = row(view);
+    click({ box.max.x + (1.F - box.max.x) * 0.75F, box.center().y });
+    frames.tick(3);
+    EXPECT_NEAR(config->min_frequency, 300.0, 12.0);
+    view->close();
+
+    config->min_frequency = 100.0;
+    auto round = shown(accessor, Forma::radial_grip(1.F));
+    EXPECT_GT(surface->layer().size() - before, without);
+    frames.tick(3);
+    EXPECT_DOUBLE_EQ(config->min_frequency, 100.0);
+}
+
+TEST_F(FormaGripsTest, ClosingTheViewRemovesEveryGripsElements)
 {
     auto config = std::make_shared<EnergyAnalyzerConfig>();
     const size_t before = surface->layer().size();
     Forma::PresentOptions options;
-    options.editors = by_type;
+    options.grips = by_type;
     auto view = Forma::present(members(config), *surface, std::move(options));
     frames.tick(2);
 
