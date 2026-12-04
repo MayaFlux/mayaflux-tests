@@ -510,4 +510,37 @@ TEST(Geometry2DTriangulateHolesTest, AHoleStartBeforeTheOuterRingIsRejected)
     EXPECT_TRUE(Kinesis::triangulate_polygon(pts, starts).empty());
 }
 
+TEST(Geometry2DRingOutlinesTest, EveryRingClosesOnItselfAndNoneJoinsAnother)
+{
+    const std::vector<glm::vec2> pts { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 2, 2 }, { 3, 2 }, { 2, 3 } };
+    const std::vector<uint32_t> starts { 3 };
+    const std::vector<glm::vec4> colors(6, glm::vec4(1.F));
+
+    const auto lines = Kinesis::ring_outlines(pts, starts, colors, 2.F);
+
+    ASSERT_EQ(lines.size(), 12U);
+    EXPECT_EQ(lines[5].position, glm::vec3(0.F, 0.F, 0.F));
+    EXPECT_EQ(lines[11].position, glm::vec3(2.F, 2.F, 0.F));
+}
+
+TEST(Geometry2DRingOutlinesTest, StartsPastTheEndOrOutOfOrderReadNothingOutside)
+{
+    const std::vector<glm::vec2> pts { { 0, 0 }, { 1, 0 }, { 0, 1 } };
+    const std::vector<glm::vec4> colors(3, glm::vec4(1.F));
+    const std::vector<uint32_t> starts { 9, 1 };
+
+    EXPECT_EQ(Kinesis::ring_outlines(pts, starts, colors).size(), 6U);
+    EXPECT_TRUE(Kinesis::ring_outlines(pts, {}, std::span<const glm::vec4>(colors).first(2)).empty());
+}
+
+TEST(Geometry2DFillPolygonTest, ATriangleReachingPastThePointsOrColorsIsLeftOut)
+{
+    const std::vector<glm::vec2> pts { { 0, 0 }, { 1, 0 }, { 0, 1 } };
+    const std::vector<glm::vec4> colors(3, glm::vec4(1.F));
+    const std::vector<Tri> tris { { 0, 1, 2 }, { 0, 1, 3 } };
+
+    EXPECT_EQ(Kinesis::fill_polygon(pts, tris, colors).size(), 3U);
+    EXPECT_TRUE(Kinesis::fill_polygon(pts, tris, std::span<const glm::vec4>(colors).first(2)).empty());
+}
+
 } // namespace MayaFlux::Test

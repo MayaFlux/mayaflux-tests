@@ -120,5 +120,28 @@ namespace {
         EXPECT_FALSE(ring({ 1.5F, 0.5F }));
     }
 
+
+    TEST(TriangleStripBoundsTest, AStripHitsEveryTriangleAndTooFewVerticesHitNothing)
+    {
+        const std::vector<glm::vec2> strip { { 0, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 } };
+        const auto hit = Kinesis::triangle_strip_bounds(strip);
+
+        EXPECT_TRUE(hit({ 0.2F, 0.2F }));
+        EXPECT_TRUE(hit({ 0.8F, 0.8F }));
+        EXPECT_FALSE(hit({ 1.2F, 0.5F }));
+        EXPECT_FALSE(Kinesis::triangle_strip_bounds(std::span<const glm::vec2>(strip).first(2))({ 0.0F, 0.5F }));
+    }
+
+    TEST(TriangleFanBoundsTest, AFanPivotsOnItsFirstVertex)
+    {
+        const std::vector<glm::vec2> fan { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+        const auto hit = Kinesis::triangle_fan_bounds(fan);
+
+        EXPECT_TRUE(hit({ 0.9F, 0.5F }));
+        EXPECT_TRUE(hit({ 0.5F, 0.9F }));
+        EXPECT_FALSE(hit({ -0.1F, 0.5F }));
+        EXPECT_FALSE(Kinesis::triangle_fan_bounds({})({ 0.0F, 0.0F }));
+    }
+
 }
 }
