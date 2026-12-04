@@ -271,6 +271,18 @@ TEST_F(FormaGripsTest, ScrubbingKeepsAWholeTypeWholeAndAnUnsignedOneAtZeroOrMore
     EXPECT_EQ(config->window_size, 0U);
 }
 
+TEST_F(FormaGripsTest, AFloatingNumberIsShownShortAndKeptWhole)
+{
+    auto config = std::make_shared<PitchAnalyzerConfig>();
+    config->min_frequency = 0.1 + 0.2;
+    const auto accessor = member<&PitchAnalyzerConfig::min_frequency>(config);
+
+    EXPECT_EQ(Forma::shown_text(accessor), "0.3");
+    EXPECT_EQ(accessor.text(), "0.30000000000000004");
+    config->min_frequency = 123456789.0;
+    EXPECT_EQ(Forma::shown_text(accessor), "1.23457e+08");
+}
+
 TEST_F(FormaGripsTest, AFaderAndARadialNeedARangeAndWriteWithinIt)
 {
     auto config = std::make_shared<PitchAnalyzerConfig>();

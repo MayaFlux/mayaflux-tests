@@ -448,4 +448,41 @@ namespace {
     }
 
 } // namespace
+    TEST_F(TypeSetterTest, FitLineLeavesWhatFitsAndCutsWhatDoesNotToTheWidth)
+    {
+        const std::string text = "0.30000000000000004";
+        const auto wide = [this](const std::string& s) { return Portal::Text::x_at(s, *atlas, s.size()).x; };
+
+        EXPECT_EQ(Portal::Text::fit_line(text, *atlas, wide(text)), text);
+
+        const float room = wide(text) * 0.5F;
+        const auto cut = Portal::Text::fit_line(text, *atlas, room);
+        EXPECT_LE(wide(cut), room);
+        ASSERT_GE(cut.size(), 3U);
+        EXPECT_EQ(cut.substr(cut.size() - 2), "..");
+        EXPECT_EQ(text.rfind(cut.substr(0, cut.size() - 2), 0), 0U);
+        EXPECT_GT(wide(text.substr(0, cut.size() - 1) + ".."), room);
+    }
+
+    TEST_F(TypeSetterTest, FitLineNeverSplitsACodepointAndGivesNothingWithNoRoom)
+    {
+        const std::string text = "\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9";
+        for (float room = 0.F; room < 150.F; room += 7.F) {
+            const auto cut = Portal::Text::fit_line(text, *atlas, room);
+            const auto kept = cut.size() >= 2 && cut.substr(cut.size() - 2) == ".." ? cut.size() - 2 : cut.size();
+            EXPECT_EQ(kept % 2, 0U) << room;
+        }
+        EXPECT_TRUE(Portal::Text::fit_line(text, *atlas, 0.F).empty());
+        EXPECT_EQ(Portal::Text::fit_line("", *atlas, 50.F), "");
+        EXPECT_EQ(Portal::Text::fit_line("ab\ncd", *atlas, 500.F), "ab..");
+    }
+
+    TEST_F(TypeSetterTest, FitLineStaysQuickAndInBoundsForAVeryLongText)
+    {
+        const std::string text(200000, 'x');
+        const auto cut = Portal::Text::fit_line(text, *atlas, 200.F);
+        EXPECT_LE(Portal::Text::x_at(cut, *atlas, cut.size()).x, 200.F);
+        EXPECT_LT(cut.size(), 100U);
+    }
+
 } // namespace MayaFlux::Test

@@ -340,5 +340,14 @@ namespace {
         EXPECT_THROW(std::ignore = scanner.push(std::vector<double> { 0, 1, 1 }, std::vector<double> { 1, 1 }), std::invalid_argument);
     }
 
+
+    TEST(KinesisStackIntervalsTest, ThoseSharingAPositionLieInDifferentRowsAndRowsAreReused)
+    {
+        const std::vector<std::pair<uint64_t, uint64_t>> spans { { 10, 20 }, { 0, 10 }, { 15, 30 }, { 21, 25 }, { 40, 50 } };
+
+        EXPECT_EQ(D::stack_intervals(spans), (std::vector<size_t> { 1, 0, 0, 1, 0 }));
+        EXPECT_TRUE(D::stack_intervals({}).empty());
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

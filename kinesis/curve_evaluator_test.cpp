@@ -537,6 +537,32 @@ namespace {
             ::testing::Values(Eigen::Index { 2 }, Eigen::Index { 3 }, Eigen::Index { 10 }, Eigen::Index { 77 },
                 Eigen::Index { 500 }, Eigen::Index { 20000 })));
 
+
+    TEST(KinesisTabulatePointsTest, ReadsPointsEvenlyInXAndHoldsTheEnds)
+    {
+        const std::vector<glm::vec2> points { { 0.25F, 1.0F }, { 0.75F, 3.0F } };
+        const auto table = Kinesis::tabulate_points(points, 5);
+
+        ASSERT_EQ(table.size(), 5U);
+        EXPECT_DOUBLE_EQ(table[0], 1.0);
+        EXPECT_DOUBLE_EQ(table[1], 1.0);
+        EXPECT_NEAR(table[2], 2.0, 1.0e-9);
+        EXPECT_DOUBLE_EQ(table[3], 3.0);
+        EXPECT_DOUBLE_EQ(table[4], 3.0);
+        EXPECT_EQ(Kinesis::tabulate_points({}, 3), (std::vector<double>(3, 0.0)));
+    }
+
+    TEST(KinesisTabulatePointsTest, SmoothPassesThroughThePointsAndLeavesTheStraightLineBetween)
+    {
+        const std::vector<glm::vec2> points { { 0.0F, 0.0F }, { 0.5F, 1.0F }, { 1.0F, 0.0F } };
+        const auto table = Kinesis::tabulate_points(points, 9, true);
+
+        EXPECT_NEAR(table[0], 0.0, 1.0e-9);
+        EXPECT_NEAR(table[4], 1.0, 1.0e-9);
+        EXPECT_NEAR(table[8], 0.0, 1.0e-9);
+        EXPECT_GT(table[2], 0.5);
+    }
+
 } // namespace
 
 }
