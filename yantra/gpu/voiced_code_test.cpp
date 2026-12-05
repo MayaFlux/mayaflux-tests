@@ -4,6 +4,10 @@
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
+#include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/SpectralAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/StatisticalAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/WaveformAnalyzer.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/AudioPlayer.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/GranularWorkflow.hpp"
@@ -388,6 +392,96 @@ namespace {
         frames.tick(2);
         EXPECT_TRUE(voiced->sources().empty());
         EXPECT_EQ(second->stream, nullptr);
+        voiced.reset();
+    }
+
+    TEST_F(VoicedCodeTest, WhatCanBePlottedIsAnAudioAnalyzersOwnMethods)
+    {
+        const auto offered = voiced->measures();
+        const auto of = [&offered](const std::string& analyzer) {
+            return static_cast<size_t>(std::ranges::count(offered, analyzer, &std::pair<std::string, std::string>::first));
+        };
+
+        EXPECT_EQ(of("energy"), Reflect::enum_count<Yantra::EnergyMethod>());
+        EXPECT_EQ(of("statistics"), Reflect::enum_count<Yantra::StatisticalMethod>());
+        EXPECT_EQ(of("spectral"), Reflect::enum_count<Yantra::SpectralMethod>());
+        EXPECT_EQ(of("waveform"), Reflect::enum_count<Yantra::WaveformMethod>());
+        EXPECT_EQ(offered.size(), of("energy") + of("statistics") + of("spectral") + of("waveform"));
+    }
+
+    TEST_F(VoicedCodeTest, EveryOfferedMeasureGivesOneValueForEachOfItsWindows)
+    {
+        const auto take = voiced->add(ramp(2), "take");
+        const auto offered = voiced->measures();
+
+        for (size_t i = 0; i < offered.size(); ++i) {
+            const auto curves = voiced->add_measure(take, i);
+            ASSERT_NE(curves, nullptr) << offered[i].first << " " << offered[i].second;
+            ASSERT_EQ(curves->lines.size(), 1U);
+            EXPECT_EQ(curves->lines.front().size(), curves->positions.size()) << offered[i].first << " " << offered[i].second;
+            EXPECT_TRUE(std::ranges::is_sorted(curves->positions));
+            EXPECT_LT(curves->positions.back(), k_length);
+        }
+        EXPECT_EQ(take->curves.size(), offered.size());
+    }
+
+    TEST_F(VoicedCodeTest, TheMethodPickedIsTheOnePlotted)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const auto offered = voiced->measures();
+        const auto index = [&offered](const std::string& method) {
+            return static_cast<size_t>(std::ranges::find(offered, std::pair { std::string("energy"), method }) - offered.begin());
+        };
+
+        const auto peak = voiced->add_measure(take, index("PEAK"));
+        const auto rms = voiced->add_measure(take, index("RMS"));
+        ASSERT_NE(peak, nullptr);
+        ASSERT_NE(rms, nullptr);
+        ASSERT_EQ(peak->positions, rms->positions);
+        ASSERT_GT(peak->positions.size(), 1U);
+        for (size_t i = 0; i < peak->positions.size(); ++i) {
+            EXPECT_GT(peak->lines.front()[i], rms->lines.front()[i]) << i;
+            EXPECT_GE(peak->lines.front()[i], step(peak->positions[i])) << i;
+        }
+
+        EXPECT_EQ(voiced->add_measure(take, offered.size()), nullptr);
+        EXPECT_EQ(voiced->add_measure(std::make_shared<Yantra::Common::AudioSource>(), 0), nullptr);
+        EXPECT_EQ(take->curves.size(), 2U);
+    }
+
+    TEST_F(VoicedCodeTest, CurvesTakeALaneInAnEditorAndLeaveWithTheLastOne)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        ASSERT_TRUE(start_forma());
+        const auto target = Portal::Graphics::get_texture_manager().create_image_target({ .width = 1200, .height = 900 });
+        ASSERT_NE(target, nullptr);
+        voiced->show(Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }));
+        voiced->set_editing(take, true);
+        frames.tick(3);
+        const auto lane = [&] { return voiced->view(take)->area(Yantra::Common::AudioLane::Curves); };
+        ASSERT_FALSE(lane());
+
+        using Yantra::Common::AudioCurves;
+        take->curves.push_back(std::make_shared<AudioCurves>(AudioCurves { "rising", { 0, 4000 }, { { 0.0, 1.0 } } }));
+        take->curves.push_back(std::make_shared<AudioCurves>(
+            AudioCurves { "nothing finite", { 0 }, { { std::numeric_limits<double>::quiet_NaN() } } }));
+        take->curves.push_back(std::make_shared<AudioCurves>(AudioCurves { "empty", {}, { {} } }));
+        frames.tick(2);
+        EXPECT_TRUE(lane());
+        const auto plain = lane();
+
+        take->guides.fill({ true, true, true });
+        for (const auto& curves : take->curves) {
+            curves->guides = { true, true, true };
+        }
+        frames.tick(2);
+        ASSERT_TRUE(lane());
+        EXPECT_EQ(lane()->min, plain->min) << "guides take no room of their own";
+        EXPECT_EQ(lane()->max, plain->max);
+
+        take->curves.clear();
+        frames.tick(2);
+        EXPECT_FALSE(lane());
         voiced.reset();
     }
 
