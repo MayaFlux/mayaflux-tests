@@ -234,6 +234,24 @@ TEST_F(FormaNavigatorTest, AMiddleDragPansAndLeavesTheSelectionAlone)
     EXPECT_FALSE(navigator.selection().has_value());
 }
 
+TEST_F(FormaNavigatorTest, AMiddleDragKeepsToOneAxisAndShiftTakesTheOther)
+{
+    auto navigator = attach(add(-0.5F, -0.5F, 0.5F, 0.5F), -0.5F, 0.5F);
+    navigator.show({ .min = 40.0, .max = 60.0 }, { .min = 2.0, .max = 4.0 });
+
+    drag({ 0.0F, 0.0F }, { 0.25F, 0.25F }, IO::MouseButtons::Middle);
+    expect_stretch(navigator.across().visible, 35.0, 55.0);
+    expect_stretch(navigator.up().visible, 2.0, 4.0);
+
+    const auto across = navigator.across().visible;
+    window->move_to_ndc({ 0.0F, 0.0F });
+    window->press(IO::MouseButtons::Middle, IO::Modifiers::Shift);
+    window->move_to_ndc({ 0.25F, 0.25F });
+    window->release(IO::MouseButtons::Middle, IO::Modifiers::Shift);
+    EXPECT_EQ(navigator.across().visible, across);
+    EXPECT_NE(navigator.up().visible.min, 2.0);
+}
+
 TEST_F(FormaNavigatorTest, AGridKeepsTheViewOnWholeStepsDownToTheSmallest)
 {
     auto navigator = attach(add(-0.5F, -0.5F, 0.5F, 0.5F), -0.5F, 0.5F,

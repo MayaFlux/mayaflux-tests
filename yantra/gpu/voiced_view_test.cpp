@@ -749,18 +749,25 @@ namespace {
         EXPECT_FLOAT_EQ(area(take, Lane::Regions)->height(), one_row);
     }
 
-    TEST_F(VoicedViewTest, PlusAndMinusZoomAboutTheMiddleAndStopAtTheWhole)
+    TEST_F(VoicedViewTest, TheTimeSliderZoomsAboutTheMiddleAndStopsAtTheWhole)
     {
         open();
-        click(Part::ZoomOut);
-        EXPECT_EQ(voiced->shown(), (Stretch { 0, k_frames }));
-        click(Part::ZoomIn);
-        EXPECT_EQ(voiced->shown(), (Stretch { 12000, 36000 }));
-        click(Part::ZoomIn);
-        EXPECT_EQ(voiced->shown(), (Stretch { 18000, 30000 }));
-        click(Part::ZoomOut);
-        click(Part::ZoomOut);
-        EXPECT_EQ(voiced->shown(), (Stretch { 0, k_frames }));
+        const auto box = area(take, Part::Zoom).value();
+        const auto along = [&box](float share) {
+            return std::pair<double, double> {
+                (box.min.x + box.width() * share + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+            };
+        };
+
+        drag(along(0.05F), along(0.5F), IO::MouseButtons::Left);
+        frames.tick(2);
+        const auto shown = voiced->shown();
+        EXPECT_LT(shown.second - shown.first, k_frames / 4);
+        EXPECT_NEAR(0.5 * static_cast<double>(shown.first + shown.second), 0.5 * k_frames, 2.0);
+
+        drag(along(0.5F), along(-0.2F), IO::MouseButtons::Left);
+        frames.tick(2);
+        EXPECT_NEAR(static_cast<double>(voiced->shown().second - voiced->shown().first), static_cast<double>(k_frames), 0.05 * k_frames);
     }
 
     TEST_F(VoicedViewTest, AVoiceIsMadeFromTheSelectionAndShapedByItsBar)
@@ -1003,6 +1010,79 @@ namespace {
         EXPECT_FALSE(take->position) << "the newer selection takes over";
         voiced->play();
         EXPECT_EQ(take->audition->position(0), 1000U);
+    }
+
+    TEST_F(VoicedViewTest, ShiftScrollZoomsThePlotUnderThePointerAndLeavesTimeAlone)
+    {
+        open();
+        auto& ctx = voiced->surface().ctx();
+        const auto spot = at(Lane::Waveform, 24000);
+        const Stretch before = voiced->shown();
+        ctx.feed_move(spot.first, spot.second);
+
+        ctx.feed_modifiers(IO::Modifiers::Shift);
+        ctx.feed_scroll(0.0, 3.0);
+        frames.tick(1);
+        EXPECT_LT(take->shown[0].max - take->shown[0].min, 0.9);
+        EXPECT_DOUBLE_EQ(take->shown[1].max - take->shown[1].min, 1.0);
+        EXPECT_EQ(voiced->shown(), before);
+
+        const auto zoomed = take->shown[0];
+        ctx.feed_press(spot.first, spot.second, IO::MouseButtons::Middle);
+        ctx.feed_move(spot.first, spot.second + 40.0);
+        ctx.feed_release(spot.first, spot.second + 40.0, IO::MouseButtons::Middle);
+        EXPECT_NE(take->shown[0].min, zoomed.min);
+        EXPECT_NEAR(take->shown[0].max - take->shown[0].min, zoomed.max - zoomed.min, 1e-9);
+        EXPECT_EQ(voiced->shown(), before);
+
+        ctx.feed_move(spot.first, spot.second);
+        ctx.feed_scroll(0.0, -50.0);
+        EXPECT_DOUBLE_EQ(take->shown[0].min, 0.0);
+        EXPECT_DOUBLE_EQ(take->shown[0].max, 1.0);
+
+        ctx.feed_modifiers(IO::Modifiers {});
+        ctx.feed_scroll(0.0, 3.0);
+        frames.tick(1);
+        EXPECT_LT(voiced->shown().second - voiced->shown().first, before.second - before.first);
+        EXPECT_DOUBLE_EQ(take->shown[0].max, 1.0);
+    }
+
+    TEST_F(VoicedViewTest, TheHeightSliderZoomsEveryPlotAndLeavesTimeAlone)
+    {
+        open();
+        const Stretch before = voiced->shown();
+        const auto box = area(take, Part::Height).value();
+        EXPECT_GT(box.height() * k_tall, box.width() * k_wide) << "it stands up";
+        const auto along = [&box](float share) {
+            return std::pair<double, double> {
+                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - (box.min.y + box.height() * share)) * 0.5 * k_tall
+            };
+        };
+
+        drag(along(0.1F), along(0.5F), IO::MouseButtons::Left);
+        frames.tick(2);
+        for (const auto& shown : take->shown) {
+            EXPECT_LT(shown.max - shown.min, 0.5);
+            EXPECT_NEAR(0.5 * (shown.min + shown.max), 0.5, 1e-6);
+        }
+        EXPECT_EQ(voiced->shown(), before);
+
+        drag(along(0.5F), along(-0.2F), IO::MouseButtons::Left);
+        frames.tick(2);
+        EXPECT_NEAR(take->shown[0].max - take->shown[0].min, 1.0, 0.05);
+    }
+
+    TEST_F(VoicedViewTest, AStrokeOnAZoomedPlotLandsAtTheValueUnderThePointer)
+    {
+        open();
+        take->shown[0] = { .min = 0.5, .max = 0.75 };
+        take->level.clear();
+
+        draw(at(Lane::Waveform, 12000, 0.5F), at(Lane::Waveform, 24000, 0.5F));
+
+        const auto level = take->level.at(18000);
+        ASSERT_TRUE(level.has_value());
+        EXPECT_NEAR(*level, 2.0 * 0.625, 0.02);
     }
 
     TEST_F(VoicedViewTest, SourcesThatDoNotFitArePagedAndNeverSquashed)
