@@ -325,5 +325,71 @@ namespace {
         voiced.reset();
     }
 
+    TEST_F(VoicedCodeTest, RemovingASourceStopsItAndLetsGoOfWhatItHeld)
+    {
+        const auto first = voiced->add(ramp(), "first");
+        const auto second = voiced->add(ramp(), "second");
+        const auto third = voiced->add(ramp(), "third");
+        voiced->activate(second);
+        voiced->select(100, 3000);
+        voiced->mark();
+        const auto voice = second->add_voice({ 0, 4096 });
+        ASSERT_TRUE(voice.has_value());
+        second->play_voice(*voice);
+        voiced->play();
+        const std::weak_ptr<Kakshya::DynamicSoundStream> stream = second->stream;
+
+        ASSERT_TRUE(voiced->remove(voiced->active()));
+        frames.tick(2);
+
+        EXPECT_EQ(voiced->sources(), (std::vector<Held> { first, third }));
+        EXPECT_EQ(voiced->active(), third);
+        EXPECT_FALSE(second->sounding());
+        EXPECT_TRUE(second->voices.empty());
+        EXPECT_TRUE(second->samplers.empty());
+        EXPECT_TRUE(second->groups.empty());
+        EXPECT_EQ(second->stream, nullptr);
+        EXPECT_TRUE(stream.expired()) << "something still holds the removed stream";
+        EXPECT_FALSE(second->add_voice({ 0, 4096 }).has_value());
+        EXPECT_TRUE(voiced->samples(second).data.empty());
+        EXPECT_FALSE(voiced->remove(second));
+
+        EXPECT_TRUE(voiced->remove(third));
+        EXPECT_EQ(voiced->active(), first);
+        EXPECT_TRUE(voiced->remove(first));
+        EXPECT_EQ(voiced->active(), nullptr);
+        EXPECT_TRUE(voiced->sources().empty());
+        voiced->play();
+        voiced->mark();
+        EXPECT_EQ(voiced->apply(), nullptr);
+    }
+
+    TEST_F(VoicedCodeTest, RemovingFromAViewTakesItOffBeforeItIsReleased)
+    {
+        const auto first = voiced->add(ramp(), "first");
+        const auto second = voiced->add(ramp(), "second");
+        ASSERT_TRUE(start_forma());
+        const auto target = Portal::Graphics::get_texture_manager().create_image_target({ .width = 1200, .height = 700 });
+        ASSERT_NE(target, nullptr);
+        voiced->show(Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }));
+        frames.tick(3);
+        ASSERT_NE(voiced->view(first), nullptr);
+
+        ASSERT_TRUE(voiced->remove(first));
+        EXPECT_NE(first->stream, nullptr) << "released while a view may still draw it";
+        frames.tick(2);
+
+        EXPECT_EQ(first->stream, nullptr);
+        EXPECT_EQ(voiced->view(first), nullptr);
+        EXPECT_NE(voiced->view(second), nullptr);
+        EXPECT_EQ(voiced->active(), second);
+
+        ASSERT_TRUE(voiced->remove(second));
+        frames.tick(2);
+        EXPECT_TRUE(voiced->sources().empty());
+        EXPECT_EQ(second->stream, nullptr);
+        voiced.reset();
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

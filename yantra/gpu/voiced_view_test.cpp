@@ -4,6 +4,7 @@
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
+#include "MayaFlux/Kriya/SamplingPipeline.hpp"
 #include "MayaFlux/Yantra/Analyzers/PhonemeAnalyzer.hpp"
 #include "MayaFlux/Yantra/Extractors/SpeechSegmenter.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
@@ -126,6 +127,14 @@ namespace {
             ctx.feed_move(to.first, to.second);
             ctx.feed_release(to.first, to.second, button);
             frames.tick(1);
+        }
+
+        void draw(std::pair<double, double> from, std::pair<double, double> to)
+        {
+            auto& ctx = voiced->surface().ctx();
+            ctx.feed_modifiers(IO::Modifiers::Shift);
+            drag(from, to, IO::MouseButtons::Left);
+            ctx.feed_modifiers(IO::Modifiers {});
         }
 
         static std::vector<double> samples_of(const std::shared_ptr<Kakshya::DynamicSoundStream>& stream, uint32_t channel = 0)
@@ -296,7 +305,7 @@ namespace {
         const auto before = samples_of(take->stream);
         EXPECT_FALSE(voiced->apply());
 
-        drag(at(Lane::Waveform, 12000, 0.02F), at(Lane::Waveform, 24000, 0.02F), IO::MouseButtons::Left);
+        draw(at(Lane::Waveform, 12000, 0.02F), at(Lane::Waveform, 24000, 0.02F));
         const auto made = voiced->apply();
         ASSERT_TRUE(made);
         EXPECT_NE(made, take);
@@ -707,7 +716,7 @@ namespace {
         EXPECT_EQ(voiced->shown(), stretch);
 
         const auto before = samples_of(take->stream);
-        drag(at(Lane::Waveform, 14000, 0.02F), at(Lane::Waveform, 18000, 0.02F), IO::MouseButtons::Left);
+        draw(at(Lane::Waveform, 14000, 0.02F), at(Lane::Waveform, 18000, 0.02F));
         EXPECT_FALSE(voiced->apply());
         EXPECT_EQ(samples_of(take->stream), before);
     }
@@ -948,6 +957,52 @@ namespace {
         EXPECT_FALSE(source->voice_sounding(0));
         click(Part::Play);
         EXPECT_FALSE(voiced->playing());
+    }
+
+    TEST_F(VoicedViewTest, APlainLeftOnAPlotSetsThePositionAndDrawsNothing)
+    {
+        open();
+        for (const auto lane : { Lane::Waveform, Lane::Spectrogram, Lane::Pitch }) {
+            take->position.reset();
+            drag(at(lane, 12000, 0.02F), at(lane, 24000, 0.02F), IO::MouseButtons::Left);
+            ASSERT_TRUE(take->position);
+            EXPECT_NEAR(static_cast<double>(*take->position), 24000.0, 100.0);
+        }
+        EXPECT_FALSE(take->level.drawn);
+        EXPECT_FALSE(take->target.drawn);
+        EXPECT_FALSE(voiced->playing()) << "a scrub of a stopped source leaves it stopped";
+
+        take->position.reset();
+        draw(at(Lane::Waveform, 12000, 0.02F), at(Lane::Waveform, 24000, 0.02F));
+        EXPECT_FALSE(take->position);
+        EXPECT_TRUE(take->level.drawn);
+    }
+
+    TEST_F(VoicedViewTest, PlayingStartsAtThePositionAndLoopsTheSelectionItLiesIn)
+    {
+        open();
+        voiced->select(6000, 30000);
+        drag(at(Lane::Waveform, 12000), at(Lane::Waveform, 12000), IO::MouseButtons::Left);
+        ASSERT_TRUE(take->position);
+        const uint64_t chosen = *take->position;
+
+        voiced->play();
+        ASSERT_TRUE(voiced->playing());
+        EXPECT_EQ(take->audition->position(0), chosen);
+        EXPECT_EQ(take->audition->slice(0).start_frame(), 6000U);
+        EXPECT_EQ(take->audition->slice(0).end_frame(), 29999U);
+
+        drag(at(Lane::Waveform, 40000), at(Lane::Waveform, 40000), IO::MouseButtons::Left);
+        EXPECT_TRUE(voiced->playing()) << "playing carries on from a new position";
+        EXPECT_EQ(take->audition->position(0), take->position);
+        EXPECT_EQ(take->audition->slice(0).end_frame(), k_frames - 1);
+        voiced->stop();
+        EXPECT_FALSE(voiced->playing());
+
+        voiced->select(1000, 5000);
+        EXPECT_FALSE(take->position) << "the newer selection takes over";
+        voiced->play();
+        EXPECT_EQ(take->audition->position(0), 1000U);
     }
 
     TEST_F(VoicedViewTest, SourcesThatDoNotFitArePagedAndNeverSquashed)
