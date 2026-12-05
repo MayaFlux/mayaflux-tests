@@ -169,6 +169,19 @@ TEST_F(FormaWindowApiTest, ASurfaceFromAWindowDescriptionOpensItAndTakesElements
     EXPECT_NE(surface.layer().add(Forma::Element {}).id(), 0U);
 }
 
+TEST_F(FormaWindowApiTest, ATitleAlreadyInUseIsRefusedAndTheFirstWindowIsLeftAsItWas)
+{
+    const Core::WindowCreateInfo info { .title = "FormaTaken", .width = 320, .height = 200 };
+    auto first = Forma::create_surface(info, "taken_first");
+    auto window = expect_window("FormaTaken");
+
+    EXPECT_THROW((void)Forma::create_surface(info, "taken_second"), std::runtime_error);
+
+    EXPECT_EQ(manager().find_window("FormaTaken"), window);
+    EXPECT_EQ(first.window(), window);
+    EXPECT_FALSE(window->should_close());
+}
+
 // =============================================================================
 // Inspect windows
 // =============================================================================
