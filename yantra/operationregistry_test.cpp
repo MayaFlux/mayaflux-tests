@@ -4,6 +4,7 @@
 #include "MayaFlux/Yantra/Analyzers/StatisticalAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/VisionAnalyzer.hpp"
 #include "MayaFlux/Yantra/ComputeGrammar.hpp"
+#include "MayaFlux/Yantra/ComputePipeline.hpp"
 #include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"
 #include "MayaFlux/Yantra/Sorters/RegionKeySorter.hpp"
 #include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
@@ -161,6 +162,34 @@ namespace {
                                  .uses(std::make_shared<RegionKeySorter>())
                                  .build();
         EXPECT_NE(grammar, nullptr);
+    }
+
+    TEST(OperationBindingTest, ThePickedInstanceItselfJoinsAMatrixAndAPipeline)
+    {
+        using Data = std::vector<Kakshya::DataVariant>;
+        using Held = std::shared_ptr<ComputeOperation<Data, Data>>;
+
+        const auto bindings = make_default_registry().resolve(ComputationSignature(MathematicalOperation::GAIN));
+        ASSERT_EQ(bindings.size(), 1U);
+        const auto* held = std::any_cast<Held>(&bindings.front().operation);
+        ASSERT_NE(held, nullptr);
+        const auto concrete = std::any_cast<std::shared_ptr<MathematicalTransformer<>>>(bindings.front().instance);
+        EXPECT_EQ(held->get(), concrete.get());
+
+        ComputeMatrix matrix;
+        ASSERT_TRUE(matrix.add_operation("gain", *held));
+        ComputationPipeline<> pipeline;
+        pipeline.add_operation(*held, "gain");
+
+        auto changed = concrete->config<MathematicalTransformerConfig>();
+        changed.gain_factor = 4.0;
+        concrete->set_config(changed);
+
+        const auto input = to_datum({ { 1.0, -2.0 } });
+        const auto from_matrix = matrix.execute_named<ComputeOperation<Data, Data>, Data>("gain", input);
+        ASSERT_TRUE(from_matrix.has_value());
+        EXPECT_EQ(channel_samples(*from_matrix, 0), (std::vector<double> { 4.0, -8.0 }));
+        EXPECT_EQ(channel_samples(pipeline.process(input), 0), (std::vector<double> { 4.0, -8.0 }));
     }
 
 } // namespace

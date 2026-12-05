@@ -1,5 +1,7 @@
+#include "MayaFlux/Yantra/Analyzers/StatisticalAnalyzer.hpp"
 #include "MayaFlux/Yantra/ComputePipeline.hpp"
 #include "MayaFlux/Yantra/FunctionalOperation.hpp"
+#include "MayaFlux/Yantra/Sorters/StandardSorter.hpp"
 #include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
 #include "transformer_helpers.hpp"
@@ -262,6 +264,129 @@ namespace {
 
         EXPECT_EQ(grammar->process(SampleDatum(Samples { 1.0, -1.0 }), context).data,
             (Samples { 8.0, 6.0 }));
+    }
+
+    ExecutionContext context_of(MathematicalOperation operation, double offset, double gain)
+    {
+        MathematicalTransformerConfig config;
+        config.operation = operation;
+        config.offset_value = offset;
+        config.gain_factor = gain;
+        ExecutionContext context;
+        context.facets.set(config);
+        return context;
+    }
+
+    TEST_P(GrammarLifecycleTest, RulesKeepTheirMethodsWhenTheContextNamesAnother)
+    {
+        const auto grammar = construct(GetParam(), registry(),
+            MathematicalOperation::OFFSET | MathematicalOperation::GAIN,
+            { MathematicalTransformerConfig { .offset_value = 5.0 },
+                MathematicalTransformerConfig { .gain_factor = 7.0 } });
+        const auto input = to_datum({ { 1.0, -2.0 } });
+        expect_channels(grammar->process(input), { { 42.0, 21.0 } });
+
+        const auto context = context_of(MathematicalOperation::POWER, 1.0, 3.0);
+
+        expect_channels(grammar->process(input, context), { { 6.0, -3.0 } });
+        expect_channels(grammar->process(input), { { 6.0, -3.0 } });
+    }
+
+    TEST_P(GrammarLifecycleTest, AContextConfigReplacesEveryOtherSettingOfTheRule)
+    {
+        const auto grammar = construct(GetParam(), registry(),
+            MathematicalOperation::OFFSET | MathematicalOperation::GAIN,
+            { MathematicalTransformerConfig { .offset_value = 5.0 },
+                MathematicalTransformerConfig { .gain_factor = 7.0 } });
+        ExecutionContext context;
+        context.facets.set(MathematicalTransformerConfig {});
+
+        expect_channels(grammar->process(to_datum({ { 1.0, -2.0 } }), context), { { 1.0, -2.0 } });
+    }
+
+    TEST_P(GrammarLifecycleTest, AContextConfigNoStageTakesLeavesTheRulesAsTheyWere)
+    {
+        const auto grammar = construct(GetParam(), registry(),
+            MathematicalOperation::OFFSET | MathematicalOperation::GAIN,
+            { MathematicalTransformerConfig { .offset_value = 5.0 },
+                MathematicalTransformerConfig { .gain_factor = 7.0 } });
+        ExecutionContext context;
+        context.facets.set(TemporalTransformerConfig {});
+
+        expect_channels(grammar->process(to_datum({ { 1.0, -2.0 } }), context), { { 42.0, 21.0 } });
+    }
+
+    TEST(GrammarContextMethodTest, ASuppliedOperationKeepsItsMethodThroughBothWaysOfAddingARule)
+    {
+        auto offset = std::make_shared<MathematicalTransformer<>>();
+        auto settings = offset->config<MathematicalTransformerConfig>();
+        settings.operation = MathematicalOperation::OFFSET;
+        offset->set_config(settings);
+        const auto context = context_of(MathematicalOperation::GAIN, 1.0, 3.0);
+        const auto input = to_datum({ { 1.0, -2.0 } });
+
+        const auto supplied = ComputationGrammar::Builder(registry())
+                                  .rule(MathematicalOperation::OFFSET)
+                                  .uses(offset)
+                                  .build();
+        expect_channels(supplied->process(input, context), { { 2.0, -1.0 } });
+
+        ComputationGrammar added;
+        added.add_operation_rule<MathematicalTransformer<>>("offset", MathematicalOperation::OFFSET);
+        expect_channels(added.process<std::vector<Kakshya::DataVariant>>(input, MathematicalOperation::OFFSET, context),
+            { { 2.0, -1.0 } });
+    }
+
+    TEST(ContextParameterTest, KeepsWhicheverSelectorTheConfigNames)
+    {
+        auto math = std::make_shared<MathematicalTransformer<>>();
+        auto statistics = std::make_shared<StandardStatisticalAnalyzer>();
+        auto sorter = std::make_shared<StandardSorter<>>();
+
+        StatisticalAnalyzerConfig variance;
+        variance.method = StatisticalMethod::VARIANCE;
+        statistics->set_config(variance);
+        StandardSorterConfig stable;
+        stable.algorithm = Kinesis::Discrete::SortingAlgorithm::STABLE;
+        sorter->set_config(stable);
+
+        MathematicalTransformerConfig other_math;
+        other_math.operation = MathematicalOperation::POWER;
+        other_math.exponent = 4.0;
+        StatisticalAnalyzerConfig other_statistics;
+        other_statistics.percentile = 90.0;
+        StandardSorterConfig other_sort;
+        other_sort.chunk_size = 16;
+        ExecutionContext context;
+        context.facets.set(other_math);
+        context.facets.set(other_statistics);
+        context.facets.set(other_sort);
+
+        apply_context_parameters(math, context);
+        apply_context_parameters(statistics, context);
+        apply_context_parameters(sorter, context);
+
+        const auto& held_math = math->config<MathematicalTransformerConfig>();
+        EXPECT_EQ(static_cast<MathematicalOperation>(held_math.operation), MathematicalOperation::GAIN);
+        EXPECT_DOUBLE_EQ(held_math.exponent, 4.0);
+        const auto& held_statistics = statistics->config<StatisticalAnalyzerConfig>();
+        EXPECT_EQ(static_cast<StatisticalMethod>(held_statistics.method), StatisticalMethod::VARIANCE);
+        EXPECT_DOUBLE_EQ(held_statistics.percentile, 90.0);
+        const auto& held_sort = sorter->config<StandardSorterConfig>();
+        EXPECT_EQ(static_cast<Kinesis::Discrete::SortingAlgorithm>(held_sort.algorithm),
+            Kinesis::Discrete::SortingAlgorithm::STABLE);
+        EXPECT_EQ(held_sort.chunk_size, 16U);
+    }
+
+    TEST(ContextParameterTest, AnOperationListingNoConfigsTakesTheFacetsAsTheyAre)
+    {
+        auto operation = std::make_shared<FunctionalOperation<Samples>>([](const SampleDatum& input) { return input; });
+        ExecutionContext context;
+        context.facets.set(AccumulatorConfig { .delta = 7.0 });
+
+        apply_context_parameters(operation, context);
+
+        EXPECT_DOUBLE_EQ(operation->config<AccumulatorConfig>().delta, 7.0);
     }
 
     TEST_P(GrammarLifecycleTest, UnknownSignaturesCannotExecuteAnOtherwiseCompatibleOperation)
