@@ -1,4 +1,8 @@
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/PhonemeAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/PitchAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/VadAnalyzer.hpp"
+#include "MayaFlux/Yantra/Extractors/PhonemeExtractor.hpp"
 #include "MayaFlux/Yantra/Analyzers/SpectralAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/WaveformAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/StatisticalAnalyzer.hpp"
@@ -12,6 +16,8 @@
 #include "transformer_helpers.hpp"
 
 #include <gtest/gtest.h>
+
+#include <fstream>
 #include "../support/test_metadata.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
@@ -162,6 +168,106 @@ namespace {
                                  .uses(std::make_shared<RegionKeySorter>())
                                  .build();
         EXPECT_NE(grammar, nullptr);
+    }
+
+    TEST(DefaultRegistryTest, EntriesAreNamedByTheirClassWhateverTheirTemplateArguments)
+    {
+        const auto registry = make_default_registry();
+        for (const auto& entry : registry.entries()) {
+            EXPECT_TRUE(entry.name.ends_with("Analyzer") || entry.name.ends_with("Extractor")
+                || entry.name.ends_with("Sorter") || entry.name.ends_with("Transformer")
+                || entry.name.starts_with("StandardSorter") || entry.name.starts_with("StandardVectorSorter"))
+                << entry.name;
+            EXPECT_EQ(entry.name.find_first_of(":<> ,"), std::string::npos) << entry.name;
+        }
+    }
+
+    const OperationRegistry::Entry* entry_of(const OperationRegistry& registry, std::type_index type)
+    {
+        const auto found = std::ranges::find(registry.entries(), type, &OperationRegistry::Entry::type);
+        return found == registry.entries().end() ? nullptr : &*found;
+    }
+
+    TEST(OperationListingTest, AConfigWithoutASelectorIsListedAndMadeButNeverResolved)
+    {
+        OperationRegistry registry;
+        registry.add<RegionKeySorter>().add<RegionKeySorter>();
+
+        ASSERT_EQ(registry.entries().size(), 1U);
+        const auto [binding, controls] = registry.entries().front().make();
+        EXPECT_NE(binding.operation.has_value(), false);
+        EXPECT_FALSE(controls.trees.empty());
+        EXPECT_TRUE(registry.resolve(ComputationSignature(WorkflowStage::Sort), nullptr).empty());
+        EXPECT_TRUE(registry.resolve(ComputationSignature(MathematicalOperation::GAIN), nullptr).empty());
+
+        registry.catalog<RegionKeySorter>(WorkflowStage::Sort);
+        EXPECT_EQ(registry.entries().size(), 1U);
+        EXPECT_FALSE(registry.resolve(ComputationSignature(WorkflowStage::Sort), nullptr).empty());
+    }
+
+    TEST(ModelOperationsTest, TheyAreNotInTheDefaultRegistryUntilAdded)
+    {
+        auto registry = make_default_registry();
+        const auto before = registry.entries().size();
+        const std::type_index pitch { typeid(StandardPitchAnalyzer) };
+        const std::type_index voice { typeid(StandardVadAnalyzer) };
+        EXPECT_EQ(entry_of(registry, pitch), nullptr);
+        EXPECT_EQ(entry_of(registry, voice), nullptr);
+        for (const auto& entry : registry.entries()) {
+            EXPECT_TRUE(entry.assets.empty()) << entry.name;
+        }
+
+        add_model_operations(registry);
+
+        ASSERT_GT(registry.entries().size(), before);
+        for (size_t i = before; i < registry.entries().size(); ++i) {
+            EXPECT_FALSE(registry.entries()[i].assets.empty()) << registry.entries()[i].name;
+        }
+        ASSERT_NE(entry_of(registry, pitch), nullptr);
+        EXPECT_EQ(entry_of(registry, pitch)->kind, OperationType::ANALYZER);
+        EXPECT_EQ(entry_of(registry, pitch)->assets, (std::vector<std::string> { PitchAnalyzerConfig {}.weights_path }));
+        const auto* extractor = entry_of(registry, typeid(RegionPhonemeExtractor));
+        ASSERT_NE(extractor, nullptr);
+        EXPECT_EQ(extractor->assets,
+            (std::vector<std::string> { VadAnalyzerConfig {}.weights_path, PhonemeAnalyzerConfig {}.weights_path }));
+    }
+
+    TEST(ModelOperationsTest, AddingThemTwiceListsEachOnce)
+    {
+        OperationRegistry registry;
+        add_model_operations(registry);
+        const auto once = registry.entries().size();
+        add_model_operations(registry);
+        EXPECT_EQ(registry.entries().size(), once);
+    }
+
+    TEST(ModelOperationsTest, MissingAssetsAreThoseNotOnDiskWhenAsked)
+    {
+        const auto path = std::filesystem::temp_directory_path() / "mayaflux_missing_asset_test";
+        std::filesystem::remove(path);
+        OperationRegistry::Entry entry;
+        entry.assets = { path.string() };
+
+        EXPECT_EQ(entry.missing_assets(), entry.assets);
+        std::ofstream(path) << "x";
+        EXPECT_TRUE(entry.missing_assets().empty());
+        std::filesystem::remove(path);
+        EXPECT_EQ(entry.missing_assets(), entry.assets);
+    }
+
+    TEST(ModelOperationsTest, AnEntryWhoseWeightsAreThereCanBeMade)
+    {
+        OperationRegistry registry;
+        add_model_operations(registry);
+        const auto* entry = entry_of(registry, typeid(StandardVadAnalyzer));
+        ASSERT_NE(entry, nullptr);
+        if (!entry->missing_assets().empty()) {
+            EXPECT_THROW(static_cast<void>(entry->make()), std::runtime_error);
+            return;
+        }
+        const auto [binding, controls] = entry->make();
+        EXPECT_TRUE(binding.operation.has_value());
+        EXPECT_FALSE(controls.trees.empty());
     }
 
     TEST(OperationBindingTest, ThePickedInstanceItselfJoinsAMatrixAndAPipeline)

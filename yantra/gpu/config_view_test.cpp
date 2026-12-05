@@ -186,7 +186,7 @@ namespace {
         reveal("use_cubic");
         click("row use_cubic");
         EXPECT_TRUE(held().use_cubic);
-        click("stage off");
+        click("stage tick");
         EXPECT_FALSE(held().use_cubic);
 
         click("action apply");
