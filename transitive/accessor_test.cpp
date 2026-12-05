@@ -654,6 +654,22 @@ TEST(AccessorNumbersTest, OnlySequencesOfNumbersAreListed)
         (std::vector<std::vector<double>> { { 1.0 }, {}, { 2.0, 3.0 } }));
 }
 
+TEST(AccessorNumbersTest, AVectorOfAnEnumIsOneLineOfItsEnumerators)
+{
+    auto value = std::make_shared<std::vector<Step>>(std::vector<Step> { Step::HIGH, Step::LOW, Step::HIGH });
+    const Accessor steps = over(value);
+
+    ASSERT_TRUE(steps.listed());
+    EXPECT_EQ(steps.numbers(), (std::vector<std::vector<double>> { { 2.0, 0.0, 2.0 } }));
+
+    value->clear();
+    EXPECT_EQ(steps.numbers(), (std::vector<std::vector<double>> { {} }));
+
+    EXPECT_TRUE(steps.parse("MIDDLE"));
+    EXPECT_EQ(steps.numbers(), (std::vector<std::vector<double>> { { 1.0 } }));
+    EXPECT_EQ(*steps.chosen(), (std::vector<size_t> { 1 }));
+}
+
 TEST(AccessorNumbersTest, NothingToReadGivesNoNumbers)
 {
     const auto gone = accessor<std::vector<double>>(

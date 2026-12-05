@@ -354,7 +354,7 @@ namespace {
         const auto consonants_of = [](const auto& output) {
             std::vector<std::pair<uint64_t, uint64_t>> out;
             for (const auto& region : output.data.regions) {
-                if (!HubertPhonemeModel::is_vowel(*region.get(Yantra::phoneme_class))) {
+                if (!HubertPhonemeModel::is_vowel(region.template get<Yantra::PhonemeEvent>()->phoneme)) {
                     out.emplace_back(region.start_coordinates[0], region.end_coordinates[0]);
                 }
             }

@@ -235,8 +235,8 @@ namespace {
         const auto regions = Yantra::phoneme_regions(analysis, 0, 0);
         ASSERT_EQ(regions.regions.size(), analysis.events.size());
         EXPECT_EQ(regions.regions.front().label, std::optional<std::string>("G"));
-        ASSERT_NE(regions.regions.front().get(Yantra::phoneme_class), nullptr);
-        EXPECT_EQ(*regions.regions.front().get(Yantra::phoneme_class), static_cast<uint32_t>(first.phoneme));
+        ASSERT_NE(regions.regions.front().get<Yantra::PhonemeEvent>(), nullptr);
+        EXPECT_EQ(regions.regions.front().get<Yantra::PhonemeEvent>()->phoneme, first.phoneme);
         EXPECT_NE(analysis.posterior_tensor("posteriors"), nullptr);
         EXPECT_NE(analysis.embedding_tensor("states"), nullptr);
     }
