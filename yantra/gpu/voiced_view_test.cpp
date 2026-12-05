@@ -1,0 +1,977 @@
+#include "../../support/forma_rig.hpp"
+#include "../../support/test_metadata.hpp"
+
+#include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Graphics/ComputePress.hpp"
+#include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
+#include "MayaFlux/Yantra/Analyzers/PhonemeAnalyzer.hpp"
+#include "MayaFlux/Yantra/Extractors/SpeechSegmenter.hpp"
+#include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/AudioPlayer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/OperationsView.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/RegionView.hpp"
+#include "MayaFlux/Yantra/Workflows/Voiced/VoicedWorkflow.hpp"
+
+MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+
+namespace MayaFlux::Test {
+namespace {
+
+    using Yantra::Voiced::VoicedWorkflow;
+    using Stretch = VoicedWorkflow::Stretch;
+    using Source = std::shared_ptr<Yantra::Common::AudioSource>;
+    using Lane = Yantra::Common::AudioLane;
+    using Part = Yantra::Common::AudioPart;
+    using Voice = Yantra::Common::VoicePart;
+    using Map = Yantra::Common::TimeMapPart;
+    using Shape = Yantra::Common::TimeShape;
+
+    constexpr uint32_t k_wide = 1200;
+    constexpr uint32_t k_tall = 700;
+    constexpr uint64_t k_frames = 48000;
+
+    class VoicedViewTest : public FormaRigTest {
+    protected:
+        void SetUp() override
+        {
+            FormaRigTest::SetUp();
+            if (IsSkipped())
+                return;
+
+            Portal::Graphics::get_render_flow().shutdown();
+            ASSERT_TRUE(Portal::Graphics::get_render_flow().initialize());
+            Portal::Graphics::get_compute_press().shutdown();
+            ASSERT_TRUE(Portal::Graphics::get_compute_press().initialize());
+
+            target =Portal::Graphics::get_texture_manager().create_image_target({ .width = k_wide, .height = k_tall });
+            ASSERT_NE(target, nullptr);
+            Yantra::Voiced::VoicedOptions options;
+            options.pitch_weights = "data/tensors/none/missing.pt";
+            voiced = std::make_unique<VoicedWorkflow>(frames.scheduler, buffer_manager,
+                Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }), options);
+        }
+
+        void TearDown() override
+        {
+            take.reset();
+            voiced.reset();
+            target.reset();
+            FormaRigTest::TearDown();
+            if (!IsSkipped()) {
+                Portal::Graphics::get_compute_press().shutdown();
+                Portal::Graphics::get_render_flow().shutdown();
+            }
+        }
+
+        static std::vector<Kakshya::Region> marks_of(const Source& source)
+        {
+            return source->marked ? source->marked->regions : std::vector<Kakshya::Region> {};
+        }
+
+        static std::shared_ptr<Kakshya::DynamicSoundStream> tone(uint32_t channels = 1)
+        {
+            std::vector<double> samples(k_frames);
+            for (size_t i = 0; i < samples.size(); ++i) {
+                samples[i] = 0.5 * std::sin(0.01 * static_cast<double>(i));
+            }
+            auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, channels);
+            stream->write_frames(std::vector<std::span<const double>>(channels, std::span<const double>(samples)), 0);
+            return stream;
+        }
+
+        void open(uint32_t channels = 1)
+        {
+            take = voiced->add(tone(channels), "take");
+            frames.tick(3);
+            voiced->set_editing(take, true);
+            frames.tick(3);
+        }
+
+        template <typename... A>
+        std::optional<Kinesis::AABB2D> area(const Source& source, A... part) const
+        {
+            const auto view = voiced->view(source);
+            return view ? view->area(part...) : std::nullopt;
+        }
+
+        template <typename... A>
+        void click(A... part)
+        {
+            const auto box = area(take, part...).value();
+            const std::pair<double, double> middle {
+                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+            };
+            drag(middle, middle, IO::MouseButtons::Left);
+            frames.tick(3);
+        }
+
+        std::pair<double, double> over(const std::optional<Kinesis::AABB2D>& lane, uint64_t frame, float up = 0.5F) const
+        {
+            const auto time = area(take, Part::Time).value();
+            const float x = time.min.x + time.width() * static_cast<float>(frame) / static_cast<float>(k_frames);
+            const float y = lane.value().min.y + lane->height() * up;
+            return { (x + 1.0) * 0.5 * k_wide, (1.0 - y) * 0.5 * k_tall };
+        }
+
+        std::pair<double, double> at(Lane lane, uint64_t frame, float up = 0.5F) const
+        {
+            return over(area(take, lane), frame, up);
+        }
+
+        void drag(std::pair<double, double> from, std::pair<double, double> to, IO::MouseButtons button)
+        {
+            auto& ctx = voiced->surface().ctx();
+            ctx.feed_move(from.first, from.second);
+            ctx.feed_press(from.first, from.second, button);
+            ctx.feed_move(to.first, to.second);
+            ctx.feed_release(to.first, to.second, button);
+            frames.tick(1);
+        }
+
+        static std::vector<double> samples_of(const std::shared_ptr<Kakshya::DynamicSoundStream>& stream, uint32_t channel = 0)
+        {
+            std::vector<double> out(stream->get_num_frames());
+            stream->get_channel_frames(std::span<double>(out), channel, 0);
+            return out;
+        }
+
+        std::shared_ptr<Portal::Graphics::ImageTarget> target;
+        std::unique_ptr<VoicedWorkflow> voiced;
+        Source take;
+    };
+
+    TEST_F(VoicedViewTest, ArrivingIsTheViewAndWhatIsAddedAppearsOnTheNextFrame)
+    {
+        frames.tick(3);
+        EXPECT_TRUE(voiced->sources().empty());
+        EXPECT_FALSE(voiced->active());
+        voiced->play();
+        voiced->mark();
+        EXPECT_FALSE(voiced->apply());
+
+        take = voiced->add(tone(), "take");
+        const auto second = voiced->add(tone(), "take");
+        EXPECT_TRUE(voiced->sources().empty());
+        frames.tick(2);
+
+        EXPECT_EQ(voiced->sources(), (std::vector<Source> { take, second }));
+        EXPECT_EQ(voiced->active(), take);
+        EXPECT_TRUE(area(take, Part::Time));
+        EXPECT_TRUE(area(take, Part::Play));
+        EXPECT_TRUE(area(take, Part::Switch));
+        EXPECT_TRUE(area(take, Lane::Waveform));
+        EXPECT_TRUE(area(take, Lane::Regions));
+        EXPECT_FALSE(take->editing);
+        EXPECT_FALSE(area(take, Lane::Spectrogram));
+        EXPECT_FALSE(area(take, Lane::Pitch));
+        EXPECT_FALSE(voiced->view(nullptr));
+        EXPECT_TRUE(voiced->pitch(take).empty());
+
+        EXPECT_THROW(voiced->add(nullptr, "none"), std::invalid_argument);
+        EXPECT_THROW(voiced->add(std::make_shared<Kakshya::DynamicSoundStream>(48000, 1), "empty"), std::invalid_argument);
+    }
+
+    TEST_F(VoicedViewTest, ASourceThatIsNotHeldChangesNothing)
+    {
+        open();
+        const auto foreign = std::make_shared<Yantra::Common::AudioSource>();
+        foreign->name = take->name;
+        foreign->stream = tone();
+
+        voiced->activate(foreign);
+        voiced->set_editing(foreign, true);
+        voiced->set_visible(foreign, Yantra::Voiced::VoicedPlot::Waveform, false);
+        voiced->activate(nullptr);
+        voiced->set_editing(nullptr, true);
+        frames.tick(3);
+
+        EXPECT_EQ(voiced->active(), take);
+        EXPECT_FALSE(foreign->editing);
+        EXPECT_FALSE(foreign->hidden[0]);
+        EXPECT_FALSE(voiced->visible(foreign, Yantra::Voiced::VoicedPlot::Waveform));
+        EXPECT_FALSE(voiced->view(foreign));
+        EXPECT_TRUE(voiced->pitch(foreign).empty());
+        EXPECT_FALSE(voiced->capture(foreign));
+        EXPECT_EQ(voiced->sources(), (std::vector<Source> { take }));
+    }
+
+    TEST_F(VoicedViewTest, SourcesThatReadAlikeStaySeparate)
+    {
+        const auto first = voiced->add(tone(), "same");
+        const auto second = voiced->add(tone(), "same");
+        frames.tick(3);
+        ASSERT_NE(first, second);
+        EXPECT_EQ(first->name, second->name);
+
+        voiced->activate(second);
+        voiced->select(1000, 2000);
+        voiced->mark();
+        voiced->set_editing(second, true);
+        frames.tick(3);
+
+        EXPECT_TRUE(marks_of(first).empty());
+        EXPECT_EQ(marks_of(second).size(), 1U);
+        EXPECT_FALSE(first->editing);
+        EXPECT_FALSE(area(first, Lane::Spectrogram));
+        EXPECT_TRUE(area(second, Lane::Spectrogram));
+        ASSERT_TRUE(voiced->view(first));
+        EXPECT_EQ(voiced->view(first)->source(), first);
+        EXPECT_EQ(voiced->view(second)->source(), second);
+    }
+
+    TEST_F(VoicedViewTest, AddingPastOneFramesRoomGivesNullAndHoldsTheRest)
+    {
+        std::vector<Source> taken;
+        size_t refused = 0;
+        for (int i = 0; i < 200; ++i) {
+            auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+            const std::vector<double> samples(512, 0.25);
+            stream->write_frames(std::vector<std::span<const double>> { samples }, 0);
+            if (auto source = voiced->add(stream, "n")) {
+                taken.push_back(std::move(source));
+            } else {
+                ++refused;
+            }
+        }
+        EXPECT_GT(refused, 0U);
+        ASSERT_FALSE(taken.empty());
+
+        frames.tick(2);
+        EXPECT_EQ(voiced->sources(), taken);
+    }
+
+    TEST_F(VoicedViewTest, APartThatIsNotShownHasNoArea)
+    {
+        open();
+        EXPECT_FALSE(area(take, Voice::Play, size_t { 0 }));
+        EXPECT_FALSE(voiced->view(take)->output_area(0, 0));
+        EXPECT_FALSE(area(take, Map::Graph));
+        EXPECT_FALSE(area(take, Shape::Linear));
+
+        click(Part::AddVoice);
+        EXPECT_TRUE(area(take, Voice::Play, size_t { 0 }));
+        EXPECT_FALSE(area(take, Voice::Play, size_t { 1 }));
+        EXPECT_FALSE(voiced->view(take)->output_area(1, 0));
+        EXPECT_FALSE(voiced->view(take)->output_area(0, take->outputs));
+        EXPECT_FALSE(area(take, Map::Graph));
+
+        const auto box = voiced->view(take)->output_area(0, 0);
+        ASSERT_TRUE(box);
+        ASSERT_TRUE(take->voice_routed(0, 0));
+        const std::pair<double, double> middle {
+            (box->center().x + 1.0) * 0.5 * k_wide, (1.0 - box->center().y) * 0.5 * k_tall
+        };
+        drag(middle, middle, IO::MouseButtons::Left);
+        frames.tick(3);
+        EXPECT_FALSE(take->voice_routed(0, 0));
+    }
+
+    TEST_F(VoicedViewTest, TheRightButtonSelectsAndTheLeftOneDoesNot)
+    {
+        open();
+
+        drag(at(Lane::Waveform, 12000), at(Lane::Waveform, 24000), IO::MouseButtons::Left);
+        EXPECT_FALSE(voiced->selection());
+        voiced->revert();
+
+        drag(at(Lane::Spectrogram, 12000), at(Lane::Spectrogram, 24000), IO::MouseButtons::Right);
+        ASSERT_TRUE(voiced->selection());
+        EXPECT_NEAR(static_cast<double>(voiced->selection()->first), 12000.0, 100.0);
+        EXPECT_NEAR(static_cast<double>(voiced->selection()->second), 24000.0, 100.0);
+
+        voiced->zoom_to_selection();
+        EXPECT_NEAR(static_cast<double>(voiced->shown().first), 12000.0, 100.0);
+        voiced->show_all();
+        EXPECT_EQ(voiced->shown(), (Stretch { 0, k_frames }));
+
+        voiced->select(500, 400);
+        EXPECT_FALSE(voiced->selection());
+        voiced->select(100, k_frames * 4);
+        EXPECT_EQ(voiced->selection(), (Stretch { 100, k_frames }));
+    }
+
+    TEST_F(VoicedViewTest, ADrawnLevelRendersIntoANewStreamInEveryChannelAndKeepsTheOld)
+    {
+        open(2);
+        const auto before = samples_of(take->stream);
+        EXPECT_FALSE(voiced->apply());
+
+        drag(at(Lane::Waveform, 12000, 0.02F), at(Lane::Waveform, 24000, 0.02F), IO::MouseButtons::Left);
+        const auto made = voiced->apply();
+        ASSERT_TRUE(made);
+        EXPECT_NE(made, take);
+        EXPECT_EQ(made->name, "take edit");
+        frames.tick(2);
+        EXPECT_EQ(voiced->active(), made);
+        EXPECT_TRUE(area(made, Part::Time));
+
+        const auto out = made->stream;
+        ASSERT_TRUE(out);
+        ASSERT_EQ(out->get_num_channels(), 2U);
+        ASSERT_EQ(out->get_num_frames(), k_frames);
+        for (uint32_t channel = 0; channel < 2; ++channel) {
+            const auto after = samples_of(out, channel);
+            EXPECT_NEAR(after[18000], 0.0, 0.03);
+            EXPECT_DOUBLE_EQ(after[6000], before[6000]);
+            EXPECT_DOUBLE_EQ(after[40000], before[40000]);
+            EXPECT_LT(std::abs(after[18000]), std::abs(before[18000]) * 0.1 + 1.0e-9);
+        }
+        EXPECT_EQ(samples_of(take->stream), before);
+
+        voiced->revert();
+        EXPECT_FALSE(voiced->apply());
+    }
+
+    TEST_F(VoicedViewTest, MarksAreMadeFromTheSelectionTakenByALeftPressAndRemoved)
+    {
+        open();
+        voiced->mark();
+        EXPECT_TRUE(marks_of(take).empty());
+
+        voiced->select(1000, 2000);
+        voiced->mark();
+        voiced->select(30000, 36000);
+        voiced->mark();
+        ASSERT_EQ(marks_of(take).size(), 2U);
+        frames.tick(2);
+
+        drag(at(Lane::Regions, 1500), at(Lane::Regions, 1500), IO::MouseButtons::Left);
+        EXPECT_EQ(voiced->selection(), (Stretch { 1000, 2000 }));
+        drag(at(Lane::Regions, 20000), at(Lane::Regions, 20000), IO::MouseButtons::Left);
+        EXPECT_EQ(voiced->selection(), (Stretch { 1000, 2000 }));
+        drag(at(Lane::Regions, 1500), at(Lane::Regions, 1500), IO::MouseButtons::Left);
+        voiced->erase();
+        ASSERT_EQ(marks_of(take).size(), 1U);
+        EXPECT_EQ(marks_of(take).front().start_coordinates[0], 30000U);
+        voiced->erase();
+        EXPECT_EQ(marks_of(take).size(), 1U);
+    }
+
+    TEST_F(VoicedViewTest, EachPlotHidesAndReturnsAndAHiddenOneTakesNoDrawing)
+    {
+        using Yantra::Voiced::VoicedPlot;
+        open();
+        const auto tall = area(take, Lane::Waveform)->height();
+
+        voiced->show_plot(VoicedPlot::Spectrogram, false);
+        voiced->show_plot(VoicedPlot::Pitch, false);
+        frames.tick(2);
+        EXPECT_FALSE(voiced->plot_shown(VoicedPlot::Pitch));
+        EXPECT_FALSE(area(take, Lane::Spectrogram));
+        EXPECT_FALSE(area(take, Lane::Pitch));
+        EXPECT_GT(area(take, Lane::Waveform)->height(), tall);
+
+        voiced->show_plot(VoicedPlot::Waveform, false);
+        frames.tick(2);
+        EXPECT_FALSE(area(take, Lane::Waveform));
+        ASSERT_TRUE(area(take, Lane::Regions));
+        drag(at(Lane::Regions, 12000), at(Lane::Regions, 24000), IO::MouseButtons::Left);
+        EXPECT_FALSE(voiced->apply());
+
+        for (const auto plot : { VoicedPlot::Waveform, VoicedPlot::Spectrogram, VoicedPlot::Pitch }) {
+            voiced->show_plot(plot, true);
+        }
+        frames.tick(2);
+        for (const auto lane : { Lane::Waveform, Lane::Spectrogram, Lane::Pitch }) {
+            EXPECT_TRUE(area(take, lane));
+        }
+    }
+
+    TEST_F(VoicedViewTest, OneStreamsHiddenPlotGivesItsRoomToTheRestAndTakesItBack)
+    {
+        using Yantra::Voiced::VoicedPlot;
+        const auto other_source = voiced->add(tone(), "other");
+        open();
+        voiced->set_editing(other_source, true);
+        frames.tick(3);
+        const std::array<Lane, 3> lanes { Lane::Waveform, Lane::Spectrogram, Lane::Pitch };
+        const std::array<VoicedPlot, 3> plots { VoicedPlot::Waveform, VoicedPlot::Spectrogram, VoicedPlot::Pitch };
+        const auto box = [this](Lane lane) { return area(take, lane).value(); };
+        std::array<Kinesis::AABB2D, 3> before {};
+        for (size_t i = 0; i < lanes.size(); ++i) {
+            before[i] = box(lanes[i]);
+        }
+        const auto other = area(other_source, Lane::Waveform)->height();
+
+        for (size_t gone = 0; gone < plots.size(); ++gone) {
+            voiced->set_visible(take, plots[gone], false);
+            frames.tick(2);
+            EXPECT_FALSE(area(take, lanes[gone])) << gone;
+            EXPECT_FLOAT_EQ(area(other_source, Lane::Waveform)->height(), other);
+            for (size_t i = 0; i < lanes.size(); ++i) {
+                if (i == gone) {
+                    continue;
+                }
+                EXPECT_GT(box(lanes[i]).height(), before[i].height()) << gone << " " << i;
+                if (i > gone) {
+                    EXPECT_GT(box(lanes[i]).max.y, before[i].max.y) << gone << " " << i;
+                }
+            }
+
+            voiced->set_visible(take, plots[gone], true);
+            frames.tick(2);
+            for (size_t i = 0; i < lanes.size(); ++i) {
+                EXPECT_FLOAT_EQ(box(lanes[i]).max.y, before[i].max.y) << i;
+                EXPECT_FLOAT_EQ(box(lanes[i]).height(), before[i].height()) << i;
+            }
+        }
+        voiced->set_visible(nullptr, VoicedPlot::Pitch, false);
+    }
+
+    TEST_F(VoicedViewTest, FocusAnalyzesTheShownStretchAndNeedsASpectrogramToDoIt)
+    {
+        using Yantra::Voiced::VoicedPlot;
+        EXPECT_FALSE(voiced->focus());
+        open();
+
+        voiced->select(12000, 14000);
+        voiced->zoom_to_selection();
+        frames.tick(1);
+        EXPECT_TRUE(voiced->focus());
+        frames.tick(2);
+        voiced->show_all();
+        EXPECT_TRUE(voiced->focus());
+
+        voiced->set_visible(take, VoicedPlot::Spectrogram, false);
+        EXPECT_FALSE(voiced->focus());
+        voiced->show_plot(VoicedPlot::Spectrogram, false);
+        frames.tick(2);
+        EXPECT_FALSE(voiced->focus());
+    }
+
+    TEST_F(VoicedViewTest, AnAnalysisAddsNoStreamAndSaysWhereItWent)
+    {
+        open(2);
+        const auto view = voiced->operations();
+        ASSERT_TRUE(view->add("EnergyAnalyzer"));
+        frames.tick(3);
+
+        EXPECT_FALSE(voiced->apply_operation());
+        frames.tick(3);
+
+        EXPECT_EQ(voiced->sources().size(), 1U);
+        EXPECT_EQ(view->drawn(), 1U);
+        EXPECT_NE(view->problem().find("plotted"), std::string::npos) << view->problem();
+    }
+
+    TEST_F(VoicedViewTest, RegionsFoundMakeTheirOwnGroupWhereTheyWereFound)
+    {
+        open(2);
+        const auto view = voiced->operations();
+        ASSERT_TRUE(view->add("RegionKeySorter"));
+        voiced->select(12000, 24000);
+
+        static_cast<void>(voiced->apply_operation());
+        frames.tick(3);
+
+        ASSERT_EQ(take->groups.size(), 1U) << view->problem();
+        EXPECT_FALSE(take->marked);
+        const auto found = take->groups.front();
+        ASSERT_EQ(found->regions.size(), 1U);
+        EXPECT_EQ(found->regions.front().start_coordinates[0], 12000U);
+        EXPECT_EQ(found->regions.front().end_coordinates[0], 23999U);
+
+        voiced->select(30000, 36000);
+        voiced->mark();
+        frames.tick(3);
+        ASSERT_EQ(take->groups.size(), 2U);
+        EXPECT_EQ(found->regions.size(), 1U);
+        EXPECT_EQ(marks_of(take).size(), 1U);
+
+        drag(at(Lane::Regions, 15000, 0.75F), at(Lane::Regions, 15000, 0.75F), IO::MouseButtons::Left);
+        ASSERT_TRUE(take->taken);
+        EXPECT_EQ(take->taken->first, found);
+        voiced->erase();
+        frames.tick(3);
+        EXPECT_EQ(take->groups, (std::vector { take->marked }));
+    }
+
+    struct RunRecord {
+        int run { 0 };
+    };
+
+    TEST_F(VoicedViewTest, ANewStreamHoldsItsOwnCopyOfTheGroups)
+    {
+        open();
+        voiced->select(1000, 2000);
+        voiced->mark();
+        auto found = std::make_shared<Kakshya::RegionGroup>("found");
+        found->add_region(Kakshya::Region::audio_span(3000, 3999, 0, 0));
+        found->set(RunRecord { 7 });
+        take->groups.push_back(found);
+
+        voiced->draw_level(12000, 0.5, 24000, 0.5);
+        const auto made = voiced->apply();
+        ASSERT_TRUE(made);
+
+        ASSERT_EQ(made->groups.size(), 2U);
+        ASSERT_TRUE(made->marked);
+        EXPECT_EQ(made->marked, made->groups[0]);
+        EXPECT_NE(made->marked, take->marked);
+        EXPECT_NE(made->groups[1], found);
+        EXPECT_EQ(made->groups[1]->name, "found");
+        ASSERT_NE(made->groups[1]->get<RunRecord>(), nullptr);
+        EXPECT_EQ(made->groups[1]->get<RunRecord>()->run, 7);
+
+        made->marked->regions.clear();
+        made->groups[1]->regions.front().start_coordinates[0] = 0;
+        EXPECT_EQ(marks_of(take).size(), 1U);
+        EXPECT_EQ(found->regions.front().start_coordinates[0], 3000U);
+    }
+
+    TEST_F(VoicedViewTest, AChangeOfLengthDropsTheRegionsThatReachIt)
+    {
+        open(2);
+        for (const auto& [first, end] : { Stretch { 1000, 2000 }, Stretch { 11000, 12000 }, Stretch { 11500, 12001 }, Stretch { 30000, 36000 } }) {
+            voiced->select(first, end);
+            voiced->mark();
+        }
+        auto later = std::make_shared<Kakshya::RegionGroup>("later");
+        later->add_region(Kakshya::Region::audio_span(40000, 41000, 0, 1));
+        take->groups.push_back(later);
+
+        const auto view = voiced->operations();
+        ASSERT_TRUE(view->add("TemporalTransformer"));
+        frames.tick(3);
+        auto controls = view->controls(0);
+        auto* operation = controls.find(FacetMember<&Yantra::TemporalTransformerConfig::operation>::id());
+        auto* factor = controls.find(FacetMember<&Yantra::TemporalTransformerConfig::stretch_factor>::id());
+        ASSERT_TRUE(operation && factor);
+        ASSERT_TRUE(operation->parse("TIME_STRETCH"));
+        ASSERT_TRUE(factor->parse("0.5"));
+
+        voiced->select(12000, 24000);
+        const auto made = voiced->apply_operation();
+        ASSERT_TRUE(made) << view->problem();
+        ASSERT_NE(made->length, take->length);
+
+        const auto kept = marks_of(made);
+        ASSERT_EQ(kept.size(), 2U);
+        EXPECT_EQ(kept[0].start_coordinates[0], 1000U);
+        EXPECT_EQ(kept[1].start_coordinates[0], 11000U);
+        EXPECT_EQ(made->groups, (std::vector { made->marked }));
+        EXPECT_EQ(marks_of(take).size(), 4U);
+        EXPECT_EQ(later->regions.size(), 1U);
+    }
+
+    TEST_F(VoicedViewTest, TheMarkedGroupStaysWhenItsLastRegionGoes)
+    {
+        open();
+        voiced->select(1000, 2000);
+        voiced->mark();
+        const auto marked = take->marked;
+        voiced->erase();
+        frames.tick(2);
+
+        EXPECT_EQ(take->groups, (std::vector { marked }));
+        EXPECT_TRUE(marked->regions.empty());
+        EXPECT_FALSE(take->taken);
+        voiced->erase();
+
+        voiced->mark();
+        frames.tick(2);
+        EXPECT_EQ(take->marked, marked);
+        EXPECT_EQ(take->groups.size(), 1U);
+        EXPECT_EQ(marked->regions.size(), 1U);
+    }
+
+    TEST_F(VoicedViewTest, ARegionViewStacksOverlapsAndFindsOnlyWhatIsUnderAPoint)
+    {
+        using Yantra::Common::RegionView;
+        EXPECT_EQ(RegionView::rows(Kakshya::RegionGroup("empty")), 1U);
+
+        auto group = std::make_shared<Kakshya::RegionGroup>("lane");
+        group->add_region(Kakshya::Region {});
+        group->add_region(Kakshya::Region::time_span(0, 199));
+        group->add_region(Kakshya::Region::time_span(300, 699));
+        group->add_region(Kakshya::Region::time_span(2000, 2999));
+        EXPECT_EQ(RegionView::rows(*group), 1U);
+        group->add_region(Kakshya::Region::time_span(500, 899));
+        ASSERT_EQ(RegionView::rows(*group), 2U);
+
+        RegionView lane(voiced->surface(), group);
+        lane.build(Yantra::Common::AudioPlayer::Metrics::of(voiced->surface()),
+            { .min = { -0.5F, -0.1F }, .max = { 0.5F, 0.1F } });
+        const Stretch shown { 0, 1000 };
+        lane.draw(shown, size_t { 99 });
+
+        const auto under = [&](float frame, float y) { return lane.at({ -0.5F + frame / 1000.0F, y }, shown); };
+        EXPECT_EQ(under(100.0F, 0.05F), 1U);
+        EXPECT_EQ(under(400.0F, 0.05F), 2U);
+        EXPECT_EQ(under(600.0F, 0.05F), 2U);
+        EXPECT_EQ(under(600.0F, -0.05F), 4U);
+        EXPECT_FALSE(under(250.0F, 0.05F));
+        EXPECT_FALSE(under(100.0F, -0.05F));
+        EXPECT_FALSE(lane.at({ -0.6F, 0.05F }, shown));
+        EXPECT_FALSE(lane.at({ -0.4F, 0.2F }, shown));
+        EXPECT_FALSE(lane.at({ -0.4F, -0.1F }, shown));
+        EXPECT_EQ(lane.at({ 0.0F, 0.05F }, { 2000, 3000 }), 3U);
+        EXPECT_FALSE(lane.at({ 0.0F, 0.05F }, { 5000, 6000 }));
+
+        lane.clear();
+        lane.draw(shown, std::nullopt);
+        lane.clear();
+    }
+
+    TEST_F(VoicedViewTest, TheTakenRegionGivesWhatItCarriesAndNothingElse)
+    {
+        open();
+        EXPECT_TRUE(voiced->records().trees.empty());
+
+        auto found = std::make_shared<Kakshya::RegionGroup>("found");
+        auto region = Kakshya::Region::audio_span(1000, 1999, 0, 0, "G");
+        region.set(Yantra::SpeechPresence { 0.25 });
+        region.set(RunRecord { 3 });
+        found->add_region(region);
+        take->groups.push_back(found);
+
+        take->taken.emplace(found, size_t { 0 });
+        auto one = voiced->records();
+        EXPECT_EQ(one.name, "G");
+        ASSERT_EQ(one.trees.size(), 1U);
+        auto* probability = one.find(FacetMember<&Yantra::SpeechPresence::probability>::id());
+        ASSERT_NE(probability, nullptr);
+        EXPECT_EQ(probability->number(), 0.25);
+
+        found->regions.front().set(Yantra::PhonemeEvent { .phoneme = Yantra::Phoneme::G });
+        EXPECT_EQ(voiced->records().trees.size(), 2U);
+
+        take->taken.emplace(found, size_t { 5 });
+        EXPECT_TRUE(voiced->records().trees.empty());
+
+        voiced->select(30000, 36000);
+        voiced->mark();
+        EXPECT_TRUE(voiced->records().trees.empty());
+    }
+
+    TEST_F(VoicedViewTest, PickedOperationsTakeRoomAndReplaceOnlyTheSelection)
+    {
+        open(2);
+        const auto wide = area(take, Lane::Waveform)->width();
+        EXPECT_FALSE(voiced->apply_operation());
+
+        const auto view = voiced->operations();
+        ASSERT_NE(view, nullptr);
+        EXPECT_FALSE(view->add("nothing"));
+        EXPECT_FALSE(voiced->apply_operation());
+
+        ASSERT_TRUE(view->add("TemporalTransformer"));
+        frames.tick(3);
+        EXPECT_LT(area(take, Lane::Waveform)->width(), wide);
+        EXPECT_FALSE(view->controls(0).trees.empty());
+
+        const auto before = samples_of(take->stream, 1);
+        voiced->select(12000, 24000);
+        const auto made = voiced->apply_operation();
+        ASSERT_TRUE(made);
+        const auto after = samples_of(made->stream, 1);
+        ASSERT_EQ(after.size(), before.size());
+        EXPECT_DOUBLE_EQ(after[11999], before[11999]);
+        EXPECT_DOUBLE_EQ(after[12000], before[23999]);
+        EXPECT_DOUBLE_EQ(after[23999], before[12000]);
+        EXPECT_DOUBLE_EQ(after[24000], before[24000]);
+        EXPECT_EQ(samples_of(take->stream, 1), before);
+
+        voiced->close_operations();
+        frames.tick(3);
+        EXPECT_FLOAT_EQ(area(made, Lane::Waveform)->width(), wide);
+    }
+
+    TEST_F(VoicedViewTest, APlayerTurnsIntoAnEditorAndBackKeepingWhatWasDone)
+    {
+        take = voiced->add(tone(), "take");
+        frames.tick(3);
+        voiced->select(12000, 24000);
+        voiced->mark();
+        voiced->zoom_to_selection();
+        frames.tick(1);
+        const auto stretch = voiced->shown();
+
+        const auto middle = [this] {
+            const auto box = area(take, Part::Switch).value();
+            return std::pair<double, double> { (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall };
+        };
+        drag(middle(), middle(), IO::MouseButtons::Left);
+        frames.tick(3);
+        EXPECT_TRUE(take->editing);
+        EXPECT_TRUE(area(take, Lane::Spectrogram));
+        EXPECT_EQ(voiced->selection(), (Stretch { 12000, 24000 }));
+        EXPECT_EQ(voiced->shown(), stretch);
+        EXPECT_EQ(marks_of(take).size(), 1U);
+
+        drag(middle(), middle(), IO::MouseButtons::Left);
+        frames.tick(3);
+        EXPECT_FALSE(take->editing);
+        EXPECT_FALSE(area(take, Lane::Spectrogram));
+        EXPECT_EQ(voiced->selection(), (Stretch { 12000, 24000 }));
+        EXPECT_EQ(voiced->shown(), stretch);
+
+        const auto before = samples_of(take->stream);
+        drag(at(Lane::Waveform, 14000, 0.02F), at(Lane::Waveform, 18000, 0.02F), IO::MouseButtons::Left);
+        EXPECT_FALSE(voiced->apply());
+        EXPECT_EQ(samples_of(take->stream), before);
+    }
+
+    TEST_F(VoicedViewTest, OverlappingMarksStackInRowsAndEachIsTakenInItsOwn)
+    {
+        open();
+        voiced->select(2000, 30000);
+        voiced->mark();
+        frames.tick(2);
+        const auto one_row = area(take, Lane::Regions)->height();
+
+        voiced->select(10000, 20000);
+        voiced->mark();
+        voiced->select(40000, 44000);
+        voiced->mark();
+        frames.tick(2);
+        EXPECT_GT(area(take, Lane::Regions)->height(), one_row);
+
+        drag(at(Lane::Regions, 25000, 0.25F), at(Lane::Regions, 25000, 0.25F), IO::MouseButtons::Left);
+        voiced->erase();
+        EXPECT_EQ(marks_of(take).size(), 3U);
+
+        drag(at(Lane::Regions, 15000, 0.75F), at(Lane::Regions, 15000, 0.75F), IO::MouseButtons::Left);
+        voiced->erase();
+        ASSERT_EQ(marks_of(take).size(), 2U);
+        EXPECT_EQ(marks_of(take).front().start_coordinates[0], 10000U);
+
+        frames.tick(2);
+        EXPECT_FLOAT_EQ(area(take, Lane::Regions)->height(), one_row);
+    }
+
+    TEST_F(VoicedViewTest, PlusAndMinusZoomAboutTheMiddleAndStopAtTheWhole)
+    {
+        open();
+        click(Part::ZoomOut);
+        EXPECT_EQ(voiced->shown(), (Stretch { 0, k_frames }));
+        click(Part::ZoomIn);
+        EXPECT_EQ(voiced->shown(), (Stretch { 12000, 36000 }));
+        click(Part::ZoomIn);
+        EXPECT_EQ(voiced->shown(), (Stretch { 18000, 30000 }));
+        click(Part::ZoomOut);
+        click(Part::ZoomOut);
+        EXPECT_EQ(voiced->shown(), (Stretch { 0, k_frames }));
+    }
+
+    TEST_F(VoicedViewTest, AVoiceIsMadeFromTheSelectionAndShapedByItsBar)
+    {
+        open();
+        const auto source = take;
+        voiced->select(12000, 24000);
+        click(Part::AddVoice);
+        ASSERT_EQ(source->voices.size(), 1U);
+        EXPECT_EQ(source->voices[0].setting.start_frame, 12000U);
+        EXPECT_EQ(source->voices[0].setting.end_frame, 24000U);
+
+        drag(over(area(take, Voice::Bar, size_t { 0 }), 18000), over(area(take, Voice::Bar, size_t { 0 }), 24000), IO::MouseButtons::Left);
+        EXPECT_NEAR(static_cast<double>(source->voices[0].setting.start_frame), 18000.0, 200.0);
+        EXPECT_EQ(source->voices[0].setting.end_frame - source->voices[0].setting.start_frame, 12000U);
+
+        const auto end = source->voices[0].setting.end_frame;
+        drag(over(area(take, Voice::Bar, size_t { 0 }), end), over(area(take, Voice::Bar, size_t { 0 }), 40000), IO::MouseButtons::Left);
+        EXPECT_NEAR(static_cast<double>(source->voices[0].setting.end_frame), 40000.0, 200.0);
+        EXPECT_NEAR(static_cast<double>(source->voices[0].setting.start_frame), 18000.0, 200.0);
+    }
+
+    TEST_F(VoicedViewTest, AVoicePlaysLoopsAndIsRemovedFromItsRow)
+    {
+        open();
+        const auto source = take;
+        click(Part::AddVoice);
+        click(Part::AddVoice);
+        ASSERT_EQ(source->voices.size(), 2U);
+        EXPECT_FALSE(source->voice_sounding(0));
+
+        click(Voice::Play, size_t { 0 });
+        EXPECT_TRUE(source->voice_sounding(0));
+        EXPECT_FALSE(source->voice_sounding(1));
+        click(Voice::Loop, size_t { 0 });
+        EXPECT_FALSE(source->voices[0].setting.loop);
+
+        click(Part::PlayVoices);
+        EXPECT_FALSE(source->voice_sounding(0));
+        click(Part::PlayVoices);
+        EXPECT_TRUE(source->voice_sounding(0));
+        EXPECT_TRUE(source->voice_sounding(1));
+
+        voiced->set_editing(take, false);
+        frames.tick(3);
+        EXPECT_TRUE(source->voice_sounding(1));
+        voiced->stop_all();
+        EXPECT_FALSE(source->voice_sounding(1));
+
+        click(Voice::Remove, size_t { 0 });
+        ASSERT_EQ(source->voices.size(), 1U);
+        EXPECT_TRUE(source->voices[0].setting.loop);
+        click(Part::AddVoice);
+        EXPECT_EQ(source->voices.size(), 2U);
+        EXPECT_NE(source->voices[0].seats[0].slot, source->voices[1].seats[0].slot);
+    }
+
+    TEST_F(VoicedViewTest, AVoiceIsReversedAndItsTimeMapChosenAndShapedInItsDrawer)
+    {
+        open();
+        const auto source = take;
+        click(Part::AddVoice);
+        click(Voice::Reverse, size_t { 0 });
+        EXPECT_TRUE(source->voices[0].setting.backward);
+        EXPECT_LT(*source->voices[0].velocity, 0.0);
+
+        click(Voice::Map, size_t { 0 });
+        ASSERT_TRUE(area(take, Map::Graph));
+        EXPECT_FALSE(source->voices[0].curve);
+        click(Shape::Linear);
+        ASSERT_TRUE(source->voices[0].curve);
+        EXPECT_EQ(source->voices[0].curve->shape, Yantra::Common::TimeShape::Linear);
+        EXPECT_NEAR(source->voices[0].curve->seconds, 1.0, 1.0e-6);
+
+        const auto graph = area(take, Map::Graph).value();
+        const auto pixel = [](glm::vec2 at) {
+            return std::pair<double, double> { (at.x + 1.0) * 0.5 * k_wide, (1.0 - at.y) * 0.5 * k_tall };
+        };
+        drag(pixel(graph.max), pixel({ graph.min.x + graph.width() * 0.5F, graph.min.y + graph.height() * 0.5F }), IO::MouseButtons::Left);
+        frames.tick(3);
+        EXPECT_NEAR(source->voices[0].curve->points[1].x, 0.5F, 0.02F);
+        EXPECT_NEAR(source->voices[0].curve->points[1].y, 0.5F, 0.02F);
+
+        click(Map::Longer);
+        EXPECT_NEAR(source->voices[0].curve->seconds, 1.25, 1.0e-6);
+        click(Shape::Points);
+        EXPECT_EQ(source->voices[0].curve->points.size(), 5U);
+        click(Shape::Drawn);
+        ASSERT_EQ(source->voices[0].curve->drawn.size(), Yantra::Common::TimeCurve::k_samples);
+        EXPECT_NEAR(source->voices[0].curve->drawn.back(), 0.5F, 0.02F);
+
+        click(Voice::Play, size_t { 0 });
+        EXPECT_TRUE(source->voice_sounding(0));
+        EXPECT_TRUE(source->voice_elapsed(0));
+        click(Map::Off);
+        EXPECT_FALSE(source->voices[0].curve);
+        EXPECT_TRUE(source->voice_sounding(0));
+
+        click(Map::Close);
+        EXPECT_FALSE(area(take, Map::Graph));
+    }
+
+    TEST_F(VoicedViewTest, PointsAreAddedAndRemovedOnTheGraphAndTheirOptionsToggled)
+    {
+        open();
+        const auto source = take;
+        click(Part::AddVoice);
+        click(Voice::Map, size_t { 0 });
+        click(Shape::Points);
+        ASSERT_TRUE(source->voices[0].curve);
+        ASSERT_EQ(source->voices[0].curve->points.size(), 2U);
+
+        const auto graph = area(take, Map::Graph).value();
+        const auto unit = [&graph](float x, float y) {
+            const glm::vec2 at = graph.min + glm::vec2(x * graph.width(), y * graph.height());
+            return std::pair<double, double> { (at.x + 1.0) * 0.5 * k_wide, (1.0 - at.y) * 0.5 * k_tall };
+        };
+        drag(unit(0.125F, 0.9F), unit(0.125F, 0.9F), IO::MouseButtons::Left);
+        frames.tick(3);
+        ASSERT_EQ(source->voices[0].curve->points.size(), 3U);
+        EXPECT_NEAR(source->voices[0].curve->points[1].y, 0.9F, 0.02F);
+
+        drag(unit(0.125F, 0.9F), unit(0.125F, 0.9F), IO::MouseButtons::Right);
+        frames.tick(3);
+        EXPECT_EQ(source->voices[0].curve->points.size(), 2U);
+
+        drag(unit(0.0F, 0.0F), unit(0.0F, 0.0F), IO::MouseButtons::Right);
+        frames.tick(3);
+        EXPECT_EQ(source->voices[0].curve->points.size(), 2U);
+
+        EXPECT_FALSE(source->voices[0].curve->smooth);
+        click(Map::Smooth);
+        EXPECT_TRUE(source->voices[0].curve->smooth);
+        EXPECT_TRUE(source->voices[0].curve->cycle);
+        click(Map::After);
+        EXPECT_FALSE(source->voices[0].curve->cycle);
+        click(Map::Shorter);
+        EXPECT_LT(source->voices[0].curve->seconds, 1.0);
+        click(Map::Natural);
+        EXPECT_NEAR(source->voices[0].curve->seconds, 1.0, 1.0e-6);
+    }
+
+    TEST_F(VoicedViewTest, DrawingFreehandWritesTheStretchPassedOverOnRelease)
+    {
+        open();
+        const auto source = take;
+        click(Part::AddVoice);
+        click(Voice::Map, size_t { 0 });
+        click(Shape::Drawn);
+        ASSERT_TRUE(source->voices[0].curve);
+
+        const auto graph = area(take, Map::Graph).value();
+        const auto unit = [&graph](float x, float y) {
+            const glm::vec2 at = graph.min + glm::vec2(x * graph.width(), y * graph.height());
+            return std::pair<double, double> { (at.x + 1.0) * 0.5 * k_wide, (1.0 - at.y) * 0.5 * k_tall };
+        };
+        drag(unit(0.25F, 0.9F), unit(0.75F, 0.9F), IO::MouseButtons::Left);
+        frames.tick(3);
+
+        const auto& drawn = source->voices[0].curve->drawn;
+        const auto at = [&drawn](double along) { return drawn[static_cast<size_t>(along * static_cast<double>(drawn.size() - 1))]; };
+        EXPECT_NEAR(at(0.5), 0.9F, 0.02F);
+        EXPECT_NEAR(at(0.1), 0.1F, 0.02F);
+        EXPECT_NEAR(at(0.9), 0.9F, 0.02F);
+    }
+
+    TEST_F(VoicedViewTest, ADrawerStaysWithTheSourceAcrossViewsAndTakesRoomOfItsOwn)
+    {
+        open();
+        const auto source = take;
+        click(Part::AddVoice);
+        const auto before = area(take, Lane::Waveform)->height();
+        click(Voice::Map, size_t { 0 });
+        EXPECT_LT(area(take, Lane::Waveform)->height(), before);
+        EXPECT_LE(area(take, Map::Graph)->max.y, area(take, Lane::Regions)->min.y);
+
+        voiced->set_editing(take, false);
+        frames.tick(3);
+        EXPECT_TRUE(area(take, Map::Graph));
+        EXPECT_EQ(source->mapped, source->voices[0].id);
+
+        click(Voice::Map, size_t { 0 });
+        EXPECT_FALSE(area(take, Map::Graph));
+        EXPECT_FALSE(source->mapped);
+    }
+
+    TEST_F(VoicedViewTest, ThePlayButtonAuditionsWithoutTouchingTheVoices)
+    {
+        open();
+        const auto source = take;
+        click(Part::AddVoice);
+        click(Part::Play);
+        EXPECT_TRUE(voiced->playing());
+        EXPECT_FALSE(source->voice_sounding(0));
+        click(Part::Play);
+        EXPECT_FALSE(voiced->playing());
+    }
+
+    TEST_F(VoicedViewTest, SourcesThatDoNotFitArePagedAndNeverSquashed)
+    {
+        std::vector<Source> added;
+        for (int i = 0; i < 8; ++i) {
+            added.push_back(voiced->add(tone(), "n"));
+        }
+        frames.tick(3);
+
+        const auto first = area(added.front(), Lane::Regions);
+        ASSERT_TRUE(first);
+        EXPECT_GT(first->height() * 0.5F * k_tall, 12.0F);
+        EXPECT_FALSE(voiced->view(added.back()));
+
+        voiced->activate(added.back());
+        EXPECT_EQ(voiced->active(), added.back());
+        const auto last = area(added.back(), Lane::Regions);
+        ASSERT_TRUE(last);
+        EXPECT_GE(last->min.y, -1.0F);
+        EXPECT_FALSE(voiced->view(added.front()));
+        frames.tick(2);
+        EXPECT_TRUE(voiced->view(added.back()));
+    }
+
+}
+}
