@@ -299,21 +299,35 @@ namespace {
         EXPECT_EQ(channels_of(view->run(sound())).size(), 8192U);
     }
 
-    TEST_F(OperationsViewTest, ExtractThenSortKeepsTheNumbersAsRows)
+    TEST_F(OperationsViewTest, WhatWasExtractedIsWhatTheNextOneWorksOn)
     {
         using RowsDatum = Yantra::Datum<std::vector<std::vector<double>>>;
-        ASSERT_TRUE(view->add("EnergyAnalyzer"));
-        ASSERT_TRUE(view->add("IntervalExtractor"));
+        ASSERT_TRUE(view->add("FeatureExtractor"));
         const auto found = view->run(sound());
-        ASSERT_NE(std::any_cast<RowsDatum>(&found), nullptr);
+        const auto* extracted = std::any_cast<RowsDatum>(&found);
+        ASSERT_NE(extracted, nullptr);
+        ASSERT_FALSE(extracted->data.empty());
+        const auto taken = extracted->data.front();
+        ASSERT_LT(taken.size(), 8192U);
+        ASSERT_FALSE(taken.empty());
 
-        ASSERT_TRUE(view->add("StandardSorter"));
-        const auto ordered = view->run(sound());
-        const auto* rows = std::any_cast<RowsDatum>(&ordered);
-        ASSERT_NE(rows, nullptr);
-        for (const auto& row : rows->data) {
-            EXPECT_TRUE(std::ranges::is_sorted(row));
-        }
+        ASSERT_TRUE(view->add("MathematicalTransformer"));
+        set_math("MathematicalTransformer", MathematicalOperation::GAIN, 2.0);
+        const auto gained = channels_of(view->run(sound()));
+        ASSERT_EQ(gained.size(), taken.size());
+        EXPECT_DOUBLE_EQ(gained.back(), 2.0 * taken.back());
+    }
+
+    TEST_F(OperationsViewTest, AMeasurementBetweenLeavesWhatWasMadeToBeWorkedOn)
+    {
+        ASSERT_TRUE(view->add("MathematicalTransformer"));
+        set_math("MathematicalTransformer", MathematicalOperation::GAIN, 4.0);
+        const auto once = channels_of(view->run(sound()));
+
+        ASSERT_TRUE(view->add("EnergyAnalyzer"));
+        ASSERT_TRUE(view->add("MathematicalTransformer"));
+        set_math("MathematicalTransformer 2", MathematicalOperation::GAIN, 1.0);
+        EXPECT_EQ(channels_of(view->run(sound())), once);
     }
 
     TEST_F(OperationsViewTest, SettingsShownReachWhicheverFormRuns)
