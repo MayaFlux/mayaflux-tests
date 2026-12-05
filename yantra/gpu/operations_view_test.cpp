@@ -1,0 +1,461 @@
+#include "../../support/forma_rig.hpp"
+#include "../../support/test_metadata.hpp"
+#include "../transformer_helpers.hpp"
+
+#include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
+#include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
+#include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/PitchAnalyzer.hpp"
+#include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
+#include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/OperationsView.hpp"
+
+MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+
+namespace MayaFlux::Test {
+namespace {
+
+    using Yantra::DataIO;
+    using Yantra::MathematicalOperation;
+    using Yantra::MathematicalTransformer;
+    using Yantra::MathematicalTransformerConfig;
+    using Yantra::Common::OperationsAs;
+    using Yantra::Common::OperationsView;
+    using Samples = std::vector<double>;
+
+    constexpr uint32_t k_wide = 1500;
+    constexpr uint32_t k_tall = 900;
+
+    class OperationsViewTest : public FormaRigTest {
+    protected:
+        void SetUp() override
+        {
+            FormaRigTest::SetUp();
+            if (IsSkipped())
+                return;
+            target = Portal::Graphics::get_texture_manager().create_image_target({ .width = k_wide, .height = k_tall });
+            ASSERT_NE(target, nullptr);
+            surface = std::make_unique<Portal::Forma::Surface>(
+                Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }));
+            view = std::make_shared<OperationsView>(*surface, nullptr);
+            view->build({ .min = { -0.98F, -0.98F }, .max = { 0.98F, 0.98F } });
+            step();
+        }
+
+        void TearDown() override
+        {
+            if (view)
+                view->clear();
+            view.reset();
+            surface.reset();
+            target.reset();
+            FormaRigTest::TearDown();
+        }
+
+        void step()
+        {
+            for (int i = 0; i < 3; ++i) {
+                frames.tick(1);
+                view->follow();
+            }
+        }
+
+        static std::pair<double, double> pixel(glm::vec2 at)
+        {
+            return { (at.x + 1.0) * 0.5 * k_wide, (1.0 - at.y) * 0.5 * k_tall };
+        }
+
+        void click(std::string_view part)
+        {
+            const auto box = view->area(part);
+            ASSERT_TRUE(box) << part;
+            const auto at = pixel(box->center());
+            auto& ctx = surface->ctx();
+            ctx.feed_move(at.first, at.second);
+            ctx.feed_press(at.first, at.second, IO::MouseButtons::Left);
+            ctx.feed_release(at.first, at.second, IO::MouseButtons::Left);
+            step();
+        }
+
+        /** Wheel the headings and offers until a part is shown. */
+        void reveal(const std::string& part)
+        {
+            for (int i = 0; i < 100 && !view->area(part); ++i) {
+                const auto over = view->area("close").value();
+                const auto at = pixel({ over.center().x, over.min.y - 3.0F * over.height() });
+                surface->ctx().feed_move(at.first, at.second);
+                surface->ctx().feed_scroll(0.0, -1.0);
+                step();
+            }
+            ASSERT_TRUE(view->area(part)) << part;
+        }
+
+        /** Add by pressing: the button, a heading, then an offer under it. */
+        void pick(const std::string& category, const std::string& name)
+        {
+            const auto offered = view->offered();
+            const auto found = std::ranges::find(offered, name);
+            ASSERT_NE(found, offered.end()) << name;
+            const auto part = "offer " + std::to_string(found - offered.begin());
+
+            click("add");
+            if (!view->area(part)) {
+                reveal("category " + category);
+                click("category " + category);
+            }
+            reveal(part);
+            click(part);
+        }
+
+        std::shared_ptr<MathematicalTransformer<>> math(const std::string& name)
+        {
+            return view->pipeline().get_operation<MathematicalTransformer<>>(name);
+        }
+
+        void set_math(const std::string& name, MathematicalOperation operation, double value)
+        {
+            const auto held = math(name);
+            ASSERT_NE(held, nullptr) << name;
+            MathematicalTransformerConfig config;
+            config.operation = operation;
+            config.offset_value = value;
+            config.gain_factor = value;
+            held->set_config(config);
+        }
+
+        void offset_then_gain()
+        {
+            ASSERT_TRUE(view->add("MathematicalTransformer"));
+            ASSERT_TRUE(view->add("MathematicalTransformer"));
+            set_math("MathematicalTransformer", MathematicalOperation::OFFSET, 10.0);
+            set_math("MathematicalTransformer 2", MathematicalOperation::GAIN, 2.0);
+        }
+
+        static std::any input()
+        {
+            return std::any(to_datum({ { 1.0, 2.0, 3.0 } }));
+        }
+
+        /** A swelling tone held in a stream, as a container datum. */
+        static std::any sound(uint32_t channels = 1)
+        {
+            std::vector<double> samples(8192);
+            for (size_t i = 0; i < samples.size(); ++i) {
+                samples[i] = (static_cast<double>(i) / 8192.0) * std::sin(0.05 * static_cast<double>(i));
+            }
+            auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, channels);
+            stream->write_frames(std::vector<std::span<const double>>(channels, std::span<const double>(samples)), 0);
+            const std::shared_ptr<Kakshya::SignalSourceContainer> container = stream;
+            return std::any(Yantra::ContainerIO { std::shared_ptr<Kakshya::SignalSourceContainer>(stream), container });
+        }
+
+        static Eigen::MatrixXd matrix_of(const std::any& answer)
+        {
+            const auto* held = std::any_cast<Yantra::Datum<Eigen::MatrixXd>>(&answer);
+            return held ? held->data : Eigen::MatrixXd {};
+        }
+
+        static Samples channels_of(const std::any& answer)
+        {
+            const auto* data = std::any_cast<DataIO>(&answer);
+            return data ? channel_samples(*data, 0) : Samples {};
+        }
+
+        std::shared_ptr<Portal::Graphics::ImageTarget> target;
+        std::unique_ptr<Portal::Forma::Surface> surface;
+        std::shared_ptr<OperationsView> view;
+    };
+
+    TEST_F(OperationsViewTest, OffersWhatTheRegistryListsAndWhatItDoesNotWithModelsLast)
+    {
+        const auto offered = view->offered();
+        const auto registry = Yantra::make_default_registry();
+        for (const auto& entry : registry.entries()) {
+            const auto found = std::ranges::find(offered, entry.name);
+            ASSERT_NE(found, offered.end()) << entry.name;
+            EXPECT_FALSE(view->needs_assets(static_cast<size_t>(found - offered.begin()))) << entry.name;
+        }
+        EXPECT_EQ(std::ranges::count(offered, "EnergyAnalyzer"), 1);
+        EXPECT_EQ(std::ranges::find(offered, "WindowedKernelAnalyzer"), offered.end());
+
+        for (const auto& name : offered) {
+            EXPECT_EQ(name.find_first_of(":<> ,"), std::string::npos) << name;
+        }
+        for (const std::string name : { "EnergyAnalyzer", "StatisticalAnalyzer", "SpectralAnalyzer" }) {
+            EXPECT_NE(std::ranges::find(offered, name), offered.end()) << name;
+        }
+
+        bool models_began = false;
+        for (size_t i = 0; i < offered.size(); ++i) {
+            const bool assets = view->needs_assets(i);
+            EXPECT_FALSE(models_began && !assets) << offered[i];
+            models_began = models_began || assets;
+            const bool model = offered[i].starts_with("Pitch") || offered[i].starts_with("Vad")
+                || offered[i].starts_with("Phoneme") || offered[i].starts_with("Speech");
+            EXPECT_EQ(assets, model) << offered[i];
+        }
+        for (const std::string name : { "PitchAnalyzer", "VadAnalyzer", "PhonemeAnalyzer", "PhonemeExtractor",
+                 "SpeechSegmenter", "RegionKeySorter", "TensorConverter" }) {
+            EXPECT_NE(std::ranges::find(offered, name), offered.end()) << name;
+        }
+    }
+
+    TEST_F(OperationsViewTest, NothingPickedRefusesToRunAndIgnoresWhatPointsAtNothing)
+    {
+        EXPECT_FALSE(view->add("nothing"));
+        EXPECT_FALSE(view->add(view->offered().size()));
+        view->remove(0);
+        view->move(0, 1);
+        view->choose(7);
+        step();
+
+        EXPECT_TRUE(view->picked().empty());
+        EXPECT_TRUE(view->controls(0).trees.empty());
+        EXPECT_EQ(view->pipeline().operation_count(), 0U);
+        EXPECT_EQ(view->grammar()->get_rule_count(), 0U);
+        EXPECT_THROW(static_cast<void>(view->run(input())), std::runtime_error);
+    }
+
+    TEST_F(OperationsViewTest, EachPickIsItsOwnInstanceAndTheSameOneCodeIsGiven)
+    {
+        offset_then_gain();
+        EXPECT_EQ(view->picked(), (std::vector<std::string> { "MathematicalTransformer", "MathematicalTransformer 2" }));
+        EXPECT_NE(math("MathematicalTransformer"), math("MathematicalTransformer 2"));
+        EXPECT_EQ(math("MathematicalTransformer"), math("MathematicalTransformer"));
+        EXPECT_FALSE(view->controls(0).trees.empty());
+
+        const auto rules = view->grammar();
+        EXPECT_EQ(rules->get_all_rule_names(), view->picked());
+        EXPECT_EQ(rules->rules().front().operation<MathematicalTransformer<>>(), math("MathematicalTransformer"));
+        EXPECT_EQ(view->matrix()->list_operations().size(), 2U);
+    }
+
+    TEST_F(OperationsViewTest, OrderDecidesTheResultHoweverTheyAreMeant)
+    {
+        offset_then_gain();
+        for (const auto as : { OperationsAs::Pipeline, OperationsAs::Matrix, OperationsAs::Grammar }) {
+            view->run_as(as);
+            EXPECT_EQ(channels_of(view->run(input())), (Samples { 22.0, 24.0, 26.0 }));
+        }
+
+        view->move(1, -9);
+        EXPECT_EQ(view->picked().front(), "MathematicalTransformer 2");
+        EXPECT_EQ(channels_of(view->run(input())), (Samples { 12.0, 14.0, 16.0 }));
+
+        view->remove(0);
+        EXPECT_EQ(channels_of(view->run(input())), (Samples { 11.0, 12.0, 13.0 }));
+    }
+
+    TEST_F(OperationsViewTest, AClassIsOfferedOnceForWhatItGivesWhateverItTakes)
+    {
+        const auto offered = view->offered();
+        for (const std::string name : { "EnergyAnalyzer", "StatisticalAnalyzer", "FeatureExtractor",
+                 "IntervalExtractor", "StandardSorter", "PitchAnalyzer" }) {
+            EXPECT_EQ(std::ranges::count(offered, name), 1) << name;
+        }
+        EXPECT_GT(std::ranges::count(offered, "PhonemeExtractor"), 1);
+    }
+
+    TEST_F(OperationsViewTest, ContainersAndPlainChannelsBothReachAnAnalyzer)
+    {
+        ASSERT_TRUE(view->add("EnergyAnalyzer"));
+        const auto from_container = matrix_of(view->run(sound()));
+        const auto from_channels = matrix_of(view->run(to_datum({ ramp_samples(8192) })));
+
+        EXPECT_GT(from_container.rows(), 1);
+        EXPECT_EQ(from_container.cols(), 1);
+        EXPECT_GT(from_channels.rows(), 1);
+    }
+
+    TEST_F(OperationsViewTest, WhatATransformerMadeIsWhatTheNextOneReads)
+    {
+        ASSERT_TRUE(view->add("EnergyAnalyzer"));
+        const auto alone = matrix_of(view->run(sound()));
+        ASSERT_GT(alone.rows(), 1);
+
+        view->remove(0);
+        ASSERT_TRUE(view->add("MathematicalTransformer"));
+        set_math("MathematicalTransformer", MathematicalOperation::GAIN, 4.0);
+        ASSERT_TRUE(view->add("EnergyAnalyzer"));
+        const auto after = matrix_of(view->run(sound()));
+
+        ASSERT_EQ(after.rows(), alone.rows());
+        EXPECT_GT(after.maxCoeff(), 2.0 * alone.maxCoeff());
+    }
+
+    TEST_F(OperationsViewTest, AnAnalysisFlowsIntoWhatTakesItAndAudioIntoWhatDoesNot)
+    {
+        ASSERT_TRUE(view->add("EnergyAnalyzer"));
+        const auto energy = matrix_of(view->run(sound()));
+
+        ASSERT_TRUE(view->add("StandardSorter"));
+        const auto sorted = matrix_of(view->run(sound()));
+        ASSERT_EQ(sorted.rows(), energy.rows());
+        EXPECT_TRUE(std::ranges::is_sorted(std::span<const double>(sorted.data(), static_cast<size_t>(sorted.rows()))));
+
+        view->remove(1);
+        ASSERT_TRUE(view->add("TemporalTransformer"));
+        EXPECT_EQ(channels_of(view->run(sound())).size(), 8192U);
+    }
+
+    TEST_F(OperationsViewTest, ExtractThenSortKeepsTheNumbersAsRows)
+    {
+        using RowsDatum = Yantra::Datum<std::vector<std::vector<double>>>;
+        ASSERT_TRUE(view->add("EnergyAnalyzer"));
+        ASSERT_TRUE(view->add("IntervalExtractor"));
+        const auto found = view->run(sound());
+        ASSERT_NE(std::any_cast<RowsDatum>(&found), nullptr);
+
+        ASSERT_TRUE(view->add("StandardSorter"));
+        const auto ordered = view->run(sound());
+        const auto* rows = std::any_cast<RowsDatum>(&ordered);
+        ASSERT_NE(rows, nullptr);
+        for (const auto& row : rows->data) {
+            EXPECT_TRUE(std::ranges::is_sorted(row));
+        }
+    }
+
+    TEST_F(OperationsViewTest, SettingsShownReachWhicheverFormRuns)
+    {
+        ASSERT_TRUE(view->add("EnergyAnalyzer"));
+        const auto channels = std::any(to_datum({ ramp_samples(8192) }));
+        const auto before = matrix_of(view->run(channels)).rows();
+
+        const auto tree = view->controls(0);
+        bool set = false;
+        for (const auto& config : tree.trees) {
+            for (const auto& value : config.values) {
+                if (value.name == "hop_size") {
+                    set = value.parse("2048");
+                }
+            }
+        }
+        ASSERT_TRUE(set);
+
+        EXPECT_LT(matrix_of(view->run(channels)).rows(), before);
+        EXPECT_LT(matrix_of(view->run(sound())).rows(), before);
+    }
+
+    TEST_F(OperationsViewTest, AFailureNamesTheOperationThatCouldNotTakeWhatItWasGiven)
+    {
+        ASSERT_TRUE(view->add("TensorConverter"));
+        try {
+            static_cast<void>(view->run(sound()));
+            FAIL() << "a tensor converter took audio";
+        } catch (const std::runtime_error& e) {
+            EXPECT_NE(std::string(e.what()).find("TensorConverter"), std::string::npos) << e.what();
+        }
+        EXPECT_THROW(static_cast<void>(view->run(std::any(42))), std::runtime_error);
+        EXPECT_THROW(static_cast<void>(view->run(std::any())), std::runtime_error);
+    }
+
+    TEST_F(OperationsViewTest, NumbersAreDrawnUntilWhatIsPickedChanges)
+    {
+        ASSERT_TRUE(view->add("EnergyAnalyzer"));
+        static_cast<void>(view->run(sound(2)));
+        step();
+        EXPECT_EQ(view->drawn(), 1U);
+
+        ASSERT_TRUE(view->add("TemporalTransformer"));
+        step();
+        EXPECT_EQ(view->drawn(), 0U);
+        view->remove(0);
+        static_cast<void>(view->run(sound()));
+        EXPECT_EQ(view->drawn(), 0U);
+        EXPECT_FALSE(view->takes_one_channel());
+    }
+
+    TEST_F(OperationsViewTest, PicksMoveToAnotherViewWithTheirSettings)
+    {
+        offset_then_gain();
+        view->run_as(OperationsAs::Matrix);
+        const auto held = math("MathematicalTransformer");
+
+        auto other = std::make_shared<OperationsView>(*surface, nullptr);
+        other->take_picks(*view);
+        step();
+
+        EXPECT_TRUE(view->picked().empty());
+        EXPECT_EQ(other->running_as(), OperationsAs::Matrix);
+        EXPECT_EQ(other->pipeline().get_operation<MathematicalTransformer<>>("MathematicalTransformer"), held);
+        EXPECT_EQ(channels_of(other->run(input())), (Samples { 22.0, 24.0, 26.0 }));
+    }
+
+    TEST_F(OperationsViewTest, PressesPickChooseReorderAndRemove)
+    {
+        pick("Transformer", "MathematicalTransformer");
+        pick("Transformer", "TemporalTransformer");
+        ASSERT_EQ(view->picked().size(), 2U);
+        const auto first = view->picked();
+
+        click("picked 1");
+        click("up");
+        EXPECT_EQ(view->picked(), (std::vector<std::string> { first[1], first[0] }));
+        click("down");
+        EXPECT_EQ(view->picked(), first);
+
+        click("matrix");
+        EXPECT_EQ(view->running_as(), OperationsAs::Matrix);
+        click("grammar");
+        EXPECT_EQ(view->running_as(), OperationsAs::Grammar);
+
+        click("remove");
+        click("remove");
+        EXPECT_TRUE(view->picked().empty());
+        EXPECT_FALSE(view->area("remove"));
+    }
+
+    TEST_F(OperationsViewTest, AModelOperationWithItsWeightsIsAddedAndOneWithoutIsWarnedOf)
+    {
+        const bool there = std::filesystem::exists(Yantra::PitchAnalyzerConfig {}.weights_path);
+        pick("Analyzer", "PitchAnalyzer");
+        if (there) {
+            EXPECT_EQ(view->picked().size(), 1U) << view->problem();
+            EXPECT_TRUE(view->takes_one_channel());
+            return;
+        }
+        EXPECT_TRUE(view->picked().empty());
+        EXPECT_NE(view->problem().find("no weights"), std::string::npos);
+        click("add anyway");
+        EXPECT_NE(view->problem().find("could not be made"), std::string::npos) << view->problem();
+    }
+
+    TEST_F(OperationsViewTest, TheAddPanelTakesThePickedOnesPlaceUntilChosenOrClosed)
+    {
+        ASSERT_TRUE(view->add("TemporalTransformer"));
+        step();
+        click("add");
+        EXPECT_FALSE(view->area("picked 0"));
+        EXPECT_FALSE(view->area("offer 0"));
+        for (const std::string category : { "Analyzer", "Extractor", "Sorter", "Transformer" }) {
+            EXPECT_TRUE(view->area("category " + category)) << category;
+        }
+
+        click("close");
+        EXPECT_TRUE(view->area("picked 0"));
+        EXPECT_EQ(view->picked().size(), 1U);
+    }
+
+    TEST_F(OperationsViewTest, ANarrowBoxStacksWithinIt)
+    {
+        const Kinesis::AABB2D narrow { .min = { -0.98F, -0.98F }, .max = { -0.4F, 0.98F } };
+        ASSERT_TRUE(view->add("TemporalTransformer"));
+        view->build(narrow);
+        step();
+
+        for (const std::string part : { "add", "picked 0", "pipeline", "grammar", "remove" }) {
+            const auto box = view->area(part);
+            ASSERT_TRUE(box) << part;
+            EXPECT_GE(box->min.x, narrow.min.x) << part;
+            EXPECT_LE(box->max.x, narrow.max.x) << part;
+        }
+        EXPECT_GT(view->area("add")->min.y, view->area("picked 0")->max.y);
+
+        view->clear();
+        EXPECT_FALSE(view->area("add"));
+        view->follow();
+    }
+
+} // namespace
+} // namespace MayaFlux::Test
