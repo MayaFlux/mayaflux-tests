@@ -330,6 +330,26 @@ namespace {
         EXPECT_EQ(channels_of(view->run(sound())), once);
     }
 
+    TEST_F(OperationsViewTest, EachStepKeepsWhatItGaveAndAttachedUntilThePicksChange)
+    {
+        ASSERT_TRUE(view->add("EnergyAnalyzer"));
+        ASSERT_TRUE(view->add("MathematicalTransformer"));
+        EXPECT_TRUE(view->results(0).values.empty());
+        EXPECT_FALSE(view->show_results(0));
+
+        static_cast<void>(view->run(sound()));
+        const auto measured = view->results(0);
+        ASSERT_EQ(measured.values.size(), 1U);
+        EXPECT_TRUE(measured.values.front().listed());
+        ASSERT_EQ(measured.trees.size(), 1U);
+        EXPECT_EQ(measured.trees.front().name, "EnergyAnalysis");
+        EXPECT_FALSE(view->results(1).values.empty());
+        EXPECT_TRUE(view->results(2).values.empty());
+
+        view->remove(1);
+        EXPECT_TRUE(view->results(0).values.empty());
+    }
+
     TEST_F(OperationsViewTest, SettingsShownReachWhicheverFormRuns)
     {
         ASSERT_TRUE(view->add("EnergyAnalyzer"));

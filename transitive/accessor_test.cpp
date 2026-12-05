@@ -635,4 +635,31 @@ TEST(AccessorChoiceTest, AReadOnlyOrAPlainValueOffersNothingToChoose)
     EXPECT_FALSE(step.chosen().has_value());
 }
 
+TEST(AccessorNumbersTest, OnlySequencesOfNumbersAreListed)
+{
+    const auto of = [](auto value) {
+        using T = decltype(value);
+        return accessor<T>([value]() -> std::optional<T> { return value; }, {}, "v");
+    };
+
+    EXPECT_FALSE(of(1.0).listed());
+    EXPECT_FALSE(of(std::string("123")).listed());
+    EXPECT_FALSE(of(std::vector<std::string> { "1" }).listed());
+    EXPECT_FALSE(of(1.0).numbers().has_value());
+
+    EXPECT_EQ(of(std::vector<float> { 1.F, 2.F }).numbers(), (std::vector<std::vector<double>> { { 1.0, 2.0 } }));
+    EXPECT_EQ(of(std::vector<std::pair<size_t, size_t>> { { 1, 4 }, { 6, 9 } }).numbers(),
+        (std::vector<std::vector<double>> { { 1.0, 6.0 }, { 4.0, 9.0 } }));
+    EXPECT_EQ(of(std::vector<std::vector<int>> { { 1 }, {}, { 2, 3 } }).numbers(),
+        (std::vector<std::vector<double>> { { 1.0 }, {}, { 2.0, 3.0 } }));
+}
+
+TEST(AccessorNumbersTest, NothingToReadGivesNoNumbers)
+{
+    const auto gone = accessor<std::vector<double>>(
+        []() -> std::optional<std::vector<double>> { return std::nullopt; }, {}, "v");
+    EXPECT_TRUE(gone.listed());
+    EXPECT_FALSE(gone.numbers().has_value());
+}
+
 }

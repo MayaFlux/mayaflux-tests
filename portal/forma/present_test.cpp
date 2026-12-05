@@ -3,6 +3,9 @@
 
 #include "MayaFlux/Core/GlobalInputConfig.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
+#include "MayaFlux/Portal/Forma/Internal/TextSlice.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Grips.hpp"
+#include "MayaFlux/Portal/Text/TextRun.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Present.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -407,6 +410,217 @@ TEST_F(FormaPresentTest, AnActionIsARowThatRunsWhenPressedAndNotWhileItIsNotRead
     view->close();
     EXPECT_FALSE(view->row(action));
     EXPECT_EQ(surface->layer().size(), before);
+}
+
+class FormaDrawingTest : public FormaPresentTest {
+protected:
+    using Samples = std::vector<float>;
+
+    static Accessor listed(const std::shared_ptr<Samples>& held, std::string name)
+    {
+        return accessor<Samples>([held]() -> std::optional<Samples> { return *held; }, {}, std::move(name));
+    }
+
+    std::shared_ptr<Forma::Presented> drawn(AccessorTree tree)
+    {
+        Forma::PresentOptions options;
+        options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+        options.row_pixels = 30.F;
+        options.drawings = [shape = Forma::shape_grip()](const Accessor&) { return std::vector { shape }; };
+        auto view = Forma::present(std::move(tree), *surface, std::move(options));
+        frames.tick(2);
+        return view;
+    }
+
+    /** The element standing in the row of a value, right of its label. */
+    uint32_t drawing_of(const std::shared_ptr<Forma::Presented>& view, const Accessor& value)
+    {
+        const auto box = *element(*view->row(value))->bounds_hint;
+        return surface->layer().hit_test({ 0.7F, box.max.y - 0.01F }).value_or(0);
+    }
+
+    float height_of(uint32_t id) { return element(id)->bounds_hint->height(); }
+
+    void press(uint32_t id, IO::MouseButtons button)
+    {
+        window->move_to_ndc(element(id)->bounds_hint->center());
+        window->press(button);
+        window->release(button);
+        frames.tick(2);
+    }
+};
+
+TEST_F(FormaDrawingTest, AReadOnlyListIsDrawnAndAPressOpensAndClosesIt)
+{
+    auto held = std::make_shared<Samples>(Samples { 0.F, 1.F, 0.5F });
+    auto view = drawn({ .name = "root", .values = { listed(held, "energy") } });
+    const auto& value = view->tree().values.front();
+
+    const uint32_t id = drawing_of(view, value);
+    ASSERT_NE(id, 0U);
+    ASSERT_NE(id, *view->row(value));
+    const float small = height_of(id);
+
+    press(id, IO::MouseButtons::Left);
+    EXPECT_GT(height_of(id), 4.F * small);
+    press(id, IO::MouseButtons::Left);
+    EXPECT_NEAR(height_of(id), small, 1.0e-3F);
+}
+
+TEST_F(FormaDrawingTest, OpeningOneClosesTheOtherAndAScalarGetsNoDrawing)
+{
+    auto held = std::make_shared<Samples>(Samples { 0.F, 1.F });
+    auto cell = std::make_shared<PresentCell>();
+    auto view = drawn({ .name = "root", .values = { listed(held, "a"), listed(held, "b"), watched(cell) } });
+    auto& values = view->tree().values;
+
+    const uint32_t beside_scalar = drawing_of(view, values[2]);
+    EXPECT_TRUE(beside_scalar == 0U || beside_scalar == *view->row(values[2]));
+
+    const uint32_t a = drawing_of(view, values[0]);
+    const float small = height_of(a);
+    press(a, IO::MouseButtons::Left);
+    const uint32_t b = drawing_of(view, values[1]);
+    press(b, IO::MouseButtons::Left);
+    EXPECT_NEAR(height_of(a), small, 1.0e-3F);
+    EXPECT_GT(height_of(b), 4.F * small);
+}
+
+TEST_F(FormaDrawingTest, EmptyListsAndOnesThatChangeSurviveBeingOpenAndClosedWith)
+{
+    auto held = std::make_shared<Samples>();
+    auto view = drawn({ .name = "root", .values = { listed(held, "none") } });
+    const uint32_t id = drawing_of(view, view->tree().values.front());
+    press(id, IO::MouseButtons::Left);
+
+    held->assign(5000, 1.F);
+    frames.tick(40);
+    held->clear();
+    frames.tick(40);
+    view->close();
+    frames.tick(2);
+    EXPECT_EQ(element(id), nullptr);
+}
+
+TEST_F(FormaDrawingTest, AnotherIsLaidOverTheOpenOneByARightPressAndTakenAwayByTheNext)
+{
+    auto held = std::make_shared<Samples>(Samples { 0.F, 1.F, 0.5F });
+    auto view = drawn({ .name = "root", .values = { listed(held, "a"), listed(held, "b") } });
+    const auto& values = view->tree().values;
+    const auto label = [&] {
+        const auto* row = element(*view->row(values[0]));
+        return row && row->text_slice ? row->text_slice->run().text() : std::string {};
+    };
+
+    press(drawing_of(view, values[0]), IO::MouseButtons::Left);
+    press(drawing_of(view, values[1]), IO::MouseButtons::Right);
+    EXPECT_NE(label().find("1 laid over"), std::string::npos) << label();
+    press(drawing_of(view, values[1]), IO::MouseButtons::Right);
+    EXPECT_EQ(label().find("laid over"), std::string::npos) << label();
+}
+
+TEST_F(FormaDrawingTest, TheWheelMovesThroughWhatDoesNotFitStopsAtBothEndsAndLeavesAnOpenDrawingAlone)
+{
+    AccessorTree tall { .name = "root" };
+    auto held = std::make_shared<Samples>(Samples { 0.F, 1.F, 0.5F });
+    tall.add(listed(held, "first"));
+    for (int i = 0; i < 60; ++i)
+        tall.add(watched(std::make_shared<PresentCell>(), std::to_string(i)));
+
+    Forma::PresentOptions options;
+    options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    options.row_pixels = 30.F;
+    options.scrolls = true;
+    options.drawings = [shape = Forma::shape_grip()](const Accessor&) { return std::vector { shape }; };
+    auto view = Forma::present(std::move(tall), *surface, std::move(options));
+    frames.tick(2);
+
+    const auto& values = view->tree().values;
+    const auto top = [&] { return element(*view->row(values[0]))->bounds_hint->max.y; };
+    const auto wheel = [&](glm::vec2 at, double steps) {
+        window->move_to_ndc(at);
+        window->scroll(0.0, steps);
+        frames.tick(1);
+    };
+    const float start = top();
+
+    wheel({ -0.5F, 0.F }, 1.0);
+    EXPECT_NEAR(top(), start, 1.0e-4F);
+    wheel({ -0.5F, 0.F }, -1.0);
+    EXPECT_GT(top(), start);
+
+    for (int i = 0; i < 200; ++i)
+        wheel({ -0.5F, 0.F }, -1.0);
+    const auto& last = values.back();
+    EXPECT_NEAR(element(*view->row(last))->bounds_hint->min.y, -1.F, 0.02F);
+
+    for (int i = 0; i < 200; ++i)
+        wheel({ -0.5F, 0.F }, 1.0);
+    EXPECT_NEAR(top(), start, 1.0e-4F);
+
+    const uint32_t drawing = drawing_of(view, values[0]);
+    press(drawing, IO::MouseButtons::Left);
+    const float opened = top();
+    wheel(element(drawing)->bounds_hint->center(), -1.0);
+    EXPECT_NEAR(top(), opened, 1.0e-4F);
+    view->close();
+}
+
+TEST_F(FormaDrawingTest, ClosingAViewWithAnOpenDrawingLeavesNothingBehind)
+{
+    const size_t before = surface->layer().size();
+    auto held = std::make_shared<Samples>(Samples { 0.F, 1.F, 0.5F });
+    auto view = drawn({ .name = "root", .values = { listed(held, "energy") } });
+    press(drawing_of(view, view->tree().values.front()), IO::MouseButtons::Left);
+
+    view->close();
+    frames.tick(2);
+    EXPECT_EQ(surface->layer().size(), before);
+}
+
+TEST_F(FormaDrawingTest, ATableMakesOnlyItsRowsAndTheWheelStopsAtTheLastRecord)
+{
+    AccessorTree records { .name = "records" };
+    for (int i = 0; i < 40; ++i) {
+        auto cell = std::make_shared<PresentCell>();
+        cell->answer = i;
+        records.trees.push_back({ .name = std::to_string(i), .values = { watched(cell) } });
+    }
+
+    Forma::PresentOptions options;
+    options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    options.row_pixels = 30.F;
+    options.table = [](const AccessorTree&) { return true; };
+    options.table_rows = 3;
+    auto view = Forma::present(std::move(records), *surface, std::move(options));
+    frames.tick(2);
+
+    const auto named = [this](std::string_view name) -> const Forma::Element* {
+        for (const auto& one : surface->layer().elements()) {
+            if (one.name == name)
+                return &one;
+        }
+        return nullptr;
+    };
+    ASSERT_NE(named("column level"), nullptr);
+    ASSERT_NE(named("cell 2 level"), nullptr);
+    EXPECT_EQ(named("cell 3 level"), nullptr);
+
+    const auto shows = [&named](std::string_view name) {
+        const auto* cell = named(name);
+        return cell && cell->text_slice ? cell->text_slice->run().text() : std::string {};
+    };
+    EXPECT_EQ(shows("cell 0 level"), "0");
+
+    const size_t made = surface->layer().size();
+    window->move_to_ndc(named("cell 0 level")->bounds_hint->center());
+    for (int i = 0; i < 100; ++i)
+        window->scroll(0.0, -1.0);
+    frames.tick(2);
+    EXPECT_EQ(surface->layer().size(), made);
+    EXPECT_EQ(shows("cell 0 level"), "37");
+    EXPECT_EQ(shows("cell 2 level"), "39");
+    view->close();
 }
 
 }

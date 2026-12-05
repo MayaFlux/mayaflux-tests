@@ -1,9 +1,8 @@
-#include "gtest/gtest.h"
 #include "../../support/test_metadata.hpp"
+#include "gtest/gtest.h"
 
 #include <stdexcept>
 #include <string_view>
-#include <typeindex>
 
 #include "../../support/vulkan_test_support.hpp"
 
