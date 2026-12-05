@@ -229,9 +229,9 @@ namespace {
         ASSERT_EQ(output.data.regions.size(), record->events.size());
         EXPECT_EQ(output.data.regions.front().label, std::optional<std::string>("G"));
         for (size_t k = 0; k < record->events.size(); ++k) {
-            const auto* value = output.data.regions[k].get(Yantra::speech_probability);
+            const auto* value = output.data.regions[k].template get<Yantra::SpeechPresence>();
             ASSERT_NE(value, nullptr);
-            EXPECT_DOUBLE_EQ(*value, record->event_confidence[k]);
+            EXPECT_DOUBLE_EQ(value->probability, record->event_confidence[k]);
         }
     }
 

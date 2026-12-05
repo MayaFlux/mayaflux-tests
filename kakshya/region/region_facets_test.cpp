@@ -176,5 +176,45 @@ namespace {
         EXPECT_EQ(segment.get(key), nullptr);
     }
 
+    struct SpanRecord {
+        double weight { 0.0 };
+    };
+
+    struct OtherSpanRecord {
+        int count { 0 };
+    };
+
+    template <typename Carrier>
+    void expect_records_side_by_side(Carrier carrier)
+    {
+        EXPECT_EQ(carrier.template get<SpanRecord>(), nullptr);
+
+        carrier.set(SpanRecord { 0.5 });
+        carrier.set(OtherSpanRecord { 3 });
+        const Carrier copy = carrier;
+        carrier.set(SpanRecord { 0.75 });
+
+        ASSERT_NE(carrier.template get<SpanRecord>(), nullptr);
+        ASSERT_NE(carrier.template get<OtherSpanRecord>(), nullptr);
+        EXPECT_DOUBLE_EQ(carrier.template get<SpanRecord>()->weight, 0.75);
+        EXPECT_EQ(carrier.template get<OtherSpanRecord>()->count, 3);
+        EXPECT_DOUBLE_EQ(copy.template get<SpanRecord>()->weight, 0.5);
+    }
+
+    TEST(RegionRecordsTest, AGroupHoldsSeveralStructsByTypeAndACopyKeepsItsOwn)
+    {
+        expect_records_side_by_side(RegionGroup("group"));
+    }
+
+    TEST(RegionRecordsTest, AnOrganizedRegionHoldsSeveralStructsByType)
+    {
+        expect_records_side_by_side(OrganizedRegion("group", 0));
+    }
+
+    TEST(RegionRecordsTest, ASegmentHoldsSeveralStructsByType)
+    {
+        expect_records_side_by_side(RegionSegment {});
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

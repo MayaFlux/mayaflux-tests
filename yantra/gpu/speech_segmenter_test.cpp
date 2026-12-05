@@ -356,9 +356,9 @@ namespace {
 
         ASSERT_EQ(output.data.regions.size(), record->confidence.size());
         for (size_t k = 0; k < record->confidence.size(); ++k) {
-            const auto* value = output.data.regions[k].get(Yantra::speech_probability);
+            const auto* value = output.data.regions[k].template get<Yantra::SpeechPresence>();
             ASSERT_NE(value, nullptr);
-            EXPECT_DOUBLE_EQ(*value, record->confidence[k]);
+            EXPECT_DOUBLE_EQ(value->probability, record->confidence[k]);
         }
     }
 
