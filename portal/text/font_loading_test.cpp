@@ -8,6 +8,7 @@
 #include "MayaFlux/Portal/Text/FontFace.hpp"
 #include "MayaFlux/Portal/Text/GlyphAtlas.hpp"
 #include "MayaFlux/Portal/Text/TypeFaceFoundry.hpp"
+#include "MayaFlux/Portal/Text/TypeSetter.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font>() }))
 
@@ -230,6 +231,36 @@ namespace {
         foundry.shutdown();
         ASSERT_NE(foundry.get_default_face(), nullptr);
         EXPECT_FALSE(foundry.get_default_face()->is_loaded());
+    }
+
+    TEST_F(TypeFaceFoundryLifecycleTest, WithNoDefaultAtlasALineIsEightPixelsAByteWholeAndAsTallAsTheFallback)
+    {
+        EXPECT_EQ(Portal::Text::line_width(""), 0.F);
+        EXPECT_EQ(Portal::Text::line_width("abcd"), 32.F);
+        EXPECT_EQ(Portal::Text::fit_line("abcdefgh", 1.F), "abcdefgh");
+        EXPECT_EQ(Portal::Text::line_height(17.F), 17.F);
+    }
+
+    TEST_F(TypeFaceFoundryLifecycleTest, TheDefaultAtlasMeasuresAndCutsALineAsTheAtlasGivenExplicitlyDoes)
+    {
+        auto& foundry = TypeFaceFoundry::instance();
+        ASSERT_TRUE(foundry.initialize());
+        const auto& path = system_font_path();
+        ASSERT_TRUE(path.has_value());
+        ASSERT_TRUE(foundry.set_default_font(*path, 24, 256));
+        auto* atlas = foundry.get_default_glyph_atlas();
+        ASSERT_NE(atlas, nullptr);
+        const std::string text = "an average line of text";
+
+        EXPECT_EQ(Portal::Text::line_height(0.F), static_cast<float>(atlas->line_height()));
+        EXPECT_EQ(Portal::Text::line_width(""), 0.F);
+        EXPECT_EQ(Portal::Text::line_width(text), Portal::Text::x_at(text, *atlas, text.size()).x);
+        EXPECT_GT(Portal::Text::line_width("ab"), Portal::Text::line_width("a"));
+        EXPECT_EQ(Portal::Text::fit_line(text, 1.0e6F), text);
+        EXPECT_TRUE(Portal::Text::fit_line(text, 0.F).empty());
+        for (const float room : { 20.F, 60.F, 120.F }) {
+            EXPECT_EQ(Portal::Text::fit_line(text, room), Portal::Text::fit_line(text, *atlas, room)) << room;
+        }
     }
 
 } // namespace

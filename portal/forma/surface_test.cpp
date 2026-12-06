@@ -204,4 +204,102 @@ TEST_F(FormaSurfaceTest, NamedRegionsAreHittableOnceUsedAsElementBounds)
     EXPECT_FALSE(layer->hit_test({ 0.7F, -0.85F }).has_value());
 }
 
+// =============================================================================
+// Lists of elements, drag strips
+// =============================================================================
+
+TEST_F(FormaSurfaceTest, DestroyingAListTakesEveryElementInItOffAndNoOtherAndEmptiesIt)
+{
+    const auto add_box = [this] {
+        return surface.layer().add(Forma::Element {}.with_rect({ -0.2F, -0.2F }, { 0.2F, 0.2F })).id();
+    };
+    const uint32_t mine = add_box();
+    const uint32_t also_mine = add_box();
+    const uint32_t not_mine = add_box();
+    std::vector<uint32_t> owned { mine, also_mine };
+
+    surface.destroy(owned);
+
+    EXPECT_TRUE(owned.empty());
+    EXPECT_EQ(surface.layer().get(mine), nullptr);
+    EXPECT_EQ(surface.layer().get(also_mine), nullptr);
+    EXPECT_NE(surface.layer().get(not_mine), nullptr);
+}
+
+TEST_F(FormaSurfaceTest, DestroyingAnEmptyListChangesNothingAndTheListCanBeFilledAgain)
+{
+    std::vector<uint32_t> owned;
+    const uint32_t kept = surface.layer().add(Forma::Element {}.with_rect({ -0.2F, -0.2F }, { 0.2F, 0.2F })).id();
+
+    surface.destroy(owned);
+    owned.push_back(kept);
+    surface.destroy(owned);
+    surface.destroy(owned);
+
+    EXPECT_TRUE(owned.empty());
+    EXPECT_EQ(surface.layer().get(kept), nullptr);
+}
+
+TEST_F(FormaSurfaceTest, ADragStripIsMadeOnTheFirstCallAndMovedAndShownByTheNext)
+{
+    std::optional<uint32_t> strip;
+    const AABB2D first { .min = { -0.1F, -1.F }, .max = { 0.1F, 1.F } };
+    const AABB2D moved { .min = { 0.5F, -1.F }, .max = { 0.7F, 1.F } };
+
+    surface.drag_strip(strip, first, [](glm::vec2) { });
+    ASSERT_TRUE(strip.has_value());
+    const uint32_t made = *strip;
+    surface.layer().set_visible(made, false);
+    surface.drag_strip(strip, moved, [](glm::vec2) { });
+
+    EXPECT_EQ(*strip, made);
+    const auto* element = surface.layer().get(made);
+    ASSERT_NE(element, nullptr);
+    EXPECT_TRUE(element->visible);
+    ASSERT_TRUE(element->bounds_hint.has_value());
+    surface_expect_near(*element->bounds_hint, moved);
+}
+
+TEST_F(FormaSurfaceTest, ADragStripGivesThePointerWhileTheLeftButtonDragsItAndNotTheRight)
+{
+    std::optional<uint32_t> strip;
+    std::vector<glm::vec2> seen;
+    surface.drag_strip(strip, { .min = { -0.1F, -1.F }, .max = { 0.1F, 1.F } },
+        [&seen](glm::vec2 at) { seen.push_back(at); });
+
+    window->move_to_ndc({ 0.F, 0.F });
+    window->press(IO::MouseButtons::Right);
+    window->move_to_ndc({ 0.05F, 0.F });
+    window->release(IO::MouseButtons::Right);
+    EXPECT_TRUE(seen.empty());
+
+    window->move_to_ndc({ 0.F, 0.F });
+    window->press(IO::MouseButtons::Left);
+    window->move_to_ndc({ 0.05F, 0.F });
+    window->move_to_ndc({ 0.06F, 0.2F });
+    window->release(IO::MouseButtons::Left);
+
+    ASSERT_EQ(seen.size(), 2U);
+    EXPECT_NEAR(seen[0].x, 0.05F, 1e-4F);
+    EXPECT_NEAR(seen[1].y, 0.2F, 1e-4F);
+}
+
+TEST_F(FormaSurfaceTest, ALaterDragStripCallKeepsTheFunctionTheStripWasMadeWith)
+{
+    std::optional<uint32_t> strip;
+    int first_calls = 0;
+    int later_calls = 0;
+    const AABB2D box { .min = { -0.1F, -1.F }, .max = { 0.1F, 1.F } };
+    surface.drag_strip(strip, box, [&first_calls](glm::vec2) { ++first_calls; });
+    surface.drag_strip(strip, box, [&later_calls](glm::vec2) { ++later_calls; });
+
+    window->move_to_ndc({ 0.F, 0.F });
+    window->press(IO::MouseButtons::Left);
+    window->move_to_ndc({ 0.05F, 0.F });
+    window->release(IO::MouseButtons::Left);
+
+    EXPECT_EQ(first_calls, 1);
+    EXPECT_EQ(later_calls, 0);
+}
+
 }

@@ -950,4 +950,95 @@ TEST_F(FormaHandlePathWireTest, AGrabEndsWithTheReleaseAndTheNextPressChoosesAga
     form_factory_expect_near(state->value[1], { 1.F, 1.F });
 }
 
+
+namespace {
+
+    std::vector<uint8_t> tinted_written(const Portal::Forma::GeometryFn<std::vector<float>>& geometry, std::vector<float> state)
+    {
+        std::vector<uint8_t> out;
+        Portal::Forma::Element element;
+        geometry(std::move(state), out, element);
+        return out;
+    }
+
+    std::vector<Kakshya::LineVertex> tinted_lines_of(const std::vector<uint8_t>& bytes)
+    {
+        std::vector<Kakshya::LineVertex> out(bytes.size() / sizeof(Kakshya::LineVertex));
+        std::memcpy(out.data(), bytes.data(), out.size() * sizeof(Kakshya::LineVertex));
+        return out;
+    }
+
+    constexpr glm::vec2 k_tinted_pixel { 0.01F, 0.01F };
+
+}
+
+TEST(TintedGeometryTest, ASegmentIsTwoVerticesOfItsOwnColourAndTheThicknessGiven)
+{
+    const auto verts = tinted_lines_of(tinted_written(Geo::tinted_lines(2.5F), { -0.5F, 0.1F, 0.5F, 0.2F, 0.3F, 0.6F, 0.9F }));
+
+    ASSERT_EQ(verts.size(), 2U);
+    EXPECT_EQ(verts[0].position, glm::vec3(-0.5F, 0.1F, 0.F));
+    EXPECT_EQ(verts[1].position, glm::vec3(0.5F, 0.2F, 0.F));
+    for (const auto& vert : verts) {
+        EXPECT_EQ(vert.color, glm::vec4(0.3F, 0.6F, 0.9F, 1.F));
+        EXPECT_EQ(vert.thickness, 2.5F);
+    }
+}
+
+TEST(TintedGeometryTest, SegmentsKeepTheirOwnColoursInTheOrderGiven)
+{
+    const auto verts = tinted_lines_of(tinted_written(Geo::tinted_lines(1.F),
+        { 0.F, 0.F, 1.F, 1.F, 1.F, 0.F, 0.F, 0.F, 0.F, 1.F, 1.F, 0.F, 0.F, 1.F }));
+
+    ASSERT_EQ(verts.size(), 4U);
+    EXPECT_EQ(verts[0].color, glm::vec4(1.F, 0.F, 0.F, 1.F));
+    EXPECT_EQ(verts[3].color, glm::vec4(0.F, 0.F, 1.F, 1.F));
+}
+
+TEST(TintedGeometryTest, ALeftoverOfFewerThanSevenFloatsIsNotASegment)
+{
+    const auto verts = tinted_lines_of(tinted_written(Geo::tinted_lines(1.F),
+        { 0.F, 0.F, 1.F, 1.F, 1.F, 1.F, 1.F, 9.F, 9.F, 9.F }));
+
+    EXPECT_EQ(verts.size(), 2U);
+}
+
+TEST(TintedGeometryTest, NothingToDrawLeavesTwoInvisibleVerticesOffTheSurface)
+{
+    for (const auto& state : { std::vector<float> {}, std::vector<float> { 1.F, 2.F, 3.F } }) {
+        const auto verts = tinted_lines_of(tinted_written(Geo::tinted_lines(4.F), state));
+
+        ASSERT_EQ(verts.size(), 2U);
+        for (const auto& vert : verts) {
+            EXPECT_EQ(vert.thickness, 0.F);
+            EXPECT_EQ(vert.color.a, 0.F);
+            EXPECT_LT(vert.position.x, -1.F);
+        }
+    }
+}
+
+TEST(TintedGeometryTest, NothingToDrawInBoxesLeavesThreeInvisibleVerticesAndABoxDrawsMore)
+{
+    const auto geometry = Geo::tinted_boxes(k_tinted_pixel, 3.F);
+
+    const auto none = tinted_written(geometry, {});
+    const auto one = tinted_written(geometry, { -0.5F, 0.5F, -0.5F, 0.5F, 1.F, 0.5F, 0.25F });
+
+    EXPECT_EQ(none.size(), 3U * sizeof(Kakshya::MeshVertex));
+    EXPECT_GT(one.size(), none.size());
+}
+
+TEST(TintedGeometryTest, TwoIdenticalBoxesDrawTwiceTheVerticesOfOneAndASquarerCornerDrawsFewer)
+{
+    const std::vector<float> box { -0.5F, 0.5F, -0.5F, 0.5F, 1.F, 1.F, 1.F };
+    std::vector<float> twice = box;
+    twice.insert(twice.end(), box.begin(), box.end());
+
+    const auto round = Geo::tinted_boxes(k_tinted_pixel, 6.F);
+    const auto square = Geo::tinted_boxes(k_tinted_pixel, 0.F);
+
+    EXPECT_EQ(tinted_written(round, twice).size(), 2U * tinted_written(round, box).size());
+    EXPECT_LE(tinted_written(square, box).size(), tinted_written(round, box).size());
+}
+
 }

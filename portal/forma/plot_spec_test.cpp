@@ -660,4 +660,141 @@ TEST(FormaPlotLegendTest, AnEmptyLegendLaysOutNothing)
     EXPECT_TRUE(layout.labels.empty());
 }
 
+
+namespace {
+
+    using GuideTicks = std::vector<std::pair<float, std::string>>;
+
+    const AABB2D k_guide_area { .min = { -0.5F, -1.F }, .max = { 0.5F, 0.F } };
+
+    float guide_width(const std::string& text)
+    {
+        return 0.01F * static_cast<float>(text.size());
+    }
+
+}
+
+TEST(PlotGuideTest, OneColumnAndNoTicksHasNoLines)
+{
+    const GuideTicks none;
+
+    EXPECT_TRUE(Plot::plot_guide_lines(k_guide_area, 1, none).empty());
+    EXPECT_TRUE(Plot::plot_guide_lines(k_guide_area, 0, none).empty());
+}
+
+TEST(PlotGuideTest, ColumnsAreVerticalLinesAtEqualStepsFromTheLeftThatSpanTheFullHeight)
+{
+    const GuideTicks none;
+
+    const auto lines = Plot::plot_guide_lines(k_guide_area, 4, none);
+
+    ASSERT_EQ(lines.size(), 3U);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const float x = -0.5F + 0.25F * static_cast<float>(i + 1);
+        EXPECT_FLOAT_EQ(lines[i].first.x, x);
+        EXPECT_FLOAT_EQ(lines[i].second.x, x);
+        EXPECT_FLOAT_EQ(lines[i].first.y, -1.F);
+        EXPECT_FLOAT_EQ(lines[i].second.y, 0.F);
+    }
+}
+
+TEST(PlotGuideTest, TicksFollowTheColumnsAsHorizontalLinesAcrossTheFullWidthInTheOrderGiven)
+{
+    const GuideTicks ticks { { 0.75F, "b" }, { 0.F, "a" }, { 1.F, "c" } };
+
+    const auto lines = Plot::plot_guide_lines(k_guide_area, 2, ticks);
+
+    ASSERT_EQ(lines.size(), 4U);
+    EXPECT_FLOAT_EQ(lines[0].first.x, 0.F);
+    EXPECT_FLOAT_EQ(lines[1].first.y, -0.25F);
+    EXPECT_FLOAT_EQ(lines[2].first.y, -1.F);
+    EXPECT_FLOAT_EQ(lines[3].first.y, 0.F);
+    for (size_t i = 1; i < lines.size(); ++i) {
+        EXPECT_FLOAT_EQ(lines[i].first.x, -0.5F);
+        EXPECT_FLOAT_EQ(lines[i].second.x, 0.5F);
+        EXPECT_FLOAT_EQ(lines[i].first.y, lines[i].second.y);
+    }
+}
+
+TEST(PlotGuideTest, ALabelIsCentredOnItsTickAndStartsAtTheLeftEdge)
+{
+    const GuideTicks ticks { { 0.5F, "mid" } };
+
+    const auto labels = Plot::plot_guide_labels(k_guide_area, 0.1F, ticks, guide_width, glm::vec4(1.F));
+
+    ASSERT_EQ(labels.size(), 1U);
+    EXPECT_EQ(labels[0].text, "mid");
+    EXPECT_FLOAT_EQ(labels[0].bounds.min.x, -0.5F);
+    EXPECT_NEAR(labels[0].bounds.max.x, -0.5F + 0.03F, 1e-6F);
+    EXPECT_NEAR(labels[0].bounds.min.y, -0.55F, 1e-6F);
+    EXPECT_NEAR(labels[0].bounds.max.y, -0.45F, 1e-6F);
+}
+
+TEST(PlotGuideTest, ALabelAtEitherEdgeStaysInsideTheArea)
+{
+    const GuideTicks ticks { { 0.F, "low" }, { 1.F, "high" }, { -3.F, "far below" }, { 4.F, "far above" } };
+
+    const auto labels = Plot::plot_guide_labels(k_guide_area, 0.2F, ticks, guide_width, glm::vec4(1.F));
+
+    ASSERT_EQ(labels.size(), 4U);
+    for (const auto& label : labels) {
+        EXPECT_GE(label.bounds.min.y, k_guide_area.min.y) << label.text;
+        EXPECT_LE(label.bounds.max.y, k_guide_area.max.y) << label.text;
+        EXPECT_NEAR(label.bounds.max.y - label.bounds.min.y, 0.2F, 1e-6F) << label.text;
+    }
+}
+
+TEST(PlotGuideTest, ARowAsTallAsTheAreaPutsEveryLabelOnTheWholeHeight)
+{
+    const GuideTicks ticks { { 0.1F, "a" }, { 0.9F, "b" } };
+
+    const auto labels = Plot::plot_guide_labels(k_guide_area, 1.F, ticks, guide_width, glm::vec4(1.F));
+
+    for (const auto& label : labels) {
+        EXPECT_FLOAT_EQ(label.bounds.min.y, -1.F);
+        EXPECT_FLOAT_EQ(label.bounds.max.y, 0.F);
+    }
+}
+
+TEST(PlotGuideTest, LabelsKeepTheOrderTheColourAndTheWidthTheCallerMeasured)
+{
+    const GuideTicks ticks { { 0.2F, "ab" }, { 0.6F, "abcd" } };
+    const glm::vec4 color { 0.1F, 0.2F, 0.3F, 0.4F };
+
+    const auto labels = Plot::plot_guide_labels(k_guide_area, 0.05F, ticks, guide_width, color);
+
+    ASSERT_EQ(labels.size(), 2U);
+    EXPECT_EQ(labels[0].text, "ab");
+    EXPECT_EQ(labels[1].text, "abcd");
+    EXPECT_EQ(labels[0].color, color);
+    EXPECT_NEAR(labels[0].bounds.max.x - labels[0].bounds.min.x, 0.02F, 1e-6F);
+    EXPECT_NEAR(labels[1].bounds.max.x - labels[1].bounds.min.x, 0.04F, 1e-6F);
+}
+
+TEST(PlotGuideTest, NoTicksMakeNoLabels)
+{
+    const GuideTicks none;
+
+    EXPECT_TRUE(Plot::plot_guide_labels(k_guide_area, 0.1F, none, guide_width, glm::vec4(1.F)).empty());
+}
+
+TEST(PlotGuideTest, ALegendSitsInTheBottomRightCornerAsWideAsItsText)
+{
+    const auto legend = Plot::plot_guide_legend(k_guide_area, "key", 0.1F, guide_width, glm::vec4(1.F));
+
+    EXPECT_EQ(legend.text, "key");
+    EXPECT_FLOAT_EQ(legend.bounds.max.x, 0.5F);
+    EXPECT_NEAR(legend.bounds.min.x, 0.5F - 0.03F, 1e-6F);
+    EXPECT_FLOAT_EQ(legend.bounds.max.y, 0.F);
+    EXPECT_NEAR(legend.bounds.min.y, -0.1F, 1e-6F);
+}
+
+TEST(PlotGuideTest, ALegendWiderThanTheAreaIsAsWideAsTheAreaAndNoWider)
+{
+    const auto legend = Plot::plot_guide_legend(k_guide_area, std::string(200, 'x'), 0.1F, guide_width, glm::vec4(1.F));
+
+    EXPECT_FLOAT_EQ(legend.bounds.min.x, -0.5F);
+    EXPECT_FLOAT_EQ(legend.bounds.max.x, 0.5F);
+}
+
 }

@@ -182,4 +182,77 @@ TEST(ScrollViewTransformTest, ZeroOffsetIsTheIdentityView)
     EXPECT_EQ(Kinesis::scroll_view_transform(ScrollState {}).view, glm::mat4(1.F));
 }
 
+namespace {
+
+    size_t row_scroll_reference(size_t first, int by, size_t count, size_t fit)
+    {
+        const auto most = std::max<int64_t>(static_cast<int64_t>(count) - static_cast<int64_t>(fit), 0);
+        return static_cast<size_t>(std::clamp<int64_t>(static_cast<int64_t>(first) + by, 0, most));
+    }
+
+}
+
+TEST(RowScrollTest, StopsAtTheFirstRowAndAtTheLastPlaceItCanStand)
+{
+    EXPECT_EQ(Kinesis::scroll_first(0, -5, 10), 0U);
+    EXPECT_EQ(Kinesis::scroll_first(3, -5, 10), 0U);
+    EXPECT_EQ(Kinesis::scroll_first(8, 5, 10), 10U);
+    EXPECT_EQ(Kinesis::scroll_first(10, 1, 10), 10U);
+}
+
+TEST(RowScrollTest, MovesByTheRowsAskedWhereThereIsRoom)
+{
+    EXPECT_EQ(Kinesis::scroll_first(4, 1, 10), 5U);
+    EXPECT_EQ(Kinesis::scroll_first(4, -1, 10), 3U);
+    EXPECT_EQ(Kinesis::scroll_first(4, 0, 10), 4U);
+}
+
+TEST(RowScrollTest, AFirstRowPastTheLastPlaceIsBroughtBackToIt)
+{
+    EXPECT_EQ(Kinesis::scroll_first(20, 0, 10), 10U);
+    EXPECT_EQ(Kinesis::scroll_first(20, -3, 10), 10U);
+}
+
+TEST(RowScrollTest, ALastPlaceOfNothingKeepsEveryMoveAtTheFirstRow)
+{
+    for (const int by : { -4, 0, 1, 100 }) {
+        EXPECT_EQ(Kinesis::scroll_first(0, by, 0), 0U) << by;
+    }
+}
+
+TEST(RowScrollTest, TheExtremesOfAnIntDoNotWrap)
+{
+    EXPECT_EQ(Kinesis::scroll_first(5, std::numeric_limits<int>::max(), 100), 100U);
+    EXPECT_EQ(Kinesis::scroll_first(5, std::numeric_limits<int>::min(), 100), 0U);
+    EXPECT_EQ(Kinesis::scroll_first(0, std::numeric_limits<int>::min(), 100), 0U);
+}
+
+TEST(RowScrollTest, AListThatFitsEntirelyHasNowhereToScroll)
+{
+    EXPECT_EQ(Kinesis::scroll_first(0, 3, 4, 8), 0U);
+    EXPECT_EQ(Kinesis::scroll_first(0, 3, 8, 8), 0U);
+    EXPECT_EQ(Kinesis::scroll_first(0, 3, 0, 0), 0U);
+}
+
+TEST(RowScrollTest, AListLongerThanWhatFitsScrollsToItsLastFullPage)
+{
+    EXPECT_EQ(Kinesis::scroll_first(0, 100, 10, 3), 7U);
+    EXPECT_EQ(Kinesis::scroll_first(6, 1, 10, 3), 7U);
+    EXPECT_EQ(Kinesis::scroll_first(7, 1, 10, 3), 7U);
+}
+
+TEST(RowScrollTest, AgreesWithTheClampTheViewsWroteOutByHandOverEveryNearbyInput)
+{
+    for (size_t count = 0; count <= 12; ++count) {
+        for (size_t fit = 0; fit <= 14; ++fit) {
+            for (size_t first = 0; first <= 14; ++first) {
+                for (int by = -15; by <= 15; ++by) {
+                    ASSERT_EQ(Kinesis::scroll_first(first, by, count, fit), row_scroll_reference(first, by, count, fit))
+                        << count << " " << fit << " " << first << " " << by;
+                }
+            }
+        }
+    }
+}
+
 }
