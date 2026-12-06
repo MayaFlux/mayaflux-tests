@@ -93,6 +93,46 @@ TEST_F(FormaSurfaceTest, ClosingTheWindowWithoutDetachLeavesTheWindowOwned)
 // Close handling rule
 // =============================================================================
 
+TEST_F(FormaSurfaceTest, TheCursorIsSetOnTheWindowAndKeepsTheRestOfItsInputConfig)
+{
+    Core::InputConfig before;
+    before.keyboard_enabled = false;
+    before.cursor_mode = Core::CursorMode::HIDDEN;
+    before.sticky_keys = true;
+    window->set_input_config(before);
+    auto picture = std::make_shared<Core::CursorImage>();
+    picture->width = 4;
+    picture->height = 4;
+    picture->rgba.assign(64, 255);
+
+    surface.set_cursor(picture);
+
+    EXPECT_EQ(surface.cursor(), picture);
+    EXPECT_EQ(window->get_input_config().cursor_image, picture);
+    EXPECT_FALSE(window->get_input_config().keyboard_enabled);
+    EXPECT_EQ(window->get_input_config().cursor_mode, Core::CursorMode::HIDDEN);
+    EXPECT_TRUE(window->get_input_config().sticky_keys);
+
+    surface.set_cursor(nullptr);
+
+    EXPECT_EQ(surface.cursor(), nullptr);
+    EXPECT_EQ(window->get_input_config().cursor_mode, Core::CursorMode::HIDDEN);
+}
+
+TEST_F(FormaSurfaceTest, ACursorAnotherPartOfTheWindowSetIsReplacedNotMerged)
+{
+    auto first = std::make_shared<Core::CursorImage>();
+    auto second = std::make_shared<Core::CursorImage>();
+    Core::InputConfig config;
+    config.cursor_image = first;
+    window->set_input_config(config);
+
+    surface.set_cursor(second);
+
+    EXPECT_EQ(surface.cursor(), second);
+    EXPECT_EQ(window->get_input_config().cursor_image, second);
+}
+
 TEST(FormaSurfaceConfigTest, DetachOnCloseIsOnByDefault)
 {
     const Forma::SurfaceConfig config;
