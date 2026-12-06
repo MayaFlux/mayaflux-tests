@@ -5,7 +5,7 @@
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 #include "MayaFlux/Transitive/Facet/AccessorSources.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
-#include "MayaFlux/Yantra/Workflows/Common/ConfigView.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/View/ConfigView.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
 

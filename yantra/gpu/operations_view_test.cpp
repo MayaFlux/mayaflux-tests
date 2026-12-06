@@ -9,7 +9,7 @@
 #include "MayaFlux/Yantra/Analyzers/PitchAnalyzer.hpp"
 #include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
-#include "MayaFlux/Yantra/Workflows/Common/OperationsView.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/View/OperationsView.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
 

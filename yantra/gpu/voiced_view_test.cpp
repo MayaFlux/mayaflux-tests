@@ -8,11 +8,11 @@
 #include "MayaFlux/Yantra/Analyzers/PhonemeAnalyzer.hpp"
 #include "MayaFlux/Yantra/Extractors/SpeechSegmenter.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
-#include "MayaFlux/Yantra/Workflows/Common/AnalysisView.hpp"
-#include "MayaFlux/Yantra/Workflows/Common/AudioPlayer.hpp"
-#include "MayaFlux/Yantra/Workflows/Common/OperationsView.hpp"
-#include "MayaFlux/Yantra/Workflows/Common/RegionView.hpp"
-#include "MayaFlux/Yantra/Workflows/Common/StackView.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/Audio/AnalysisView.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/Audio/AudioPlayer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/View/OperationsView.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/View/RegionView.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/Audio/StackView.hpp"
 #include "MayaFlux/Yantra/Workflows/Voiced/VoicedWorkflow.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))

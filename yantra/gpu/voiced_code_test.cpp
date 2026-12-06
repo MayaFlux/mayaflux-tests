@@ -13,7 +13,7 @@
 #include "MayaFlux/Yantra/Analyzers/WaveformAnalyzer.hpp"
 #include "MayaFlux/Yantra/Transformers/SpectralTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
-#include "MayaFlux/Yantra/Workflows/Common/AudioPlayer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/Audio/AudioPlayer.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/GranularWorkflow.hpp"
 #include "MayaFlux/Yantra/Workflows/Voiced/VoicedWorkflow.hpp"
 

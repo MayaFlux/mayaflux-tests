@@ -4,7 +4,7 @@
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
-#include "MayaFlux/Yantra/Workflows/Common/AudioPlayer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/Audio/AudioPlayer.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
