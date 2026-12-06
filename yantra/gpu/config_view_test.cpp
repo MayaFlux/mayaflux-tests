@@ -110,6 +110,53 @@ namespace {
         EXPECT_TRUE(view->area("row strategy"));
     }
 
+    TEST_F(ConfigViewTest, AListThatDoesNotFitHasABarWhosePressScrollsToWhereItWasPressed)
+    {
+        const auto bar = view->area("scrollbar");
+        ASSERT_TRUE(bar);
+        ASSERT_TRUE(view->area("row strategy"));
+        const auto along = [this](float height) {
+            const auto track = view->area("scrollbar");
+            ASSERT_TRUE(track);
+            const glm::vec2 at { track->center().x, track->min.y + height * track->height() };
+            drag(pixel(at), pixel(at));
+        };
+
+        along(0.02F);
+        EXPECT_FALSE(view->area("row strategy"));
+        ASSERT_TRUE(view->area("scrollbar"));
+
+        along(0.98F);
+        EXPECT_TRUE(view->area("row strategy"));
+    }
+
+    TEST_F(ConfigViewTest, ADragOnTheBarKeepsScrollingBothWaysAfterTheListIsMadeAgain)
+    {
+        const auto track = view->area("scrollbar");
+        ASSERT_TRUE(track);
+        const float x = track->center().x;
+        const auto at = [&](float height) { return pixel({ x, track->min.y + height * track->height() }); };
+        auto& ctx = surface->ctx();
+
+        const auto [top_x, top_y] = at(0.98F);
+        ctx.feed_move(top_x, top_y);
+        ctx.feed_press(top_x, top_y, IO::MouseButtons::Left);
+        step();
+        ASSERT_TRUE(view->area("row strategy"));
+
+        const auto [low_x, low_y] = at(0.02F);
+        ctx.feed_move(low_x, low_y);
+        step();
+        EXPECT_FALSE(view->area("row strategy"));
+
+        ctx.feed_move(top_x, top_y);
+        step();
+        EXPECT_TRUE(view->area("row strategy"));
+
+        ctx.feed_release(top_x, top_y, IO::MouseButtons::Left);
+        step();
+    }
+
     TEST_F(ConfigViewTest, AnEnumIsChosenFromAllItsNamesOnTheStage)
     {
         reveal("operation");

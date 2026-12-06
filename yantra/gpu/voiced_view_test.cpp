@@ -893,7 +893,7 @@ namespace {
         const auto panel = voiced->stack_panel();
         ASSERT_NE(panel, nullptr);
         const float before = panel->area("apply all").value().min.x;
-        const auto metrics = Yantra::Common::AudioPlayer::Metrics::of(voiced->surface());
+        const auto metrics = Yantra::Common::View::Metrics::of(voiced->surface());
         const std::pair<double, double> grab { (before - metrics.gap.x + 1.0) * 0.5 * k_wide, 0.5 * k_tall };
 
         drag(grab, { grab.first - 150.0, grab.second }, IO::MouseButtons::Left);
@@ -1411,7 +1411,7 @@ namespace {
         ASSERT_EQ(RegionView::rows(*group), 2U);
 
         RegionView lane(voiced->surface(), group);
-        lane.build(Yantra::Common::AudioPlayer::Metrics::of(voiced->surface()),
+        lane.build(Yantra::Common::View::Metrics::of(voiced->surface()),
             { .min = { -0.5F, -0.1F }, .max = { 0.5F, 0.1F } });
         const Stretch shown { 0, 1000 };
         lane.draw(shown, size_t { 99 });
