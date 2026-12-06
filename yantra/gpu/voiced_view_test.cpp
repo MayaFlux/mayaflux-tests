@@ -790,6 +790,179 @@ namespace {
         EXPECT_FALSE(voiced->toolbar_area("Edit")) << "a click clears the selection and with it the button";
     }
 
+    TEST_F(VoicedViewTest, ThePointerShowsWhatIsUnderItAndWhatAHeldShiftWouldDo)
+    {
+        open();
+        auto& ctx = voiced->surface().ctx();
+        const auto view = voiced->view(take);
+        ASSERT_TRUE(view);
+        const auto move = [&](std::pair<double, double> to) {
+            ctx.feed_move(to.first, to.second);
+            frames.tick(1);
+        };
+        using Pointer = Yantra::Common::AudioPointer;
+        EXPECT_EQ(view->pointer(), Pointer::Arrow);
+
+        move(at(Lane::Waveform, 12000));
+        EXPECT_EQ(view->pointer(), Pointer::Select) << "a right drag selects there";
+        move(at(Lane::Spectrogram, 12000));
+        EXPECT_EQ(view->pointer(), Pointer::Select);
+        move(at(Lane::Pitch, 12000));
+        EXPECT_EQ(view->pointer(), Pointer::Select);
+
+        ctx.feed_modifiers(IO::Modifiers::Shift);
+        move(at(Lane::Waveform, 13000));
+        EXPECT_EQ(view->pointer(), Pointer::Edit) << "a Shift press there draws";
+        move(at(Lane::Spectrogram, 13000));
+        EXPECT_EQ(view->pointer(), Pointer::Select) << "the spectrogram is not drawn on";
+        move(at(Lane::Pitch, 13000));
+        EXPECT_EQ(view->pointer(), Pointer::Edit);
+        ctx.feed_modifiers(IO::Modifiers {});
+        move(at(Lane::Pitch, 14000));
+        EXPECT_EQ(view->pointer(), Pointer::Select) << "and Shift let go takes it back";
+
+        const auto where = at(Lane::Waveform, 20000);
+        ctx.feed_move(where.first, where.second);
+        ctx.feed_press(where.first, where.second, IO::MouseButtons::Middle);
+        ctx.feed_move(where.first + 40.0, where.second);
+        frames.tick(1);
+        EXPECT_EQ(view->pointer(), Pointer::Move) << "a middle drag moves the view";
+        ctx.feed_release(where.first + 40.0, where.second, IO::MouseButtons::Middle);
+        frames.tick(1);
+
+        ctx.feed_leave();
+        frames.tick(1);
+        EXPECT_EQ(view->pointer(), Pointer::Arrow) << "off the view it is the system's";
+        if (voiced->surface().window() && Portal::Text::icon(Portal::Text::Icon::Crosshair)) {
+            move(at(Lane::Waveform, 12000));
+            EXPECT_TRUE(voiced->surface().cursor()) << "a picture is on the window";
+            ctx.feed_leave();
+            frames.tick(1);
+            EXPECT_FALSE(voiced->surface().cursor()) << "and gone with the pointer";
+        }
+    }
+
+    TEST_F(VoicedViewTest, TheEdgeKeysWorkRightAfterASelectionIsDraggedOut)
+    {
+        open();
+        auto& ctx = voiced->surface().ctx();
+        drag(at(Lane::Spectrogram, 12000, 0.3F), at(Lane::Spectrogram, 30000, 0.6F), IO::MouseButtons::Right);
+        frames.tick(3);
+        ASSERT_TRUE(voiced->band());
+        const auto before = *voiced->band();
+        const auto first = *voiced->selection();
+
+        const auto where = at(Lane::Spectrogram, 40000, 0.8F);
+        ctx.feed_move(where.first, where.second);
+        frames.tick(1);
+        ctx.feed_key(IO::Keys::RightBracket, Core::WindowEventType::KEY_PRESSED, IO::Modifiers::Shift);
+        ctx.feed_modifiers(IO::Modifiers {});
+        frames.tick(3);
+        EXPECT_GT(voiced->band()->second, before.second) << "Shift ] raises the upper edge to the pointer";
+        EXPECT_EQ(voiced->band()->first, before.first);
+
+        ctx.feed_key(IO::Keys::RightBracket, Core::WindowEventType::KEY_PRESSED, IO::Modifiers::None);
+        frames.tick(3);
+        EXPECT_NEAR(static_cast<double>(voiced->selection()->second), 40000.0, 2.0 * k_frames / k_wide) << "] the later edge in time";
+        EXPECT_EQ(voiced->selection()->first, first.first);
+    }
+
+    TEST_F(VoicedViewTest, ThePointerChangesWithAHeldShiftWithoutMovingAndWithTheDragThatIsGoing)
+    {
+        open();
+        click_view();
+        auto& ctx = voiced->surface().ctx();
+        const auto view = voiced->view(take);
+        ASSERT_TRUE(view);
+        using Pointer = Yantra::Common::AudioPointer;
+        const auto where = at(Lane::Waveform, 12000);
+        ctx.feed_move(where.first, where.second);
+        frames.tick(1);
+        ASSERT_EQ(view->pointer(), Pointer::Select);
+
+        ctx.feed_key(IO::Keys::LShift, Core::WindowEventType::KEY_PRESSED, IO::Modifiers::Shift);
+        frames.tick(1);
+        EXPECT_EQ(view->pointer(), Pointer::Edit) << "on the key, not the next move";
+        ctx.feed_key(IO::Keys::LShift, Core::WindowEventType::KEY_RELEASED, IO::Modifiers::None);
+        frames.tick(1);
+        EXPECT_EQ(view->pointer(), Pointer::Select) << "and back on its release";
+
+        ctx.feed_press(where.first, where.second, IO::MouseButtons::Left);
+        frames.tick(1);
+        EXPECT_EQ(view->pointer(), Pointer::Seeking) << "a left press on a plot carries the playhead";
+        const auto along = at(Lane::Waveform, 20000);
+        ctx.feed_move(along.first, along.second);
+        EXPECT_EQ(view->pointer(), Pointer::Seeking) << "wherever it goes";
+        ctx.feed_release(along.first, along.second, IO::MouseButtons::Left);
+        frames.tick(1);
+        EXPECT_EQ(view->pointer(), Pointer::Select);
+
+        ctx.feed_press(where.first, where.second, IO::MouseButtons::Right);
+        ctx.feed_move(along.first, along.second);
+        frames.tick(1);
+        EXPECT_EQ(view->pointer(), Pointer::Selecting) << "a right drag marks out a selection";
+        ctx.feed_release(along.first, along.second, IO::MouseButtons::Right);
+        frames.tick(1);
+        EXPECT_EQ(view->pointer(), Pointer::Select);
+        EXPECT_NE(Pointer::Seeking, Pointer::Selecting);
+    }
+
+    TEST_F(VoicedViewTest, TheBracketKeysPutAnEdgeOfTheSelectionWhereThePointerIs)
+    {
+        open();
+        auto& ctx = voiced->surface().ctx();
+        const auto press = [&](IO::Keys key, bool shift = false) {
+            ctx.feed_key(key, Core::WindowEventType::KEY_PRESSED, shift ? IO::Modifiers::Shift : IO::Modifiers::None);
+            ctx.feed_modifiers(IO::Modifiers {});
+            frames.tick(3);
+        };
+        const auto hover = [&](std::pair<double, double> to) {
+            ctx.feed_move(to.first, to.second);
+            frames.tick(1);
+        };
+        const uint64_t slack = 2 * k_frames / k_wide;
+
+        hover(at(Lane::Waveform, 30000));
+        press(IO::Keys::RightBracket);
+        ASSERT_TRUE(voiced->selection());
+        EXPECT_EQ(voiced->selection()->first, 0U) << "with nothing selected the other edge is the start";
+        EXPECT_NEAR(static_cast<double>(voiced->selection()->second), 30000.0, static_cast<double>(slack));
+
+        hover(at(Lane::Waveform, 10000));
+        press(IO::Keys::LeftBracket);
+        EXPECT_NEAR(static_cast<double>(voiced->selection()->first), 10000.0, static_cast<double>(slack));
+        EXPECT_NEAR(static_cast<double>(voiced->selection()->second), 30000.0, static_cast<double>(slack)) << "the other edge stays";
+        EXPECT_FALSE(voiced->band()) << "a time edge is not a band";
+
+        hover(at(Lane::Waveform, 40000));
+        press(IO::Keys::LeftBracket);
+        EXPECT_NEAR(static_cast<double>(voiced->selection()->first), 30000.0, static_cast<double>(slack)) << "edges that cross change places";
+        EXPECT_NEAR(static_cast<double>(voiced->selection()->second), 40000.0, static_cast<double>(slack));
+
+        hover(at(Lane::Spectrogram, 20000, 0.25F));
+        press(IO::Keys::LeftBracket, true);
+        ASSERT_TRUE(voiced->band());
+        const auto low = *voiced->band();
+        hover(at(Lane::Spectrogram, 20000, 0.5F));
+        press(IO::Keys::RightBracket, true);
+        ASSERT_TRUE(voiced->band());
+        EXPECT_EQ(voiced->band()->first, low.first) << "the other band edge stays";
+        EXPECT_LT(voiced->band()->second, low.second) << "the higher edge came down from the top";
+        EXPECT_NEAR(static_cast<double>(voiced->selection()->first), 30000.0, static_cast<double>(slack)) << "time is as it was";
+        EXPECT_TRUE(voiced->toolbar_area("Edit")) << "a time and a band make an edit";
+
+        const auto fine = voiced->band();
+        hover(at(Lane::Spectrogram, 20000, 0.5F));
+        press(IO::Keys::RightBracket, true);
+        EXPECT_EQ(voiced->band(), fine) << "an edge where it is already is no change";
+
+        ctx.feed_leave();
+        frames.tick(1);
+        const auto held = voiced->selection();
+        press(IO::Keys::LeftBracket);
+        EXPECT_EQ(voiced->selection(), held) << "off the view there is no place to put it";
+    }
+
     TEST_F(VoicedViewTest, ADrawnLevelRendersIntoANewStreamInEveryChannelAndKeepsTheOld)
     {
         open(2);

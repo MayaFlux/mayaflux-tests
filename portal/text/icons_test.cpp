@@ -2,6 +2,7 @@
 #include "../../support/text_test_support.hpp"
 #include "gtest/gtest.h"
 
+#include "MayaFlux/Portal/Forma/Pastelle/Cursor.hpp"
 #include "MayaFlux/Portal/Text/GlyphAtlas.hpp"
 #include "MayaFlux/Portal/Text/Icons.hpp"
 #include "MayaFlux/Portal/Text/TypeFaceFoundry.hpp"
@@ -97,6 +98,32 @@ namespace {
         const auto both = Text::lay_out("ab" + *Text::icon(Text::Icon::Close), atlas);
         EXPECT_EQ(both.quads.size(), word.quads.size() + 1);
         EXPECT_EQ(Text::lay_out("\xEE\x80\x80", atlas).quads.size(), 0U) << "one no face has is still skipped";
+    }
+
+    TEST_F(IconFontTest, AnIconIsAPictureOfCoverageAndACursorWhereAFontIsFoundAndNothingWhereNone)
+    {
+        EXPECT_FALSE(Text::icon_bitmap(Text::Icon::Pencil, 32));
+        EXPECT_FALSE(Portal::Forma::Pastelle::cursor_image(Text::Icon::Pencil, { -0.85F, -0.85F })) << "the system's arrow, with no font";
+
+        bring("material_design_icons/materialdesignicons-webfont.ttf", "mdi.ttf");
+        ASSERT_TRUE(Text::load_icon_font(m_dir.string()));
+        for (const auto which : { Text::Icon::Pencil, Text::Icon::Crosshair, Text::Icon::Hand, Text::Icon::Move, Text::Icon::Beam, Text::Icon::Marquee }) {
+            const auto bitmap = Text::icon_bitmap(which, 48);
+            ASSERT_TRUE(bitmap) << static_cast<int>(which);
+            EXPECT_EQ(bitmap->width, 48U);
+            EXPECT_EQ(bitmap->coverage.size(), 48U * 48U);
+            const auto covered = std::count_if(bitmap->coverage.begin(), bitmap->coverage.end(), [](uint8_t c) { return c > 127; });
+            EXPECT_GT(covered, 48 * 48 / 40) << "a shape is drawn";
+            EXPECT_LT(covered, 48 * 48 * 9 / 10) << "and not a filled square";
+
+            const auto cursor = Portal::Forma::Pastelle::cursor_image(which, { 0.0F, 0.0F }, 32, 2);
+            ASSERT_TRUE(cursor);
+            EXPECT_EQ(cursor->width, 64U);
+            EXPECT_EQ(cursor->scale, 2U);
+            EXPECT_EQ(cursor->rgba.size(), 64U * 64U * 4U);
+        }
+        EXPECT_FALSE(Text::icon_bitmap(Text::Icon::Pencil, 4)) << "too small";
+        EXPECT_THROW(static_cast<void>(Portal::Forma::Pastelle::cursor_image(Text::Icon::Pencil, { 2.0F, 0.0F })), std::invalid_argument);
     }
 
     TEST_F(IconFontTest, MaterialDesignIconsIsPreferredOverSymbolsWhateverTheOrderOfTheFiles)
