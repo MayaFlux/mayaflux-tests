@@ -425,6 +425,20 @@ TEST_F(IOManagerAudioWriterTest, WriteOfAStereoContainerKeepsBothChannels)
     EXPECT_EQ(back->get_num_channels(), 2U);
 }
 
+TEST_F(IOManagerAudioWriterTest, WriteOfAnInterleavedStereoContainerKeepsBothChannelsAndItsLength)
+{
+    const auto container = make_audio_container(
+        std::vector<std::vector<double>> { ramp(4800), ramp(4800) }, k_rate, Kakshya::OrganizationStrategy::INTERLEAVED);
+
+    manager->write(container, path_of("saved.wav"));
+    manager->wait_for_pending_saves();
+
+    const auto back = manager->load_audio(path_of("saved.wav"));
+    ASSERT_NE(back, nullptr);
+    EXPECT_EQ(back->get_num_channels(), 2U);
+    EXPECT_EQ(back->get_num_frames(), 4800U) << "an interleaved container is not read as one channel of twice the length";
+}
+
 TEST_F(IOManagerAudioWriterTest, WriteToAnUnknownExtensionLeavesNoFileAndNoWriter)
 {
     const auto container = make_audio_container(ramp(4800), k_rate);
