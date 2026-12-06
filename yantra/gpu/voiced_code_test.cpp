@@ -75,6 +75,11 @@ namespace {
 
         static double step(uint64_t n) { return static_cast<double>(n + 1) / k_length; }
 
+        static std::shared_ptr<Yantra::SpectralTransformerConfig> spectral_of(const Kakshya::Region& region)
+        {
+            return std::get<0>(region.get<std::vector<Yantra::Common::EditConfig>>()->front());
+        }
+
         static Kakshya::Region frames_of(uint64_t first, uint64_t end)
         {
             return Kakshya::Region::audio_span(first, end - 1, 0, 0);
@@ -527,7 +532,7 @@ namespace {
 
         voiced->remove_row(1);
         EXPECT_EQ(take->queued->regions.size(), 1U);
-        EXPECT_EQ(take->queued->regions.front().get<std::shared_ptr<Yantra::SpectralTransformerConfig>>()->get()->inside_gain, 1.0);
+        EXPECT_EQ(spectral_of(take->queued->regions.front())->inside_gain, 1.0);
 
         voiced->remove_row(0);
         EXPECT_FALSE(take->level.drawn);
@@ -565,7 +570,7 @@ namespace {
         voiced->select_band(k_band_first, k_band_end);
         ASSERT_TRUE(voiced->edit(0.0, 1.0));
 
-        const auto config = *take->queued->regions.front().get<std::shared_ptr<Yantra::SpectralTransformerConfig>>();
+        const auto config = spectral_of(take->queued->regions.front());
         config->inside_gain = 0.5;
         const auto made = voiced->apply();
 
@@ -583,7 +588,7 @@ namespace {
         voiced->select_band(k_band_first, k_band_end);
         ASSERT_TRUE(voiced->edit(0.0, 1.0));
 
-        const auto config = *take->queued->regions.front().get<std::shared_ptr<Yantra::SpectralTransformerConfig>>();
+        const auto config = spectral_of(take->queued->regions.front());
         config->operation = Yantra::SpectralOperation::SPECTRAL_FILTER;
         config->low_freq = 2500.0;
         config->high_freq = 3500.0;
@@ -599,6 +604,75 @@ namespace {
                 ASSERT_NEAR(got[n], low_tone(n) + high_tone(n), 1e-9) << "nothing outside it changes " << n;
             }
         }
+    }
+
+    static std::shared_ptr<Yantra::MathematicalTransformerConfig> math_config(Yantra::MathematicalOperation operation, double value)
+    {
+        auto config = std::make_shared<Yantra::MathematicalTransformerConfig>();
+        config->operation = operation;
+        config->gain_factor = value;
+        config->offset_value = value;
+        return config;
+    }
+
+    TEST_F(VoicedCodeTest, AnEditOfAnyTransformerRunsOnTheSelectedSamplesAloneAndLeavesTheRest)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        voiced->select(100, 200);
+
+        ASSERT_TRUE(voiced->edit(std::vector<Yantra::Common::EditConfig> { math_config(Yantra::MathematicalOperation::GAIN, 2.0) }));
+        EXPECT_EQ(voiced->stack().size(), 1U);
+        const auto made = voiced->apply();
+
+        ASSERT_NE(made, nullptr);
+        ASSERT_EQ(made->length, k_length);
+        const auto got = channel(made);
+        EXPECT_DOUBLE_EQ(got[99], step(99));
+        EXPECT_DOUBLE_EQ(got[100], 2.0 * step(100));
+        EXPECT_DOUBLE_EQ(got[199], 2.0 * step(199));
+        EXPECT_DOUBLE_EQ(got[200], step(200));
+        EXPECT_DOUBLE_EQ(channel(take)[150], step(150));
+    }
+
+    TEST_F(VoicedCodeTest, ARowOfSeveralOperationsRunsThemInTheOrderGiven)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        voiced->select(100, 200);
+
+        ASSERT_TRUE(voiced->edit(std::vector<Yantra::Common::EditConfig> {
+            math_config(Yantra::MathematicalOperation::GAIN, 2.0), math_config(Yantra::MathematicalOperation::OFFSET, 1.0) }));
+        const auto first_gain = voiced->apply();
+        ASSERT_NE(first_gain, nullptr);
+        EXPECT_DOUBLE_EQ(channel(first_gain)[150], 2.0 * step(150) + 1.0);
+
+        voiced->activate(take);
+        voiced->revert();
+        voiced->select(100, 200);
+        ASSERT_TRUE(voiced->edit(std::vector<Yantra::Common::EditConfig> {
+            math_config(Yantra::MathematicalOperation::OFFSET, 1.0), math_config(Yantra::MathematicalOperation::GAIN, 2.0) }));
+        EXPECT_EQ(voiced->stack().size(), 1U) << "a row of several is one row";
+        const auto first_offset = voiced->apply();
+        ASSERT_NE(first_offset, nullptr);
+        EXPECT_DOUBLE_EQ(channel(first_offset)[150], 2.0 * (step(150) + 1.0));
+    }
+
+    TEST_F(VoicedCodeTest, AnEditNeedsASelectionOrABandAndTakesTheWholeSourceForTheOneThatIsMissing)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const std::vector<Yantra::Common::EditConfig> double_it { math_config(Yantra::MathematicalOperation::GAIN, 2.0) };
+
+        EXPECT_FALSE(voiced->edit(double_it)) << "nothing is selected";
+        EXPECT_FALSE(voiced->edit(std::vector<Yantra::Common::EditConfig> {})) << "nothing is asked for";
+        EXPECT_TRUE(voiced->stack().empty());
+
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(double_it)) << "a band alone is the whole of the source in time";
+        const auto made = voiced->apply();
+
+        ASSERT_NE(made, nullptr);
+        const auto got = channel(made);
+        EXPECT_DOUBLE_EQ(got[0], 2.0 * step(0));
+        EXPECT_DOUBLE_EQ(got[k_length - 1], 2.0 * step(k_length - 1));
     }
 
     TEST_F(VoicedCodeTest, AnEditedStreamKeepsTheMarksOfItsSource)
@@ -1135,6 +1209,29 @@ namespace {
         const auto joined = voiced->answered(take, group, { channels_answer({ std::vector<double>(80, 0.5) }) }, false, "x");
         EXPECT_EQ(voiced->place(take, joined, false, 0, "x", true), nullptr) << "a piece that does not say where it lies cannot be summed there";
         EXPECT_NE(voiced->place(take, joined, false, 0, "x"), nullptr);
+    }
+
+    TEST_F(VoicedCodeTest, OverlapAddingSumsOnlyWhatOverlapsAndJoinsTheRestWithNoGap)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const auto group = group_of("g", { { 5000, 5050 }, { 1000, 1100 }, { 1050, 1150 } });
+        const auto answer = voiced->answered(take, group,
+            { channels_answer({ std::vector<double>(50, 0.125) }), channels_answer({ std::vector<double>(100, 0.5) }),
+                channels_answer({ std::vector<double>(100, 0.25) }) },
+            true, "ola");
+
+        const auto made = voiced->place(take, answer, false, 0, "ola", true);
+
+        ASSERT_NE(made, nullptr);
+        EXPECT_EQ(made->length, 200U) << "the cluster of 150 frames and the 50 that follow it, nothing for the gap";
+        const auto heard = channel(made);
+        EXPECT_DOUBLE_EQ(heard[49], 0.5);
+        EXPECT_DOUBLE_EQ(heard[50], 0.75);
+        EXPECT_DOUBLE_EQ(heard[149], 0.25);
+        EXPECT_DOUBLE_EQ(heard[150], 0.125);
+        EXPECT_DOUBLE_EQ(heard[199], 0.125);
+        ASSERT_EQ(made->groups.front()->regions.size(), 3U);
+        EXPECT_EQ(made->groups.front()->regions[2].start_coordinates[0], 150U);
     }
 
     TEST_F(VoicedCodeTest, PickedOperationsOnAGroupDoNothingWithoutAView)

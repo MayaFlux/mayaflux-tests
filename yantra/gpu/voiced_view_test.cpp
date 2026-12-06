@@ -671,21 +671,36 @@ namespace {
         const auto panel = voiced->analysis_panel();
         ASSERT_NE(panel, nullptr);
 
-        for (size_t i = 0; i < offered.size(); ++i) {
-            ASSERT_TRUE(panel->area(i)) << offered[i].first << " " << offered[i].second;
-        }
-        EXPECT_TRUE(panel->area(offered.front().first));
-        EXPECT_FALSE(panel->area(offered.size()));
-        EXPECT_FALSE(panel->area("no such analyzer"));
-
-        const auto press = [&](size_t method) {
-            const auto box = panel->area(method).value();
+        const auto press_box = [&](const Kinesis::AABB2D& box) {
             const std::pair<double, double> middle {
                 (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
             };
             drag(middle, middle, IO::MouseButtons::Left);
             frames.tick(3);
         };
+        const auto press = [&](size_t method) { press_box(panel->area(method).value()); };
+
+        for (size_t i = 0; i < offered.size(); ++i) {
+            EXPECT_FALSE(panel->area(i)) << "an analyzer is closed until it is pressed: " << offered[i].first;
+        }
+        EXPECT_TRUE(panel->area(offered.front().first));
+        EXPECT_FALSE(panel->opened(offered.front().first));
+        for (size_t i = 0; i < offered.size(); ++i) {
+            if (i == 0 || offered[i].first != offered[i - 1].first) {
+                press_box(panel->area(offered[i].first).value());
+                EXPECT_TRUE(panel->opened(offered[i].first));
+            }
+        }
+        for (size_t i = 0; i < offered.size(); ++i) {
+            ASSERT_TRUE(panel->area(i)) << offered[i].first << " " << offered[i].second;
+        }
+        EXPECT_FALSE(panel->area(offered.size()));
+        EXPECT_FALSE(panel->area("no such analyzer"));
+
+        press_box(panel->area(offered.front().first).value());
+        EXPECT_FALSE(panel->opened(offered.front().first));
+        EXPECT_FALSE(panel->area(size_t { 0 })) << "pressing an analyzer again closes it";
+        press_box(panel->area(offered.front().first).value());
 
         EXPECT_TRUE(take->curves.empty());
         press(0);
@@ -698,6 +713,12 @@ namespace {
         ASSERT_EQ(take->curves.size(), 1U) << "a method that is drawn is taken away by pressing it again";
         EXPECT_EQ(take->curves[0]->name, offered[1].first + " " + offered[1].second);
         EXPECT_TRUE(panel->area(0)) << "the panel was laid out again, not lost";
+
+        ASSERT_TRUE(panel->clear_area());
+        press_box(*panel->clear_area());
+        EXPECT_TRUE(take->curves.empty()) << "clear takes every curve away";
+        EXPECT_TRUE(voiced->analysis_shown()) << "and keeps the sidebar";
+        EXPECT_TRUE(panel->area(0));
     }
 
     TEST_F(VoicedViewTest, TheAnalysisSidebarAndTheStackShareTheColumnAndShowingOneHidesTheOther)
@@ -815,7 +836,46 @@ namespace {
         ASSERT_TRUE(voiced->toolbar_area("Edit"));
 
         press("Edit");
+        EXPECT_TRUE(voiced->edit_shown());
+        EXPECT_TRUE(voiced->stack().empty()) << "pressing Edit opens what an edit is made of and adds nothing";
+        const auto panel = voiced->edit_panel();
+        ASSERT_NE(panel, nullptr);
+        const auto press_box = [this](const Kinesis::AABB2D& box) {
+            const std::pair<double, double> middle {
+                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+            };
+            drag(middle, middle, IO::MouseButtons::Left);
+            frames.tick(3);
+        };
+        ASSERT_TRUE(panel->add_area());
+        press_box(*panel->add_area());
+        EXPECT_TRUE(voiced->stack().empty()) << "nothing picked makes no row";
+
+        constexpr size_t selection_gain = 7;
+        EXPECT_FALSE(panel->area(selection_gain)) << "a class is closed until it is pressed";
+        ASSERT_TRUE(panel->area("SpectralTransformer"));
+        press_box(*panel->area("SpectralTransformer"));
+        ASSERT_TRUE(panel->area(selection_gain));
+        press_box(*panel->area(selection_gain));
+        ASSERT_TRUE(panel->clear_area());
+        press_box(*panel->clear_area());
+        EXPECT_TRUE(voiced->edit_shown()) << "clearing what is picked keeps the panel";
+        press_box(*panel->add_area());
+        EXPECT_TRUE(voiced->stack().empty()) << "what was cleared is not added";
+
+        press_box(*panel->area(selection_gain));
+        press_box(*panel->add_area());
         EXPECT_EQ(voiced->stack().size(), 1U);
+        EXPECT_TRUE(voiced->stack_shown()) << "the stack is shown with the new row";
+        EXPECT_FALSE(voiced->edit_shown());
+
+        const auto stack = voiced->stack_panel();
+        ASSERT_NE(stack, nullptr);
+        ASSERT_TRUE(stack->area("edit")) << "the way back to the operations is in the stack's heading";
+        press_box(*stack->area("edit"));
+        EXPECT_TRUE(voiced->edit_shown());
+        EXPECT_FALSE(voiced->stack_shown());
+        EXPECT_EQ(voiced->stack().size(), 1U) << "going back leaves the row";
         EXPECT_TRUE(voiced->toolbar_area("Edit")) << "the selection is still there, so another edit can be made";
 
         const auto where = at(Lane::Spectrogram, 30000, 0.9F);
@@ -823,6 +883,30 @@ namespace {
         frames.tick(3);
         EXPECT_FALSE(voiced->selection());
         EXPECT_FALSE(voiced->toolbar_area("Edit")) << "a click clears the selection and with it the button";
+    }
+
+    TEST_F(VoicedViewTest, DraggingTheEdgeOfTheColumnResizesItAndSoTheViewsBesideIt)
+    {
+        open();
+        voiced->show_stack(true);
+        frames.tick(3);
+        const auto panel = voiced->stack_panel();
+        ASSERT_NE(panel, nullptr);
+        const float before = panel->area("apply all").value().min.x;
+        const auto metrics = Yantra::Common::AudioPlayer::Metrics::of(voiced->surface());
+        const std::pair<double, double> grab { (before - metrics.gap.x + 1.0) * 0.5 * k_wide, 0.5 * k_tall };
+
+        drag(grab, { grab.first - 150.0, grab.second }, IO::MouseButtons::Left);
+        frames.tick(3);
+
+        const float wider = voiced->stack_panel()->area("apply all").value().min.x;
+        EXPECT_LT(wider, before) << "the column took room from the views";
+
+        const std::pair<double, double> again { (wider - metrics.gap.x + 1.0) * 0.5 * k_wide, 0.5 * k_tall };
+        drag(again, { again.first + 400.0, again.second }, IO::MouseButtons::Left);
+        frames.tick(3);
+        const float narrower = voiced->stack_panel()->area("apply all").value().min.x;
+        EXPECT_GT(narrower, wider) << "and gave it back";
     }
 
     TEST_F(VoicedViewTest, ThePointerShowsWhatIsUnderItAndWhatAHeldShiftWouldDo)
