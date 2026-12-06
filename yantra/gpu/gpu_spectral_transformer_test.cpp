@@ -20,10 +20,10 @@ namespace {
     using Yantra::SpectralTransformerConfig;
     using SpectralDatum = Yantra::Datum<std::vector<Kakshya::DataVariant>>;
 
-    constexpr std::array<SpectralOperation, 7> k_spectral_members {
+    constexpr std::array<SpectralOperation, 8> k_spectral_members {
         SpectralOperation::FREQUENCY_SHIFT, SpectralOperation::PITCH_SHIFT, SpectralOperation::SPECTRAL_FILTER,
         SpectralOperation::HARMONIC_ENHANCE, SpectralOperation::SPECTRAL_GATE,
-        SpectralOperation::INVERT, SpectralOperation::TIME_STRETCH
+        SpectralOperation::INVERT, SpectralOperation::TIME_STRETCH, SpectralOperation::SELECTION_GAIN
     };
 
     std::vector<double> spectral_noise(size_t count, uint64_t seed)
@@ -56,6 +56,12 @@ namespace {
         config.high_freq = 7000.0;
         config.enhancement_factor = 3.0;
         config.threshold = 8.0;
+        config.selection_first = 1500.0;
+        config.selection_end = 3800.0;
+        config.inside_gain = 0.2;
+        config.outside_gain = 0.9;
+        config.feather_samples = 300.0;
+        config.feather_hz = 500.0;
         return config;
     }
 
@@ -141,7 +147,7 @@ namespace {
         const auto input = spectral_input(140000, 204);
         for (const auto operation : { SpectralOperation::SPECTRAL_FILTER, SpectralOperation::SPECTRAL_GATE,
                  SpectralOperation::PITCH_SHIFT, SpectralOperation::FREQUENCY_SHIFT, SpectralOperation::INVERT,
-                 SpectralOperation::TIME_STRETCH }) {
+                 SpectralOperation::TIME_STRETCH, SpectralOperation::SELECTION_GAIN }) {
             expect_matches_cpu(spectral_settings(operation, 64, 16), input);
         }
     }

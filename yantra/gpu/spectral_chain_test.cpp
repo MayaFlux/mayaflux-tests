@@ -7,6 +7,7 @@
 
 #include "MayaFlux/Yantra/Analyzers/SpectralAnalyzer.hpp"
 #include "MayaFlux/Yantra/Executors/SharedSeries.hpp"
+#include "MayaFlux/Yantra/Executors/Audio/SpectralChain.hpp"
 #include "MayaFlux/Yantra/Executors/Audio/WordPairMap.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -148,6 +149,66 @@ namespace {
             EXPECT_EQ(got.values[w], want.values[w]) << "window " << w;
             EXPECT_EQ(got.band_energies[w], want.band_energies[w]) << "window " << w;
         }
+    }
+
+    TYPED_TEST(SpectralChainGpuTest, RowsThatRepeatOneGainGiveWhatApplyGainsGives)
+    {
+        constexpr uint32_t points = 256;
+        const auto signal = test_signal(20000, 4);
+        std::vector<double> gains(points);
+        for (uint32_t k = 0; k < points; ++k) {
+            gains[k] = 0.25 + static_cast<double>(std::min(k, points - k)) / points;
+        }
+        Yantra::SpectralChain chain(points);
+
+        const auto want = chain.apply_gains(signal, 64, gains);
+        const auto got = chain.apply_gain_rows(signal, 64, [&](size_t, size_t count) {
+            std::vector<double> rows;
+            for (size_t w = 0; w < count; ++w) {
+                rows.insert(rows.end(), gains.begin(), gains.end());
+            }
+            return rows;
+        });
+
+        ASSERT_EQ(got.size(), want.size());
+        for (size_t i = 0; i < want.size(); ++i) {
+            EXPECT_EQ(got[i], want[i]) << i;
+        }
+    }
+
+    TYPED_TEST(SpectralChainGpuTest, EachWindowTakesItsOwnRowInOrderAcrossBatches)
+    {
+        constexpr uint32_t points = 64;
+        constexpr uint32_t hop = 16;
+        const std::vector<double> signal(200000, 1.0);
+        Yantra::SpectralChain chain(points);
+        size_t next = 0;
+
+        const auto out = chain.apply_gain_rows(signal, hop, [&](size_t first, size_t count) {
+            EXPECT_LE(first, next);
+            next = std::max(next, first + count);
+            return std::vector<double>(count * points, 1.0);
+        });
+
+        EXPECT_EQ(next, (signal.size() - points) / hop + 1);
+        ASSERT_EQ(out.size(), signal.size());
+        for (size_t i = points; i + points < out.size(); ++i) {
+            ASSERT_NEAR(out[i], 1.0, 1e-9) << i;
+        }
+    }
+
+    TYPED_TEST(SpectralChainGpuTest, RowsOfTheWrongSizeAreRefused)
+    {
+        Yantra::SpectralChain chain(128);
+        const auto signal = test_signal(3000, 5);
+
+        EXPECT_THROW(static_cast<void>(chain.apply_gain_rows(signal, 32, [](size_t, size_t count) {
+            return std::vector<double>(count * 128 - 1, 1.0);
+        })),
+            std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(chain.apply_gain_rows(signal, 0, [](size_t, size_t) { return std::vector<double> {}; })),
+            std::invalid_argument);
+        EXPECT_TRUE(chain.apply_gain_rows({}, 32, [](size_t, size_t) { return std::vector<double> {}; }).empty());
     }
 
 } // namespace

@@ -35,6 +35,8 @@ namespace {
             return "Invert";
         case SpectralOperation::TIME_STRETCH:
             return "TimeStretch";
+        case SpectralOperation::SELECTION_GAIN:
+            return "SelectionGain";
         }
         return "Unknown";
     }
@@ -50,6 +52,12 @@ namespace {
         cfg.high_freq = 4000.0;
         cfg.enhancement_factor = 2.0;
         cfg.threshold = -30.0;
+        cfg.selection_first = 512.0;
+        cfg.selection_end = 2500.0;
+        cfg.inside_gain = 0.25;
+        cfg.outside_gain = 1.0;
+        cfg.feather_samples = 256.0;
+        cfg.feather_hz = 300.0;
         cfg.sample_rate = k_sample_rate;
         return cfg;
     }
@@ -73,6 +81,8 @@ namespace {
             return D::harmonic_enhance(src, cfg.enhancement_factor, window, hop);
         case SpectralOperation::SPECTRAL_GATE:
             return D::spectral_gate(src, cfg.threshold, window, hop);
+        case SpectralOperation::SELECTION_GAIN:
+            return D::select_gain(src, Yantra::selection_of(cfg), cfg.inside_gain, cfg.outside_gain, cfg.sample_rate, window, hop);
         }
         return {};
     }
@@ -93,7 +103,8 @@ namespace {
             SpectralOperation::HARMONIC_ENHANCE,
             SpectralOperation::SPECTRAL_GATE,
             SpectralOperation::INVERT,
-            SpectralOperation::TIME_STRETCH),
+            SpectralOperation::TIME_STRETCH,
+            SpectralOperation::SELECTION_GAIN),
         [](const ::testing::TestParamInfo<SpectralOperation>& info) {
             return std::string(operation_name(info.param));
         });
@@ -216,6 +227,67 @@ namespace {
         SpectralTransformer<> transformer(cfg);
 
         EXPECT_EQ(transformer.config<SpectralTransformerConfig>().pitch_ratio, 1.5);
+    }
+
+    TEST(SpectralSelectionTransformerTest, ASpectralRegionSetsTheSelectionThroughTheSettingsWindow)
+    {
+        SpectralTransformerConfig base;
+        base.sample_rate = 48000.0;
+        base.window_size = 1024;
+        base.inside_gain = 0.5;
+
+        const auto cfg = Yantra::with_selection(base, Kakshya::Region::spectral_span(100, 900, 10, 20));
+
+        EXPECT_EQ(static_cast<SpectralOperation>(cfg.operation), SpectralOperation::SELECTION_GAIN);
+        EXPECT_DOUBLE_EQ(cfg.selection_first, 100.0);
+        EXPECT_DOUBLE_EQ(cfg.selection_end, 900.0);
+        EXPECT_DOUBLE_EQ(cfg.low_freq, 10.0 * 48000.0 / 1024.0);
+        EXPECT_DOUBLE_EQ(cfg.high_freq, 20.0 * 48000.0 / 1024.0);
+        EXPECT_DOUBLE_EQ(cfg.inside_gain, 0.5);
+    }
+
+    TEST(SpectralSelectionTransformerTest, TheSameRegionMeansTheSameBinAtAnotherWindow)
+    {
+        SpectralTransformerConfig coarse;
+        coarse.window_size = 512;
+        SpectralTransformerConfig fine;
+        fine.window_size = 2048;
+        const auto region = Kakshya::Region::spectral_span(0, 1000, 8, 16);
+
+        const auto low = Yantra::with_selection(coarse, region);
+        const auto high = Yantra::with_selection(fine, region);
+
+        EXPECT_NEAR(low.low_freq, 4.0 * high.low_freq, 1e-9);
+    }
+
+    TEST(SpectralSelectionTransformerTest, ARegionWithoutBinsIsRefused)
+    {
+        EXPECT_THROW(static_cast<void>(Yantra::with_selection({}, Kakshya::Region::time_span(0, 100))), std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(Yantra::with_selection({}, Kakshya::Region())), std::invalid_argument);
+    }
+
+    TEST(SpectralSelectionTransformerTest, AHoleInTheBandOfOneToneLeavesTheOtherToneAlone)
+    {
+        auto cfg = config_for(SpectralOperation::SELECTION_GAIN);
+        cfg.low_freq = 2500.0;
+        cfg.high_freq = 3500.0;
+        cfg.selection_first = 0.0;
+        cfg.selection_end = static_cast<double>(k_spectral_transformer_samples);
+        cfg.inside_gain = 0.0;
+        cfg.feather_samples = 0.0;
+        cfg.feather_hz = 0.0;
+        SpectralTransformer<> transformer(cfg);
+
+        const auto input = spectral_transformer_two_channel_input();
+        const auto result = transformer.apply_operation(input);
+
+        const auto kept = channel_samples(result, 0);
+        const auto original = channel_samples(input, 0);
+        const auto removed = channel_samples(result, 1);
+        for (std::size_t i = 0; i < k_spectral_transformer_samples; ++i) {
+            EXPECT_NEAR(kept[i], original[i], 1e-3) << i;
+            EXPECT_NEAR(removed[i], 0.0, 1e-3) << i;
+        }
     }
 
 }
