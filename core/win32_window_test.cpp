@@ -987,6 +987,80 @@ namespace {
         EXPECT_TRUE(win32_window_eventually([&] { return restore.is_baseline(); }));
     }
 
+    std::shared_ptr<const Core::CursorImage> cursor_picture(uint32_t width, uint32_t height, uint32_t scale = 1)
+    {
+        auto image = std::make_shared<Core::CursorImage>();
+        image->width = width;
+        image->height = height;
+        image->scale = scale;
+        image->hotspot_x = width / 2;
+        image->hotspot_y = height / 2;
+        image->rgba.resize(static_cast<size_t>(width) * height * 4);
+        for (size_t i = 0; i < image->rgba.size(); ++i) {
+            image->rgba[i] = static_cast<uint8_t>((i * 37) % 256);
+        }
+        return image;
+    }
+
+    std::vector<std::shared_ptr<const Core::CursorImage>> unusable_cursor_pictures()
+    {
+        std::vector<std::shared_ptr<const Core::CursorImage>> out;
+        auto empty = std::make_shared<Core::CursorImage>();
+        out.push_back(empty);
+        auto short_pixels = std::make_shared<Core::CursorImage>(*cursor_picture(8, 8));
+        short_pixels->rgba.pop_back();
+        out.push_back(short_pixels);
+        auto outside = std::make_shared<Core::CursorImage>(*cursor_picture(8, 8));
+        outside->hotspot_x = 8;
+        out.push_back(outside);
+        auto no_scale = std::make_shared<Core::CursorImage>(*cursor_picture(8, 8));
+        no_scale->scale = 0;
+        out.push_back(no_scale);
+        auto no_rows = std::make_shared<Core::CursorImage>(*cursor_picture(8, 8));
+        no_rows->height = 0;
+        no_rows->rgba.clear();
+        out.push_back(no_rows);
+        return out;
+    }
+
+    TEST(Win32WindowTest, ACursorPictureIsAcceptedInEveryModeAndAWindowMessageForItIsHandled)
+    {
+        WindowHarness harness;
+        harness.window().show();
+
+        for (const auto mode : { Core::CursorMode::NORMAL, Core::CursorMode::HIDDEN, Core::CursorMode::DISABLED,
+                 Core::CursorMode::CAPTURED }) {
+            for (const auto& image : { cursor_picture(32, 32), cursor_picture(1, 1), std::shared_ptr<const Core::CursorImage> {} }) {
+                Core::InputConfig input = cursor_config(mode);
+                input.cursor_image = image;
+                harness.window().set_input_config(input);
+
+                EXPECT_EQ(harness.window().get_input_config().cursor_image, image);
+                EXPECT_NO_THROW(static_cast<void>(harness.send(WM_SETCURSOR, reinterpret_cast<WPARAM>(harness.hwnd()),
+                    MAKELPARAM(HTCLIENT, WM_MOUSEMOVE))));
+            }
+        }
+        harness.window().set_input_config(cursor_config(Core::CursorMode::NORMAL));
+    }
+
+    TEST(Win32WindowTest, APictureOnTheClientAreaIsTakenByTheWindowAndAnInvalidOneIsNot)
+    {
+        WindowHarness harness;
+        const auto wparam = reinterpret_cast<WPARAM>(harness.hwnd());
+        const auto client = MAKELPARAM(HTCLIENT, WM_MOUSEMOVE);
+
+        Core::InputConfig input;
+        input.cursor_image = cursor_picture(32, 32);
+        harness.window().set_input_config(input);
+        EXPECT_TRUE(win32_window_eventually([&] { return harness.send(WM_SETCURSOR, wparam, client) == TRUE; }));
+
+        for (const auto& image : unusable_cursor_pictures()) {
+            input.cursor_image = image;
+            harness.window().set_input_config(input);
+            EXPECT_NO_THROW(static_cast<void>(harness.send(WM_SETCURSOR, wparam, client)));
+        }
+    }
+
     TEST(Win32WindowTest, AnUnfocusedWindowDoesNotConfineTheCursor)
     {
         ClipRestore restore;

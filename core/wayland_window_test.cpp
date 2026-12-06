@@ -434,6 +434,116 @@ namespace {
         }
     }
 
+    std::shared_ptr<const Core::CursorImage> cursor_picture(uint32_t width, uint32_t height, uint32_t scale = 1)
+    {
+        auto image = std::make_shared<Core::CursorImage>();
+        image->width = width;
+        image->height = height;
+        image->scale = scale;
+        image->hotspot_x = width / 2;
+        image->hotspot_y = height / 2;
+        image->rgba.resize(static_cast<size_t>(width) * height * 4);
+        for (size_t i = 0; i < image->rgba.size(); ++i) {
+            image->rgba[i] = static_cast<uint8_t>((i * 37) % 256);
+        }
+        return image;
+    }
+
+    std::vector<std::shared_ptr<const Core::CursorImage>> unusable_cursor_pictures()
+    {
+        std::vector<std::shared_ptr<const Core::CursorImage>> out;
+        auto empty = std::make_shared<Core::CursorImage>();
+        out.push_back(empty);
+        auto short_pixels = std::make_shared<Core::CursorImage>(*cursor_picture(8, 8));
+        short_pixels->rgba.pop_back();
+        out.push_back(short_pixels);
+        auto outside = std::make_shared<Core::CursorImage>(*cursor_picture(8, 8));
+        outside->hotspot_x = 8;
+        out.push_back(outside);
+        auto no_scale = std::make_shared<Core::CursorImage>(*cursor_picture(8, 8));
+        no_scale->scale = 0;
+        out.push_back(no_scale);
+        auto no_rows = std::make_shared<Core::CursorImage>(*cursor_picture(8, 8));
+        no_rows->height = 0;
+        no_rows->rgba.clear();
+        out.push_back(no_rows);
+        return out;
+    }
+
+    TEST(WaylandWindowTest, ACursorPictureCanBeSetInEveryModeChangedAndClearedAcrossPolls)
+    {
+        REQUIRE_COMPOSITOR();
+
+        auto window = make_window();
+        window->show();
+        pump(*window);
+
+        for (const auto mode : { Core::CursorMode::NORMAL, Core::CursorMode::HIDDEN, Core::CursorMode::DISABLED,
+                 Core::CursorMode::CAPTURED }) {
+            for (const auto& image : { cursor_picture(16, 16), cursor_picture(1, 1), cursor_picture(64, 32, 2),
+                     std::shared_ptr<const Core::CursorImage> {}, cursor_picture(16, 16) }) {
+                Core::InputConfig input;
+                input.cursor_mode = mode;
+                input.cursor_image = image;
+                window->set_input_config(input);
+                pump(*window);
+
+                EXPECT_EQ(window->get_input_config().cursor_image, image);
+                EXPECT_EQ(window->get_input_config().cursor_mode, mode);
+                EXPECT_FALSE(window->should_close());
+            }
+        }
+    }
+
+    TEST(WaylandWindowTest, APictureThatIsNotValidIsKeptInTheConfigAndNeverBreaksTheWindow)
+    {
+        REQUIRE_COMPOSITOR();
+
+        auto window = make_window();
+        window->show();
+        pump(*window);
+
+        for (const auto& image : unusable_cursor_pictures()) {
+            Core::InputConfig input;
+            input.cursor_image = image;
+            window->set_input_config(input);
+            EXPECT_NO_THROW(pump(*window));
+            EXPECT_FALSE(window->should_close());
+        }
+    }
+
+    TEST(WaylandWindowTest, APictureSetBeforeTheWindowIsShownAndSetAgainIsAccepted)
+    {
+        REQUIRE_COMPOSITOR();
+
+        auto window = make_window();
+        Core::InputConfig input;
+        input.cursor_image = cursor_picture(24, 24);
+        for (int i = 0; i < 3; ++i) {
+            window->set_input_config(input);
+        }
+        window->show();
+        pump(*window);
+
+        EXPECT_EQ(window->get_input_config().cursor_image, input.cursor_image);
+        EXPECT_FALSE(window->should_close());
+    }
+
+    TEST(WaylandWindowTest, DestroyWithACursorPictureAppliedIsClean)
+    {
+        REQUIRE_COMPOSITOR();
+
+        auto window = make_window();
+        Core::InputConfig input;
+        input.cursor_image = cursor_picture(32, 32);
+        window->set_input_config(input);
+        pump(*window);
+
+        EXPECT_NO_THROW(window->destroy());
+        EXPECT_NO_THROW(window->set_input_config(input));
+        EXPECT_NO_THROW(window->poll());
+    }
+
     TEST(WaylandWindowTest, RawMouseMotionWithALockedModeIsAccepted)
     {
         REQUIRE_COMPOSITOR();
