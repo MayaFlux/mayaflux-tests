@@ -438,6 +438,41 @@ namespace {
         EXPECT_EQ(voiced->stack_panel(), nullptr);
     }
 
+    TEST_F(VoicedViewTest, TheRegionsPanelOffersWhereToRunAndHowToPlaceAndSharesItsPlaceWithTheOtherPanels)
+    {
+        open();
+        EXPECT_EQ(voiced->regions_panel(), nullptr);
+        EXPECT_FALSE(voiced->regions_shown());
+
+        voiced->show_regions(true);
+        frames.tick(3);
+        const auto panel = voiced->regions_panel();
+        ASSERT_NE(panel, nullptr);
+        for (const char* part : { "row on", "row each", "row in_place", "row crossfade" }) {
+            EXPECT_TRUE(panel->area(part)) << part;
+        }
+
+        voiced->show_stack(true);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->regions_shown());
+        EXPECT_EQ(voiced->regions_panel(), nullptr);
+        EXPECT_NE(voiced->stack_panel(), nullptr);
+
+        voiced->show_regions(true);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->stack_shown());
+        EXPECT_NE(voiced->regions_panel(), nullptr);
+
+        voiced->show_analysis(true);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->regions_shown());
+
+        voiced->show_regions(true);
+        voiced->show_regions(false);
+        frames.tick(3);
+        EXPECT_EQ(voiced->regions_panel(), nullptr);
+    }
+
     TEST_F(VoicedViewTest, ASelectedEditShowsItsConfigAndACurveRowOrADroppedRowShowsNone)
     {
         open();
@@ -1659,21 +1694,21 @@ namespace {
 
         voiced->play();
         ASSERT_TRUE(voiced->playing());
-        EXPECT_EQ(take->audition->position(0), chosen);
-        EXPECT_EQ(take->audition->slice(0).start_frame(), 6000U);
-        EXPECT_EQ(take->audition->slice(0).end_frame(), 29999U);
+        EXPECT_EQ(take->audition.front()->position(0), chosen);
+        EXPECT_EQ(take->audition.front()->slice(0).start_frame(), 6000U);
+        EXPECT_EQ(take->audition.front()->slice(0).end_frame(), 29999U);
 
         drag(at(Lane::Waveform, 40000), at(Lane::Waveform, 40000), IO::MouseButtons::Left);
         EXPECT_TRUE(voiced->playing()) << "playing carries on from a new position";
-        EXPECT_EQ(take->audition->position(0), take->position);
-        EXPECT_EQ(take->audition->slice(0).end_frame(), k_frames - 1);
+        EXPECT_EQ(take->audition.front()->position(0), take->position);
+        EXPECT_EQ(take->audition.front()->slice(0).end_frame(), k_frames - 1);
         voiced->stop();
         EXPECT_FALSE(voiced->playing());
 
         voiced->select(1000, 5000);
         EXPECT_FALSE(take->position) << "the newer selection takes over";
         voiced->play();
-        EXPECT_EQ(take->audition->position(0), 1000U);
+        EXPECT_EQ(take->audition.front()->position(0), 1000U);
     }
 
     TEST_F(VoicedViewTest, ShiftScrollZoomsThePlotUnderThePointerAndLeavesTimeAlone)

@@ -167,6 +167,41 @@ namespace {
         std::shared_ptr<OperationsView> view;
     };
 
+    TEST_F(OperationsViewTest, RegionsOfAnInterleavedStreamKeepTheirChannelsAndTheirLengthThroughAnOperation)
+    {
+        ASSERT_TRUE(view->add("MathematicalTransformer"));
+        set_math("MathematicalTransformer", MathematicalOperation::GAIN, 2.0);
+
+        auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 2);
+        stream->get_structure().organization = Kakshya::OrganizationStrategy::INTERLEAVED;
+        Samples interleaved(2000);
+        for (size_t n = 0; n < 1000; ++n) {
+            interleaved[2 * n] = static_cast<double>(n + 1);
+            interleaved[2 * n + 1] = -static_cast<double>(n + 1);
+        }
+        stream->write_frames(std::vector<std::span<const double>> { std::span<const double>(interleaved) }, 0);
+
+        Kakshya::RegionGroup group("g");
+        group.add_region(Kakshya::Region::audio_span(100, 199, 0, 1));
+        group.add_region(Kakshya::Region::audio_span(500, 549, 0, 1));
+        const std::shared_ptr<Kakshya::SignalSourceContainer> container = stream;
+
+        const auto answer = view->run(std::any(Yantra::RegionGroupIO { group, container }));
+
+        const auto* data = std::any_cast<DataIO>(&answer);
+        ASSERT_NE(data, nullptr);
+        ASSERT_EQ(data->data.size(), 2U);
+        const auto left = channel_samples(*data, 0);
+        const auto right = channel_samples(*data, 1);
+        ASSERT_EQ(left.size(), 150U) << "the regions' frames, not their samples of every channel";
+        ASSERT_EQ(right.size(), 150U);
+        EXPECT_DOUBLE_EQ(left[0], 2.0 * 101.0);
+        EXPECT_DOUBLE_EQ(left[99], 2.0 * 200.0);
+        EXPECT_DOUBLE_EQ(left[100], 2.0 * 501.0);
+        EXPECT_DOUBLE_EQ(right[0], -2.0 * 101.0);
+        EXPECT_DOUBLE_EQ(right[149], -2.0 * 550.0);
+    }
+
     TEST_F(OperationsViewTest, OffersWhatTheRegistryListsAndWhatItDoesNotWithModelsLast)
     {
         const auto offered = view->offered();

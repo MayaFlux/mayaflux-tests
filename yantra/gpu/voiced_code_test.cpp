@@ -817,5 +817,335 @@ namespace {
         voiced.reset();
     }
 
+    using Over = std::vector<std::pair<uint64_t, uint64_t>>;
+
+    std::shared_ptr<Kakshya::RegionGroup> group_of(const std::string& name, const Over& over)
+    {
+        auto group = std::make_shared<Kakshya::RegionGroup>(name);
+        for (const auto& [first, end] : over) {
+            group->add_region(Kakshya::Region::audio_span(first, end - 1, 0, 0));
+        }
+        return group;
+    }
+
+    std::vector<double> frames_of_stream(const Kakshya::DynamicSoundStream& stream, uint64_t count, uint32_t channel = 0)
+    {
+        std::vector<double> out(count);
+        stream.get_channel_frames(std::span<double>(out), channel, 0);
+        return out;
+    }
+
+    TEST_F(VoicedCodeTest, AGroupIsReadOneRegionAtATimeOrJoinedAndWhatLiesOutsideIsClipped)
+    {
+        const auto take = voiced->add(ramp(2), "take");
+        auto group = group_of("g", { { 100, 200 }, { 300, 350 }, { k_length - 10, k_length + 100 }, { k_length + 5, k_length + 9 } });
+        group->regions.emplace_back();
+
+        const auto each = voiced->samples(take, group, true);
+        ASSERT_EQ(each.size(), 3U) << "the region past the end and the one with no coordinates are left out";
+        EXPECT_EQ(std::get<std::vector<double>>(each[0].data[0]).size(), 100U);
+        EXPECT_EQ(std::get<std::vector<double>>(each[1].data[1]).size(), 50U);
+        EXPECT_EQ(std::get<std::vector<double>>(each[2].data[0]).size(), 10U);
+        EXPECT_DOUBLE_EQ(std::get<std::vector<double>>(each[1].data[1]).front(), -step(300));
+        const auto held = std::dynamic_pointer_cast<Kakshya::DynamicSoundStream>(each[1].get_container());
+        ASSERT_NE(held, nullptr);
+        EXPECT_EQ(held->get_num_frames(), 50U);
+
+        const auto joined = voiced->samples(take, group, false);
+        ASSERT_EQ(joined.size(), 1U);
+        const auto& left = std::get<std::vector<double>>(joined.front().data[0]);
+        ASSERT_EQ(left.size(), 160U);
+        EXPECT_DOUBLE_EQ(left[99], step(199));
+        EXPECT_DOUBLE_EQ(left[100], step(300));
+
+        EXPECT_TRUE(voiced->samples(take, nullptr, true).empty());
+        EXPECT_TRUE(voiced->samples(take, std::make_shared<Kakshya::RegionGroup>("empty"), true).empty());
+        EXPECT_TRUE(voiced->samples(std::make_shared<Yantra::Common::AudioSource>(), group, true).empty());
+    }
+
+    TEST_F(VoicedCodeTest, AnswersForEachRegionAreJoinedIntoAStreamAndEachRegionSaysWhatItCameFrom)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const auto group = group_of("g", { { 100, 200 }, { 1000, 1050 } });
+        const std::vector<Yantra::DataIO> answers {
+            channels_answer({ std::vector<double>(100, 0.5) }), channels_answer({ std::vector<double>(30, 0.25) })
+        };
+
+        const auto answer = voiced->answered(take, group, answers, true, "out");
+
+        EXPECT_EQ(answer.data.name, "out");
+        ASSERT_EQ(answer.data.regions.size(), 2U);
+        EXPECT_EQ(answer.data.regions[0].start_coordinates[0], 0U);
+        EXPECT_EQ(answer.data.regions[0].end_coordinates[0], 99U);
+        EXPECT_EQ(answer.data.regions[1].start_coordinates[0], 100U);
+        EXPECT_EQ(answer.data.regions[1].end_coordinates[0], 129U);
+        ASSERT_NE(answer.data.regions[0].get(Yantra::Voiced::replaces), nullptr);
+        EXPECT_EQ(*answer.data.regions[0].get(Yantra::Voiced::replaces), (VoicedWorkflow::Stretch { 100, 200 }));
+        EXPECT_EQ(*answer.data.regions[1].get(Yantra::Voiced::replaces), (VoicedWorkflow::Stretch { 1000, 1050 }));
+        const auto stream = std::dynamic_pointer_cast<Kakshya::DynamicSoundStream>(answer.get_container());
+        ASSERT_NE(stream, nullptr);
+        const auto heard = frames_of_stream(*stream, 130);
+        EXPECT_DOUBLE_EQ(heard[99], 0.5);
+        EXPECT_DOUBLE_EQ(heard[100], 0.25);
+
+        EXPECT_THROW(static_cast<void>(voiced->answered(take, group, { answers[0] }, true, "x")), std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(voiced->answered(take, group, { answers[0], channels_answer({ std::vector<double> {} }) }, true, "x")),
+            std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(voiced->answered(take, group, answers, false, "x")), std::invalid_argument);
+    }
+
+    TEST_F(VoicedCodeTest, ASingleAnswerToJoinedRegionsIsCutBackOnlyWhenItFits)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const auto group = group_of("g", { { 100, 200 }, { 1000, 1050 } });
+
+        const auto fits = voiced->answered(take, group, { channels_answer({ std::vector<double>(150, 0.5) }) }, false, "out");
+        ASSERT_EQ(fits.data.regions.size(), 2U);
+        EXPECT_EQ(*fits.data.regions[1].get(Yantra::Voiced::replaces), (VoicedWorkflow::Stretch { 1000, 1050 }));
+        EXPECT_EQ(fits.data.regions[1].start_coordinates[0], 100U);
+
+        const auto other = voiced->answered(take, group, { channels_answer({ std::vector<double>(80, 0.5) }) }, false, "out");
+        ASSERT_EQ(other.data.regions.size(), 1U);
+        EXPECT_EQ(other.data.regions[0].end_coordinates[0], 79U);
+        EXPECT_EQ(other.data.regions[0].get(Yantra::Voiced::replaces), nullptr);
+    }
+
+    TEST_F(VoicedCodeTest, PiecesWrittenInPlaceReplaceOnlyTheirStretchesWhateverOrderTheGroupIsIn)
+    {
+        const auto take = voiced->add(ramp(2), "take");
+        const auto group = group_of("g", { { 1000, 1050 }, { 100, 200 } });
+        Yantra::TemporalTransformerConfig config;
+        config.operation = Yantra::TemporalOperation::TIME_REVERSE;
+        Yantra::TemporalTransformer<> reverse(config);
+        std::vector<Yantra::DataIO> answers;
+        for (const auto& given : voiced->samples(take, group, true)) {
+            answers.push_back(reverse.apply_operation(given));
+        }
+
+        const auto made = voiced->place(take, voiced->answered(take, group, answers, true, "reversed"), true, 0, "reversed");
+
+        ASSERT_NE(made, nullptr);
+        EXPECT_EQ(made->length, k_length);
+        EXPECT_EQ(voiced->active(), made);
+        for (uint32_t c = 0; c < 2; ++c) {
+            const double sign = c ? -1.0 : 1.0;
+            const auto heard = channel(made, c);
+            EXPECT_DOUBLE_EQ(heard[99], sign * step(99));
+            EXPECT_DOUBLE_EQ(heard[100], sign * step(199));
+            EXPECT_DOUBLE_EQ(heard[199], sign * step(100));
+            EXPECT_DOUBLE_EQ(heard[200], sign * step(200));
+            EXPECT_DOUBLE_EQ(heard[1000], sign * step(1049));
+            EXPECT_DOUBLE_EQ(heard[1049], sign * step(1000));
+            EXPECT_DOUBLE_EQ(heard[1050], sign * step(1050));
+        }
+        EXPECT_DOUBLE_EQ(channel(take)[100], step(100));
+        EXPECT_EQ(voiced->sources().size(), 2U);
+    }
+
+    TEST_F(VoicedCodeTest, AChangeOfLengthMovesLaterRegionsOfOtherGroupsAndDropsThoseItCutsThrough)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const auto pieces = group_of("pieces", { { 200, 300 } });
+        const auto others = group_of("others", { { 0, 50 }, { 200, 300 }, { 250, 260 }, { 400, 450 }, { 150, 250 } });
+        take->groups.push_back(pieces);
+        take->groups.push_back(others);
+        voiced->select(10, 20);
+        voiced->mark();
+        const auto answer = voiced->answered(take, pieces, { channels_answer({ std::vector<double>(40, 0.5) }) }, true, "short");
+
+        const auto made = voiced->place(take, answer, true, 0, "short");
+
+        ASSERT_NE(made, nullptr);
+        EXPECT_EQ(made->length, k_length - 60);
+        const auto found = [&](const std::string& name) {
+            const auto it = std::ranges::find_if(made->groups, [&](const auto& group) { return group->name == name; });
+            return it == made->groups.end() ? nullptr : *it;
+        };
+        const auto moved = found("others");
+        ASSERT_NE(moved, nullptr);
+        ASSERT_EQ(moved->regions.size(), 3U) << "the partly overlapped and the enclosed regions are gone";
+        EXPECT_EQ(moved->regions[0].end_coordinates[0], 49U);
+        EXPECT_EQ(moved->regions[1].start_coordinates[0], 200U);
+        EXPECT_EQ(moved->regions[1].end_coordinates[0], 239U) << "a region of exactly a stretch takes the piece's length";
+        EXPECT_EQ(moved->regions[2].start_coordinates[0], 340U);
+        EXPECT_EQ(moved->regions[2].end_coordinates[0], 389U);
+        const auto own = found("pieces");
+        ASSERT_NE(own, nullptr);
+        EXPECT_EQ(own->regions.front().end_coordinates[0], 239U);
+        ASSERT_NE(made->marked, nullptr);
+        EXPECT_EQ(made->marked->regions.size(), 1U);
+        EXPECT_EQ(others->regions[3].start_coordinates[0], 400U) << "the source's own groups are left alone";
+    }
+
+    TEST_F(VoicedCodeTest, ACrossfadeBlendsEachEndOfAStretchAndAChangeOfLengthIsJoinedHard)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const auto group = group_of("g", { { 1000, 1100 } });
+        const auto silent = voiced->answered(take, group, { channels_answer({ std::vector<double>(100, 0.0) }) }, true, "s");
+
+        const auto soft = voiced->place(take, silent, true, 10, "soft");
+
+        ASSERT_NE(soft, nullptr);
+        const auto heard = channel(soft);
+        EXPECT_DOUBLE_EQ(heard[1000], step(1000)) << "the stretch begins as the old samples";
+        EXPECT_NEAR(heard[1005], 0.5 * step(1005), 1e-12);
+        EXPECT_DOUBLE_EQ(heard[1010], 0.0);
+        EXPECT_DOUBLE_EQ(heard[1050], 0.0);
+        EXPECT_NEAR(heard[1094], 0.5 * step(1094), 1e-12);
+        EXPECT_DOUBLE_EQ(heard[1099], step(1099));
+        EXPECT_DOUBLE_EQ(heard[1100], step(1100));
+
+        const auto hard = voiced->place(take, silent, true, 0, "hard");
+        ASSERT_NE(hard, nullptr);
+        EXPECT_DOUBLE_EQ(channel(hard)[1000], 0.0);
+        EXPECT_DOUBLE_EQ(channel(hard)[1099], 0.0);
+
+        const auto shorter = voiced->answered(take, group, { channels_answer({ std::vector<double>(50, 0.7) }) }, true, "s");
+        const auto joined = voiced->place(take, shorter, true, 10, "shorter");
+        ASSERT_NE(joined, nullptr);
+        EXPECT_EQ(joined->length, k_length - 50);
+        EXPECT_DOUBLE_EQ(channel(joined)[1000], 0.7);
+        EXPECT_DOUBLE_EQ(channel(joined)[1050], step(1100));
+    }
+
+    TEST_F(VoicedCodeTest, WhatCannotBeWrittenInPlaceIsRefusedAndStillMakesALane)
+    {
+        const auto take = voiced->add(ramp(2), "take");
+        const auto crossing = group_of("g", { { 100, 300 }, { 200, 400 } });
+        const auto apart = group_of("h", { { 100, 200 }, { 1000, 1050 } });
+        const auto mono = [](std::vector<size_t> lengths) {
+            std::vector<Yantra::DataIO> out;
+            for (const auto length : lengths) {
+                out.push_back(channels_answer({ std::vector<double>(length, 0.5) }));
+            }
+            return out;
+        };
+        const auto stereo = [](std::vector<size_t> lengths) {
+            std::vector<Yantra::DataIO> out;
+            for (const auto length : lengths) {
+                out.push_back(channels_answer({ std::vector<double>(length, 0.5), std::vector<double>(length, 0.25) }));
+            }
+            return out;
+        };
+
+        const auto overlapping = voiced->answered(take, crossing, stereo({ 200, 200 }), true, "o");
+        EXPECT_EQ(voiced->place(take, overlapping, true, 0, "o"), nullptr);
+        EXPECT_EQ(voiced->sources().size(), 1U);
+
+        const auto fewer = voiced->answered(take, apart, mono({ 100, 50 }), true, "m");
+        EXPECT_EQ(voiced->place(take, fewer, true, 0, "m"), nullptr) << "one channel cannot be written over two";
+        EXPECT_EQ(voiced->sources().size(), 1U);
+
+        auto unknown = voiced->answered(take, apart, stereo({ 150 }), false, "u");
+        ASSERT_EQ(unknown.data.regions.size(), 2U);
+        unknown.data.regions[0].replace(Facets {});
+        EXPECT_EQ(voiced->place(take, unknown, true, 0, "u"), nullptr) << "a region that does not say what it replaces";
+
+        auto past = voiced->answered(take, apart, stereo({ 100, 50 }), true, "p");
+        past.data.regions[1].set(Yantra::Voiced::replaces, VoicedWorkflow::Stretch { k_length - 10, k_length + 10 });
+        EXPECT_EQ(voiced->place(take, past, true, 0, "p"), nullptr);
+        EXPECT_EQ(voiced->sources().size(), 1U);
+
+        EXPECT_EQ(voiced->place(std::make_shared<Yantra::Common::AudioSource>(), unknown, true, 0, "n"), nullptr);
+        EXPECT_NE(voiced->place(take, unknown, false, 0, "lane"), nullptr) << "a lane needs nothing of where the pieces came from";
+        EXPECT_NE(voiced->place(take, overlapping, false, 0, "lane"), nullptr) << "overlapping regions are only a problem in place";
+        EXPECT_NE(voiced->place(take, fewer, false, 0, "lane"), nullptr);
+    }
+
+    TEST_F(VoicedCodeTest, APlacedLaneIsTheJoinedPiecesWithTheAnswersGroupAndLeavesTheSourceAsItWas)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const auto group = group_of("g", { { 100, 200 }, { 1000, 1050 } });
+        const auto answer = voiced->answered(take, group,
+            { channels_answer({ std::vector<double>(100, 0.5) }), channels_answer({ std::vector<double>(30, 0.25) }) }, true, "lane");
+
+        const auto made = voiced->place(take, answer, false, 0, "lane");
+
+        ASSERT_NE(made, nullptr);
+        EXPECT_EQ(made->length, 130U);
+        EXPECT_DOUBLE_EQ(channel(made)[0], 0.5);
+        EXPECT_DOUBLE_EQ(channel(made)[100], 0.25);
+        ASSERT_EQ(made->groups.size(), 1U);
+        EXPECT_EQ(made->groups.front()->name, "lane");
+        ASSERT_EQ(made->groups.front()->regions.size(), 2U);
+        EXPECT_EQ(made->groups.front()->regions[1].start_coordinates[0], 100U);
+        EXPECT_EQ(made->marked, nullptr);
+        EXPECT_EQ(take->length, k_length);
+        EXPECT_TRUE(take->groups.empty());
+        EXPECT_DOUBLE_EQ(channel(take)[100], step(100));
+    }
+
+    TEST_F(VoicedCodeTest, MarkingChoosesTheMarksAndTheChoiceFollowsToWhatIsMadeFromTheSource)
+    {
+        const auto take = voiced->add(tones(), "tones");
+        EXPECT_EQ(take->chosen, nullptr);
+
+        voiced->select(100, 300);
+        voiced->mark();
+        ASSERT_NE(take->chosen, nullptr);
+        EXPECT_EQ(take->chosen, take->marked);
+
+        const auto other = group_of("other", { { 400, 500 } });
+        take->groups.push_back(other);
+        take->chosen = other;
+        voiced->select(600, 700);
+        voiced->mark();
+        EXPECT_EQ(take->chosen, other) << "marking again leaves a choice that was made";
+
+        voiced->select(2048, 12288);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+        const auto made = voiced->apply();
+        ASSERT_NE(made, nullptr);
+        ASSERT_NE(made->chosen, nullptr);
+        EXPECT_NE(made->chosen, other);
+        EXPECT_EQ(made->chosen->name, "other");
+        EXPECT_TRUE(std::ranges::find(made->groups, made->chosen) != made->groups.end());
+    }
+
+    TEST_F(VoicedCodeTest, OverlapAddedPiecesAreSummedWhereTheirRegionsLieAndTheLengthIsWhatTheWorkGave)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const auto group = group_of("g", { { 1000, 1100 }, { 1050, 1150 } });
+        const auto answer = voiced->answered(take, group,
+            { channels_answer({ std::vector<double>(100, 0.5) }), channels_answer({ std::vector<double>(100, 0.25) }) }, true, "ola");
+
+        const auto made = voiced->place(take, answer, false, 0, "ola", true);
+
+        ASSERT_NE(made, nullptr);
+        EXPECT_EQ(made->length, 150U) << "the earliest region's start to the latest piece's end, and no more";
+        const auto heard = channel(made);
+        EXPECT_DOUBLE_EQ(heard[0], 0.5);
+        EXPECT_DOUBLE_EQ(heard[49], 0.5);
+        EXPECT_DOUBLE_EQ(heard[50], 0.75);
+        EXPECT_DOUBLE_EQ(heard[99], 0.75);
+        EXPECT_DOUBLE_EQ(heard[100], 0.25);
+        EXPECT_DOUBLE_EQ(heard[149], 0.25);
+        ASSERT_EQ(made->groups.size(), 1U);
+        ASSERT_EQ(made->groups.front()->regions.size(), 2U);
+        EXPECT_EQ(made->groups.front()->regions[1].start_coordinates[0], 50U);
+        EXPECT_EQ(made->groups.front()->regions[1].end_coordinates[0], 149U);
+        EXPECT_EQ(take->length, k_length);
+
+        const auto tapered = voiced->place(take, answer, false, 10, "ola", true);
+        ASSERT_NE(tapered, nullptr);
+        EXPECT_DOUBLE_EQ(channel(tapered)[0], 0.0);
+        EXPECT_DOUBLE_EQ(channel(tapered)[10], 0.5);
+
+        const auto joined = voiced->answered(take, group, { channels_answer({ std::vector<double>(80, 0.5) }) }, false, "x");
+        EXPECT_EQ(voiced->place(take, joined, false, 0, "x", true), nullptr) << "a piece that does not say where it lies cannot be summed there";
+        EXPECT_NE(voiced->place(take, joined, false, 0, "x"), nullptr);
+    }
+
+    TEST_F(VoicedCodeTest, PickedOperationsOnAGroupDoNothingWithoutAView)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const auto group = group_of("g", { { 100, 200 } });
+
+        EXPECT_EQ(voiced->apply_operation(group), nullptr);
+        EXPECT_EQ(voiced->apply_operation(nullptr), nullptr);
+        EXPECT_EQ(voiced->sources().size(), 1U);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
