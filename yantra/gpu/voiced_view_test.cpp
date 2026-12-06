@@ -8,9 +8,11 @@
 #include "MayaFlux/Yantra/Analyzers/PhonemeAnalyzer.hpp"
 #include "MayaFlux/Yantra/Extractors/SpeechSegmenter.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/AnalysisView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/AudioPlayer.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/OperationsView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/RegionView.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/StackView.hpp"
 #include "MayaFlux/Yantra/Workflows/Voiced/VoicedWorkflow.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -127,6 +129,13 @@ namespace {
             ctx.feed_move(to.first, to.second);
             ctx.feed_release(to.first, to.second, button);
             frames.tick(1);
+        }
+
+        void click_view()
+        {
+            const auto where = at(Lane::Waveform, 20000, 0.5F);
+            drag(where, where, IO::MouseButtons::Left);
+            frames.tick(3);
         }
 
         void draw(std::pair<double, double> from, std::pair<double, double> to)
@@ -297,6 +306,435 @@ namespace {
         EXPECT_FALSE(voiced->selection());
         voiced->select(100, k_frames * 4);
         EXPECT_EQ(voiced->selection(), (Stretch { 100, k_frames }));
+    }
+
+    TEST_F(VoicedViewTest, ARightDragInTheSpectrogramSelectsTheBinsItSpansAndOneOnTheWaveformSelectsNone)
+    {
+        open();
+        const auto bins_at = [](double fraction) {
+            const double band = fraction * Yantra::Common::k_audio_bands;
+            const auto index = std::min<size_t>(static_cast<size_t>(band), Yantra::Common::k_audio_bands - 1);
+            const auto& edges = Yantra::Common::band_bins();
+            return std::lerp(static_cast<double>(edges[index]), static_cast<double>(edges[index + 1]), band - static_cast<double>(index));
+        };
+
+        drag(at(Lane::Waveform, 12000, 0.2F), at(Lane::Waveform, 24000, 0.8F), IO::MouseButtons::Right);
+        ASSERT_TRUE(voiced->selection());
+        EXPECT_EQ(voiced->band(), std::nullopt);
+
+        drag(at(Lane::Spectrogram, 12000, 0.25F), at(Lane::Spectrogram, 24000, 0.5F), IO::MouseButtons::Right);
+        ASSERT_TRUE(voiced->selection());
+        ASSERT_TRUE(voiced->band());
+        EXPECT_NEAR(static_cast<double>(voiced->band()->first), bins_at(0.25), 4.0);
+        EXPECT_NEAR(static_cast<double>(voiced->band()->second), bins_at(0.5), 4.0);
+        EXPECT_GT(voiced->band()->second, voiced->band()->first);
+
+        drag(at(Lane::Waveform, 6000, 0.2F), at(Lane::Waveform, 9000, 0.8F), IO::MouseButtons::Right);
+        EXPECT_EQ(voiced->band(), std::nullopt) << "a new selection that does not reach the spectrogram drops the band";
+
+        drag(at(Lane::Spectrogram, 12000, 0.25F), at(Lane::Spectrogram, 24000, 0.5F), IO::MouseButtons::Right);
+        ASSERT_TRUE(voiced->band());
+        const auto here = at(Lane::Spectrogram, 30000, 0.9F);
+        drag(here, here, IO::MouseButtons::Right);
+        EXPECT_FALSE(voiced->selection());
+        EXPECT_EQ(voiced->band(), std::nullopt) << "a click clears the band with the selection";
+    }
+
+    TEST_F(VoicedViewTest, AZoomedSpectrogramMapsTheSamePointerToAHigherBand)
+    {
+        open();
+        const auto drag_band = [this] {
+            drag(at(Lane::Spectrogram, 12000, 0.25F), at(Lane::Spectrogram, 24000, 0.5F), IO::MouseButtons::Right);
+            return voiced->band();
+        };
+        const auto whole = drag_band();
+        ASSERT_TRUE(whole);
+
+        take->shown[static_cast<size_t>(Lane::Spectrogram)] = { .min = 0.5, .max = 1.0 };
+        frames.tick(3);
+        const auto zoomed = drag_band();
+
+        ASSERT_TRUE(zoomed);
+        EXPECT_GT(zoomed->first, whole->first);
+        EXPECT_GT(zoomed->second, whole->second);
+        EXPECT_LE(zoomed->second, Yantra::Common::k_audio_window / 2 + 1);
+    }
+
+    TEST_F(VoicedViewTest, AnEditFromTheViewsSelectionIsARowWithTheTimeAndBinsItWasDraggedOver)
+    {
+        open();
+        drag(at(Lane::Spectrogram, 12000, 0.25F), at(Lane::Spectrogram, 24000, 0.5F), IO::MouseButtons::Right);
+        ASSERT_TRUE(voiced->band());
+
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+
+        ASSERT_NE(take->queued, nullptr);
+        const auto& region = take->queued->regions.front();
+        EXPECT_EQ(region.start_coordinates.at(0), voiced->selection()->first);
+        EXPECT_EQ(region.end_coordinates.at(0), voiced->selection()->second - 1);
+        EXPECT_EQ(region.start_coordinates.at(1), voiced->band()->first);
+        EXPECT_EQ(region.end_coordinates.at(1), voiced->band()->second - 1);
+        EXPECT_EQ(voiced->sources().size(), 1U);
+        const auto made = voiced->apply();
+        ASSERT_NE(made, nullptr);
+        EXPECT_EQ(voiced->sources().size(), 2U);
+    }
+
+    TEST_F(VoicedViewTest, TheStackPanelTakesTheColumnListsTheRowsAndItsButtonsDoWhatTheySay)
+    {
+        open();
+        drag(at(Lane::Spectrogram, 12000, 0.25F), at(Lane::Spectrogram, 24000, 0.5F), IO::MouseButtons::Right);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+        voiced->draw_level(0, 0.5, k_frames, 0.5);
+        ASSERT_TRUE(voiced->edit(0.5, 1.0));
+        EXPECT_EQ(voiced->stack_panel(), nullptr);
+
+        voiced->show_stack(true);
+        frames.tick(3);
+        const auto panel = voiced->stack_panel();
+        ASSERT_NE(panel, nullptr);
+
+        for (const char* part : { "row 0", "row 1", "row 2", "enable 2", "to here 2", "remove 2", "apply all", "clear" }) {
+            EXPECT_TRUE(panel->area(part)) << part;
+        }
+        EXPECT_FALSE(panel->area("row 3"));
+
+        const auto press = [&](std::string_view part) {
+            const auto box = panel->area(part).value();
+            const std::pair<double, double> middle {
+                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+            };
+            drag(middle, middle, IO::MouseButtons::Left);
+            frames.tick(2);
+        };
+
+        press("enable 1");
+        EXPECT_FALSE(voiced->stack()[1].second);
+        press("enable 1");
+        EXPECT_TRUE(voiced->stack()[1].second);
+
+        press("to here 0");
+        EXPECT_EQ(voiced->sources().size(), 2U) << "the first row alone made a stream";
+        voiced->activate(take);
+        frames.tick(2);
+
+        press("remove 1");
+        EXPECT_EQ(voiced->stack().size(), 2U);
+        EXPECT_FALSE(take->level.drawn);
+        EXPECT_FALSE(panel->area("row 2")) << "the panel follows a row going";
+
+        press("apply all");
+        EXPECT_EQ(voiced->sources().size(), 3U);
+        voiced->activate(take);
+        frames.tick(2);
+
+        press("clear");
+        EXPECT_TRUE(voiced->stack().empty());
+        EXPECT_FALSE(panel->area("row 0"));
+        EXPECT_TRUE(panel->area("apply all"));
+
+        voiced->show_stack(false);
+        frames.tick(3);
+        EXPECT_EQ(voiced->stack_panel(), nullptr);
+    }
+
+    TEST_F(VoicedViewTest, ASelectedEditShowsItsConfigAndACurveRowOrADroppedRowShowsNone)
+    {
+        open();
+        drag(at(Lane::Spectrogram, 12000, 0.25F), at(Lane::Spectrogram, 24000, 0.5F), IO::MouseButtons::Right);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+        voiced->draw_level(0, 0.5, k_frames, 0.5);
+        voiced->show_stack(true);
+        frames.tick(3);
+        const auto panel = voiced->stack_panel();
+        ASSERT_NE(panel, nullptr);
+        EXPECT_EQ(panel->config(), nullptr);
+
+        panel->select(0);
+        frames.tick(2);
+        EXPECT_NE(panel->config(), nullptr);
+
+        panel->select(1);
+        frames.tick(2);
+        EXPECT_EQ(panel->config(), nullptr) << "a curve has no config";
+
+        panel->select(0);
+        frames.tick(2);
+        ASSERT_NE(panel->config(), nullptr);
+        voiced->remove_row(0);
+        frames.tick(2);
+        EXPECT_FALSE(panel->selected() && *panel->selected() >= voiced->stack().size());
+        EXPECT_FALSE(panel->area("row 1"));
+        EXPECT_EQ(panel->config(), nullptr);
+
+        panel->select(7);
+        EXPECT_EQ(panel->selected(), std::nullopt);
+    }
+
+    TEST_F(VoicedViewTest, MarkAndUnmarkAreOneButtonThatReadsAsWhatItWillDo)
+    {
+        open();
+        const auto press = [this](std::string_view part) {
+            const auto box = voiced->toolbar_area(part).value();
+            const std::pair<double, double> middle {
+                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+            };
+            drag(middle, middle, IO::MouseButtons::Left);
+            frames.tick(3);
+        };
+
+        EXPECT_TRUE(voiced->toolbar_area("Mark"));
+        EXPECT_FALSE(voiced->toolbar_area("Unmark"));
+        EXPECT_FALSE(voiced->toolbar_area("Delete Mark"));
+        press("Mark");
+        EXPECT_TRUE(marks_of(take).empty()) << "nothing is selected to mark";
+
+        voiced->select(12000, 24000);
+        press("Mark");
+        ASSERT_EQ(marks_of(take).size(), 1U);
+        EXPECT_TRUE(take->taken) << "a mark just made is the one taken";
+        EXPECT_TRUE(voiced->toolbar_area("Unmark"));
+        EXPECT_FALSE(voiced->toolbar_area("Mark"));
+
+        press("Unmark");
+        EXPECT_TRUE(marks_of(take).empty());
+        EXPECT_FALSE(take->taken);
+        EXPECT_TRUE(voiced->toolbar_area("Mark"));
+        EXPECT_FALSE(voiced->toolbar_area("Unmark"));
+
+        voiced->select(12000, 24000);
+        press("Mark");
+        voiced->select(30000, 40000);
+        frames.tick(3);
+        EXPECT_TRUE(voiced->toolbar_area("Mark")) << "another stretch is selected, so it marks again";
+        press("Mark");
+        ASSERT_EQ(marks_of(take).size(), 2U);
+        EXPECT_TRUE(voiced->toolbar_area("Unmark"));
+
+        voiced->select(100, 200);
+        frames.tick(3);
+        EXPECT_TRUE(voiced->toolbar_area("Mark")) << "a selection that is not the taken mark never unmarks it";
+        voiced->select(30000, 40000);
+        frames.tick(3);
+        press("Unmark");
+        EXPECT_EQ(marks_of(take).size(), 1U) << "only the taken one goes";
+        EXPECT_EQ(marks_of(take).front().start_coordinates[0], 12000U);
+        EXPECT_TRUE(voiced->toolbar_area("Mark"));
+    }
+
+    TEST_F(VoicedViewTest, ThePlotsMenuTogglesEachPlotAndStaysOpenAndTheOldButtonsAreGone)
+    {
+        open();
+        const auto press = [this](std::string_view part) {
+            const auto box = voiced->toolbar_area(part).value();
+            const std::pair<double, double> middle {
+                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+            };
+            drag(middle, middle, IO::MouseButtons::Left);
+            frames.tick(3);
+        };
+        for (const char* gone : { "waveform", "spectrogram", "pitch", "Apply", "Revert", "Stack", "Delete Mark", "plot" }) {
+            EXPECT_FALSE(voiced->toolbar_area(gone)) << gone << " is not a button while no menu is open";
+        }
+
+        press("Plots");
+        for (const char* row : { "waveform", "spectrogram", "pitch", "analysis" }) {
+            EXPECT_TRUE(voiced->toolbar_area(row)) << row;
+        }
+        EXPECT_FALSE(voiced->toolbar_area("Apply")) << "only the open menu's rows show";
+
+        press("pitch");
+        EXPECT_FALSE(voiced->plot_shown(Yantra::Voiced::VoicedPlot::Pitch));
+        EXPECT_TRUE(voiced->plot_shown(Yantra::Voiced::VoicedPlot::Waveform));
+        EXPECT_TRUE(voiced->toolbar_area("spectrogram")) << "the menu stays open for the next toggle";
+        press("spectrogram");
+        EXPECT_FALSE(voiced->plot_shown(Yantra::Voiced::VoicedPlot::Spectrogram));
+        press("pitch");
+        press("spectrogram");
+        EXPECT_TRUE(voiced->plot_shown(Yantra::Voiced::VoicedPlot::Pitch));
+        EXPECT_TRUE(voiced->plot_shown(Yantra::Voiced::VoicedPlot::Spectrogram));
+
+        press("analysis");
+        EXPECT_FALSE(voiced->toolbar_area("waveform")) << "choosing a row that opens something closes the menu";
+        EXPECT_TRUE(voiced->analysis_shown());
+        EXPECT_NE(voiced->analysis_panel(), nullptr);
+        press("Plots");
+        EXPECT_TRUE(voiced->toolbar_area("waveform"));
+        press("Plots");
+        EXPECT_FALSE(voiced->toolbar_area("waveform")) << "the same button closes it";
+    }
+
+    TEST_F(VoicedViewTest, TheActionsMenuHoldsStackApplyAndRevertAndOnlyOneMenuIsOpen)
+    {
+        open();
+        const auto press = [this](std::string_view part) {
+            const auto box = voiced->toolbar_area(part).value();
+            const std::pair<double, double> middle {
+                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+            };
+            drag(middle, middle, IO::MouseButtons::Left);
+            frames.tick(3);
+        };
+
+        press("Actions");
+        for (const char* row : { "Stack", "Apply", "Revert" }) {
+            EXPECT_TRUE(voiced->toolbar_area(row)) << row;
+        }
+        EXPECT_FALSE(voiced->toolbar_area("waveform"));
+        press("Plots");
+        EXPECT_TRUE(voiced->toolbar_area("waveform"));
+        EXPECT_FALSE(voiced->toolbar_area("Apply")) << "opening one closes the other";
+
+        press("Actions");
+        press("Stack");
+        EXPECT_TRUE(voiced->stack_shown());
+        EXPECT_FALSE(voiced->toolbar_area("Apply")) << "choosing closes the menu";
+        press("Actions");
+        press("Stack");
+        EXPECT_FALSE(voiced->stack_shown());
+
+        voiced->draw_level(0, 0.5, k_frames, 0.5);
+        press("Actions");
+        press("Apply");
+        EXPECT_EQ(voiced->sources().size(), 2U);
+        voiced->activate(take);
+        frames.tick(2);
+
+        press("Actions");
+        press("Revert");
+        EXPECT_FALSE(take->level.drawn);
+        EXPECT_TRUE(voiced->stack().empty());
+        press("Actions");
+        press("Apply");
+        EXPECT_EQ(voiced->sources().size(), 2U) << "nothing left to apply";
+    }
+
+    TEST_F(VoicedViewTest, APressInAViewClosesAnOpenMenuWithoutAnythingElseHappening)
+    {
+        open();
+        const auto box = voiced->toolbar_area("Plots").value();
+        drag({ (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall },
+            { (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall }, IO::MouseButtons::Left);
+        frames.tick(3);
+        ASSERT_TRUE(voiced->toolbar_area("waveform"));
+
+        const auto where = at(Lane::Spectrogram, 20000, 0.5F);
+        drag(where, where, IO::MouseButtons::Left);
+        frames.tick(3);
+
+        EXPECT_FALSE(voiced->toolbar_area("waveform"));
+        EXPECT_TRUE(voiced->plot_shown(Yantra::Voiced::VoicedPlot::Waveform));
+    }
+
+    TEST_F(VoicedViewTest, TheAnalysisSidebarListsEveryMethodAndTogglesItsCurveAndStaysOpen)
+    {
+        open();
+        const auto offered = voiced->measures();
+        ASSERT_FALSE(offered.empty());
+        voiced->show_analysis(true);
+        frames.tick(3);
+        const auto panel = voiced->analysis_panel();
+        ASSERT_NE(panel, nullptr);
+
+        for (size_t i = 0; i < offered.size(); ++i) {
+            ASSERT_TRUE(panel->area(i)) << offered[i].first << " " << offered[i].second;
+        }
+        EXPECT_TRUE(panel->area(offered.front().first));
+        EXPECT_FALSE(panel->area(offered.size()));
+        EXPECT_FALSE(panel->area("no such analyzer"));
+
+        const auto press = [&](size_t method) {
+            const auto box = panel->area(method).value();
+            const std::pair<double, double> middle {
+                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+            };
+            drag(middle, middle, IO::MouseButtons::Left);
+            frames.tick(3);
+        };
+
+        EXPECT_TRUE(take->curves.empty());
+        press(0);
+        ASSERT_EQ(take->curves.size(), 1U);
+        EXPECT_EQ(take->curves[0]->name, offered[0].first + " " + offered[0].second);
+        EXPECT_TRUE(voiced->analysis_shown()) << "the sidebar stays open";
+        press(1);
+        EXPECT_EQ(take->curves.size(), 2U);
+        press(0);
+        ASSERT_EQ(take->curves.size(), 1U) << "a method that is drawn is taken away by pressing it again";
+        EXPECT_EQ(take->curves[0]->name, offered[1].first + " " + offered[1].second);
+        EXPECT_TRUE(panel->area(0)) << "the panel was laid out again, not lost";
+    }
+
+    TEST_F(VoicedViewTest, TheAnalysisSidebarAndTheStackShareTheColumnAndShowingOneHidesTheOther)
+    {
+        open();
+        voiced->show_stack(true);
+        frames.tick(3);
+        EXPECT_NE(voiced->stack_panel(), nullptr);
+        EXPECT_EQ(voiced->analysis_panel(), nullptr);
+
+        voiced->show_analysis(true);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->stack_shown());
+        EXPECT_EQ(voiced->stack_panel(), nullptr);
+        EXPECT_NE(voiced->analysis_panel(), nullptr);
+
+        voiced->show_stack(true);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->analysis_shown());
+        EXPECT_NE(voiced->stack_panel(), nullptr);
+
+        voiced->show_stack(false);
+        voiced->show_analysis(false);
+        frames.tick(3);
+        EXPECT_EQ(voiced->stack_panel(), nullptr);
+        EXPECT_EQ(voiced->analysis_panel(), nullptr);
+    }
+
+    TEST_F(VoicedViewTest, BothSidePanelsHaveACloseButtonAndEscapeClosesTheMenuFirstThenThePanel)
+    {
+        open();
+        const auto press_at = [this](const Kinesis::AABB2D& box) {
+            const std::pair<double, double> middle {
+                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+            };
+            drag(middle, middle, IO::MouseButtons::Left);
+            frames.tick(3);
+        };
+
+        voiced->show_stack(true);
+        frames.tick(3);
+        ASSERT_NE(voiced->stack_panel(), nullptr);
+        press_at(voiced->stack_panel()->area("close").value());
+        EXPECT_FALSE(voiced->stack_shown());
+        EXPECT_EQ(voiced->stack_panel(), nullptr);
+
+        voiced->show_analysis(true);
+        frames.tick(3);
+        ASSERT_NE(voiced->analysis_panel(), nullptr);
+        ASSERT_TRUE(voiced->analysis_panel()->close_area());
+        press_at(*voiced->analysis_panel()->close_area());
+        EXPECT_FALSE(voiced->analysis_shown());
+        EXPECT_EQ(voiced->analysis_panel(), nullptr);
+
+        voiced->show_stack(true);
+        frames.tick(3);
+        press_at(voiced->toolbar_area("Plots").value());
+        ASSERT_TRUE(voiced->toolbar_area("waveform"));
+        click_view();
+        press_at(voiced->toolbar_area("Plots").value());
+        ASSERT_TRUE(voiced->toolbar_area("waveform"));
+        voiced->surface().ctx().feed_key(IO::Keys::Escape, Core::WindowEventType::KEY_PRESSED);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->toolbar_area("waveform")) << "the first Escape closes the menu";
+        EXPECT_TRUE(voiced->stack_shown());
+        voiced->surface().ctx().feed_key(IO::Keys::Escape, Core::WindowEventType::KEY_PRESSED);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->stack_shown()) << "the next closes the panel";
+        voiced->surface().ctx().feed_key(IO::Keys::Escape, Core::WindowEventType::KEY_PRESSED);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->stack_shown());
+        EXPECT_FALSE(voiced->analysis_shown());
     }
 
     TEST_F(VoicedViewTest, ADrawnLevelRendersIntoANewStreamInEveryChannelAndKeepsTheOld)

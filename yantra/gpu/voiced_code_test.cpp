@@ -8,6 +8,7 @@
 #include "MayaFlux/Yantra/Analyzers/SpectralAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/StatisticalAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/WaveformAnalyzer.hpp"
+#include "MayaFlux/Yantra/Transformers/SpectralTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/AudioPlayer.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/GranularWorkflow.hpp"
@@ -83,6 +84,28 @@ namespace {
         {
             return Yantra::DataIO { std::vector<Kakshya::DataVariant>(channels.begin(), channels.end()) };
         }
+
+        static constexpr uint64_t k_tone_length = 16384;
+        static constexpr double k_rate = 48000.0;
+
+        static double low_tone(uint64_t n) { return 0.5 * std::sin(2.0 * std::numbers::pi * 440.0 * static_cast<double>(n) / k_rate); }
+        static double high_tone(uint64_t n) { return 0.25 * std::sin(2.0 * std::numbers::pi * 3000.0 * static_cast<double>(n) / k_rate); }
+
+        /** A 440 Hz tone with a 3 kHz tone over it, the same in every channel. */
+        static std::shared_ptr<Kakshya::DynamicSoundStream> tones(uint32_t channels = 1, bool with_high = true)
+        {
+            std::vector<double> one(k_tone_length);
+            for (uint64_t n = 0; n < k_tone_length; ++n) {
+                one[n] = low_tone(n) + (with_high ? high_tone(n) : 0.0);
+            }
+            auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, channels);
+            const std::vector<std::span<const double>> given(channels, std::span<const double>(one));
+            stream->write_frames(given, 0);
+            return stream;
+        }
+
+        static constexpr uint64_t k_band_first = 56;
+        static constexpr uint64_t k_band_end = 73;
 
         Yantra::Voiced::VoicedOptions options;
         std::unique_ptr<VoicedWorkflow> voiced;
@@ -285,6 +308,315 @@ namespace {
         ASSERT_NE(made, nullptr);
         EXPECT_NEAR(channel(made)[4000], 0.5 * step(4000), 1e-9);
         EXPECT_DOUBLE_EQ(channel(take)[4000], step(4000));
+    }
+
+    TEST_F(VoicedCodeTest, AnEditNeedsBothATimeSelectionAndABandAndAddsNoRowWithoutThem)
+    {
+        const auto take = voiced->add(tones(), "tones");
+
+        EXPECT_FALSE(voiced->edit(0.0, 1.0));
+        voiced->select(2048, 6144);
+        EXPECT_FALSE(voiced->edit(0.0, 1.0));
+        voiced->select_band(k_band_first, k_band_end);
+        EXPECT_EQ(voiced->band(), (std::pair<uint64_t, uint64_t> { k_band_first, k_band_end }));
+        voiced->select_band(30, 30);
+        EXPECT_EQ(voiced->band(), std::nullopt);
+        voiced->select_band(40, 20);
+        EXPECT_EQ(voiced->band(), std::nullopt);
+        voiced->select_band(0, 100000);
+        EXPECT_EQ(voiced->band(), std::nullopt);
+        voiced->select_band(0, 513);
+        EXPECT_TRUE(voiced->band().has_value());
+
+        voiced->select_band(40, 20);
+        EXPECT_FALSE(voiced->edit(0.0, 1.0));
+        EXPECT_TRUE(voiced->stack().empty());
+        EXPECT_EQ(voiced->apply(), nullptr);
+        EXPECT_EQ(voiced->sources(), std::vector<Held> { take });
+    }
+
+    TEST_F(VoicedCodeTest, AnEditIsOnlyARowUntilAppliedAndTheApplyKeepsTheOriginalAndTheRow)
+    {
+        const auto take = voiced->add(tones(), "tones");
+        voiced->select(4096, 12288);
+        voiced->select_band(k_band_first, k_band_end);
+
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+
+        EXPECT_EQ(voiced->stack(), (std::vector<std::pair<Yantra::Common::AudioAction, bool>> { { Yantra::Common::AudioAction::Edit, true } }));
+        EXPECT_EQ(voiced->sources().size(), 1U);
+        ASSERT_NE(take->queued, nullptr);
+        EXPECT_EQ(std::ranges::count(take->groups, take->queued), 1);
+        const auto made = voiced->apply();
+
+        ASSERT_NE(made, nullptr);
+        EXPECT_EQ(voiced->active(), made);
+        EXPECT_EQ(made->length, take->length);
+        EXPECT_EQ(voiced->stack().size(), 0U) << "the new stream, which is active, holds no rows";
+        EXPECT_EQ(made->queued, nullptr);
+        EXPECT_EQ(take->stack.size(), 1U);
+        const auto got = channel(made);
+        const auto before = channel(take);
+        for (uint64_t n = 0; n < k_tone_length; ++n) {
+            EXPECT_DOUBLE_EQ(before[n], low_tone(n) + high_tone(n)) << n;
+            const bool inside = n >= 4096 + 1024 && n < 12288 - 1024;
+            const bool outside = n + 1024 < 4096 || n >= 12288 + 1024;
+            if (inside) {
+                EXPECT_NEAR(got[n], low_tone(n), 2e-3) << n;
+            } else if (outside) {
+                EXPECT_NEAR(got[n], low_tone(n) + high_tone(n), 2e-3) << n;
+            }
+        }
+    }
+
+    TEST_F(VoicedCodeTest, KeepingABandRemovesEverythingElseInTheStretchAndNothingOutsideIt)
+    {
+        voiced->add(tones(), "tones");
+        voiced->select(4096, 12288);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(1.0, 0.0));
+
+        const auto made = voiced->apply();
+
+        ASSERT_NE(made, nullptr);
+        const auto got = channel(made);
+        for (uint64_t n = 4096 + 1024; n < 12288 - 1024; ++n) {
+            EXPECT_NEAR(got[n], high_tone(n), 2e-3) << n;
+        }
+    }
+
+    TEST_F(VoicedCodeTest, ABandThatHoldsNothingTheSignalHasChangesNothing)
+    {
+        voiced->add(tones(1, false), "low");
+        voiced->select(2048, 14336);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+
+        const auto made = voiced->apply();
+
+        ASSERT_NE(made, nullptr);
+        const auto got = channel(made);
+        for (uint64_t n = 0; n < k_tone_length; ++n) {
+            EXPECT_NEAR(got[n], low_tone(n), 1e-3) << n;
+        }
+    }
+
+    TEST_F(VoicedCodeTest, ASelectionOfTheWholeSourceEditsItsFirstAndLastSamplesToo)
+    {
+        voiced->add(tones(), "tones");
+        voiced->select(0, k_tone_length);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+
+        const auto made = voiced->apply();
+
+        ASSERT_NE(made, nullptr);
+        const auto got = channel(made);
+        for (uint64_t n = 0; n < k_tone_length; ++n) {
+            EXPECT_NEAR(got[n], low_tone(n), 2e-3) << n;
+        }
+    }
+
+    TEST_F(VoicedCodeTest, EveryChannelIsEdited)
+    {
+        voiced->add(tones(3), "tones");
+        voiced->select(0, k_tone_length);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+
+        const auto made = voiced->apply();
+
+        ASSERT_NE(made, nullptr);
+        for (uint32_t c = 0; c < 3; ++c) {
+            const auto got = channel(made, c);
+            for (uint64_t n = 2048; n < k_tone_length - 2048; ++n) {
+                ASSERT_NEAR(got[n], low_tone(n), 2e-3) << "channel " << c << " sample " << n;
+            }
+        }
+    }
+
+    TEST_F(VoicedCodeTest, RowsRenderInTheOrderMadeAndAPrefixRendersOnlyTheFirstOfThem)
+    {
+        const auto take = voiced->add(tones(), "tones");
+        voiced->select(0, k_tone_length);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(0.5, 1.0));
+        ASSERT_TRUE(voiced->edit(0.5, 1.0));
+        ASSERT_EQ(voiced->stack().size(), 2U);
+
+        const auto first = voiced->apply(1);
+        voiced->activate(take);
+        const auto both = voiced->apply(2);
+        voiced->activate(take);
+        const auto all = voiced->apply();
+
+        ASSERT_NE(first, nullptr);
+        ASSERT_NE(both, nullptr);
+        ASSERT_NE(all, nullptr);
+        voiced->activate(take);
+        EXPECT_EQ(voiced->apply(0), nullptr);
+        EXPECT_EQ(take->stack.size(), 2U) << "applying leaves the rows for a longer prefix";
+        const auto one = channel(first);
+        const auto two = channel(both);
+        const auto last = channel(all);
+        for (uint64_t n = 2048; n < k_tone_length - 2048; ++n) {
+            ASSERT_NEAR(one[n], low_tone(n) + 0.5 * high_tone(n), 3e-3) << n;
+            ASSERT_NEAR(two[n], low_tone(n) + 0.25 * high_tone(n), 3e-3) << n;
+            ASSERT_NEAR(last[n], two[n], 1e-9) << n;
+        }
+    }
+
+    TEST_F(VoicedCodeTest, ACurveAndAnEditAreRowsInTheOrderTheyWereMadeAndAPrefixLeavesTheLaterOneOut)
+    {
+        const auto take = voiced->add(tones(), "tones");
+        voiced->draw_level(0, 0.5, k_tone_length, 0.5);
+        voiced->select(0, k_tone_length);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+
+        using Kind = Yantra::Common::AudioAction;
+        EXPECT_EQ(voiced->stack(), (std::vector<std::pair<Kind, bool>> { { Kind::Level, true }, { Kind::Edit, true } }));
+        const auto level_only = voiced->apply(1);
+        voiced->activate(take);
+        const auto both = voiced->apply();
+
+        ASSERT_NE(level_only, nullptr);
+        ASSERT_NE(both, nullptr);
+        const auto got = channel(level_only);
+        const auto more = channel(both);
+        for (uint64_t n = 2048; n < k_tone_length - 2048; ++n) {
+            ASSERT_NEAR(got[n], 0.5 * (low_tone(n) + high_tone(n)), 1e-9) << n;
+            ASSERT_NEAR(more[n], 0.5 * low_tone(n), 3e-3) << n;
+        }
+    }
+
+    TEST_F(VoicedCodeTest, ADisabledRowIsSkippedAndAStackOfOnlyDisabledRowsRendersNothing)
+    {
+        const auto take = voiced->add(tones(), "tones");
+        voiced->select(0, k_tone_length);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+        ASSERT_TRUE(voiced->edit(0.5, 1.0));
+
+        voiced->enable_row(0, false);
+        const auto half = voiced->apply();
+        voiced->activate(take);
+        voiced->enable_row(1, false);
+        const auto none = voiced->apply();
+        voiced->enable_row(5, false);
+
+        ASSERT_NE(half, nullptr);
+        EXPECT_EQ(none, nullptr);
+        EXPECT_FALSE(voiced->stack()[0].second);
+        EXPECT_FALSE(voiced->stack()[1].second);
+        const auto got = channel(half);
+        for (uint64_t n = 2048; n < k_tone_length - 2048; ++n) {
+            ASSERT_NEAR(got[n], low_tone(n) + 0.5 * high_tone(n), 3e-3) << n;
+        }
+    }
+
+    TEST_F(VoicedCodeTest, RemovingARowTakesItsRegionOrItsCurveAndTheLastEditTakesTheGroup)
+    {
+        const auto take = voiced->add(tones(), "tones");
+        voiced->draw_level(0, 0.5, k_tone_length, 0.5);
+        voiced->select(0, k_tone_length);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+        ASSERT_TRUE(voiced->edit(1.0, 0.0));
+        ASSERT_EQ(take->queued->regions.size(), 2U);
+
+        voiced->remove_row(1);
+        EXPECT_EQ(take->queued->regions.size(), 1U);
+        EXPECT_EQ(take->queued->regions.front().get<std::shared_ptr<Yantra::SpectralTransformerConfig>>()->get()->inside_gain, 1.0);
+
+        voiced->remove_row(0);
+        EXPECT_FALSE(take->level.drawn);
+        EXPECT_EQ(voiced->stack().size(), 1U);
+
+        voiced->remove_row(9);
+        voiced->remove_row(0);
+        EXPECT_TRUE(voiced->stack().empty());
+        EXPECT_EQ(take->queued, nullptr);
+        EXPECT_EQ(std::ranges::count_if(take->groups, [](const auto& group) { return group->name == "edits"; }), 0);
+        EXPECT_EQ(voiced->apply(), nullptr);
+    }
+
+    TEST_F(VoicedCodeTest, RevertDropsEveryRow)
+    {
+        const auto take = voiced->add(tones(), "tones");
+        voiced->draw_pitch(0, 440.0, k_tone_length, 880.0);
+        voiced->select(0, 8192);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+        ASSERT_EQ(voiced->stack().size(), 2U);
+
+        voiced->revert();
+
+        EXPECT_TRUE(voiced->stack().empty());
+        EXPECT_FALSE(take->target.drawn);
+        EXPECT_EQ(voiced->apply(), nullptr);
+        EXPECT_EQ(voiced->sources().size(), 1U);
+    }
+
+    TEST_F(VoicedCodeTest, TheConfigOfARowIsLiveSoChangingItChangesTheResult)
+    {
+        const auto take = voiced->add(tones(), "tones");
+        voiced->select(0, k_tone_length);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+
+        const auto config = *take->queued->regions.front().get<std::shared_ptr<Yantra::SpectralTransformerConfig>>();
+        config->inside_gain = 0.5;
+        const auto made = voiced->apply();
+
+        ASSERT_NE(made, nullptr);
+        const auto got = channel(made);
+        for (uint64_t n = 2048; n < k_tone_length - 2048; ++n) {
+            ASSERT_NEAR(got[n], low_tone(n) + 0.5 * high_tone(n), 3e-3) << n;
+        }
+    }
+
+    TEST_F(VoicedCodeTest, AnotherOperationInARowRunsOnTheSelectedSamplesAloneAndLeavesTheRest)
+    {
+        const auto take = voiced->add(tones(), "tones");
+        voiced->select(4096, 12288);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+
+        const auto config = *take->queued->regions.front().get<std::shared_ptr<Yantra::SpectralTransformerConfig>>();
+        config->operation = Yantra::SpectralOperation::SPECTRAL_FILTER;
+        config->low_freq = 2500.0;
+        config->high_freq = 3500.0;
+        const auto made = voiced->apply();
+
+        ASSERT_NE(made, nullptr);
+        ASSERT_EQ(made->length, take->length);
+        const auto got = channel(made);
+        for (uint64_t n = 0; n < k_tone_length; ++n) {
+            if (n >= 4096 + 1024 && n <= 12288 - 1024) {
+                ASSERT_NEAR(got[n], high_tone(n), 5e-3) << "only the passband remains in the stretch " << n;
+            } else if (n + 1024 < 4096 || n > 12288 + 1024) {
+                ASSERT_NEAR(got[n], low_tone(n) + high_tone(n), 1e-9) << "nothing outside it changes " << n;
+            }
+        }
+    }
+
+    TEST_F(VoicedCodeTest, AnEditedStreamKeepsTheMarksOfItsSource)
+    {
+        const auto take = voiced->add(tones(), "tones");
+        voiced->select(100, 300);
+        voiced->mark();
+        voiced->select(2048, 12288);
+        voiced->select_band(k_band_first, k_band_end);
+        ASSERT_TRUE(voiced->edit(0.0, 1.0));
+
+        const auto made = voiced->apply();
+
+        ASSERT_NE(made, nullptr);
+        ASSERT_NE(made->marked, nullptr);
+        EXPECT_EQ(made->marked->regions.size(), 1U);
+        EXPECT_NE(made->marked, take->marked);
+        EXPECT_TRUE(std::ranges::none_of(made->groups, [](const auto& group) { return group->name == "edits"; }));
     }
 
     TEST_F(VoicedCodeTest, AViewShownLaterHasWhatCodeAlreadyHeld)
