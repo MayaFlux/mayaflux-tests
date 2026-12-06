@@ -737,6 +737,59 @@ namespace {
         EXPECT_FALSE(voiced->analysis_shown());
     }
 
+    TEST_F(VoicedViewTest, EditIsOnTheToolbarOnlyWhileATimeAndABandAreSelected)
+    {
+        open();
+        const auto press = [this](std::string_view part) {
+            const auto box = voiced->toolbar_area(part).value();
+            const std::pair<double, double> middle {
+                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+            };
+            drag(middle, middle, IO::MouseButtons::Left);
+            frames.tick(3);
+        };
+
+        EXPECT_FALSE(voiced->toolbar_area("Edit")) << "nothing is selected";
+        EXPECT_TRUE(voiced->toolbar_area("Focus")) << "the rest of the toolbar is there";
+
+        voiced->select(12000, 24000);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->toolbar_area("Edit")) << "a time alone is not an edit";
+
+        voiced->select_band(40, 60);
+        frames.tick(3);
+        EXPECT_TRUE(voiced->toolbar_area("Edit"));
+
+        voiced->select_band(40, 40);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->toolbar_area("Edit")) << "a band that is not one is no band";
+
+        voiced->select_band(40, 60);
+        voiced->select(500, 400);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->toolbar_area("Edit")) << "no time, though a band is held";
+
+        drag(at(Lane::Waveform, 12000, 0.3F), at(Lane::Waveform, 24000, 0.7F), IO::MouseButtons::Right);
+        frames.tick(3);
+        ASSERT_TRUE(voiced->selection());
+        EXPECT_FALSE(voiced->toolbar_area("Edit")) << "a drag on the waveform selects time only";
+
+        drag(at(Lane::Spectrogram, 12000, 0.25F), at(Lane::Spectrogram, 24000, 0.5F), IO::MouseButtons::Right);
+        frames.tick(3);
+        ASSERT_TRUE(voiced->band());
+        ASSERT_TRUE(voiced->toolbar_area("Edit"));
+
+        press("Edit");
+        EXPECT_EQ(voiced->stack().size(), 1U);
+        EXPECT_TRUE(voiced->toolbar_area("Edit")) << "the selection is still there, so another edit can be made";
+
+        const auto where = at(Lane::Spectrogram, 30000, 0.9F);
+        drag(where, where, IO::MouseButtons::Right);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->selection());
+        EXPECT_FALSE(voiced->toolbar_area("Edit")) << "a click clears the selection and with it the button";
+    }
+
     TEST_F(VoicedViewTest, ADrawnLevelRendersIntoANewStreamInEveryChannelAndKeepsTheOld)
     {
         open(2);
