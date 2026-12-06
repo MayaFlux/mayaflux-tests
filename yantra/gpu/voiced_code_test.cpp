@@ -160,12 +160,12 @@ namespace {
         voiced->erase();
         EXPECT_TRUE(take->marked->regions.empty());
 
-        const auto voice = take->add_voice({ 0, 4096 });
-        ASSERT_TRUE(voice.has_value());
-        take->play_voice(*voice);
-        EXPECT_TRUE(take->voice_sounding(*voice));
+        const auto tap = take->add_tap({ 0, 4096 });
+        ASSERT_TRUE(tap.has_value());
+        take->play_tap(*tap);
+        EXPECT_TRUE(take->tap_sounding(*tap));
         voiced->stop_all();
-        EXPECT_FALSE(take->voice_sounding(*voice));
+        EXPECT_FALSE(take->tap_sounding(*tap));
 
         EXPECT_EQ(voiced->view(take), nullptr);
         EXPECT_EQ(voiced->operations(), nullptr);
@@ -770,9 +770,9 @@ namespace {
         voiced->activate(second);
         voiced->select(100, 3000);
         voiced->mark();
-        const auto voice = second->add_voice({ 0, 4096 });
-        ASSERT_TRUE(voice.has_value());
-        second->play_voice(*voice);
+        const auto tap = second->add_tap({ 0, 4096 });
+        ASSERT_TRUE(tap.has_value());
+        second->play_tap(*tap);
         voiced->play();
         const std::weak_ptr<Kakshya::DynamicSoundStream> stream = second->stream;
 
@@ -782,12 +782,12 @@ namespace {
         EXPECT_EQ(voiced->sources(), (std::vector<Held> { first, third }));
         EXPECT_EQ(voiced->active(), third);
         EXPECT_FALSE(second->sounding());
-        EXPECT_TRUE(second->voices.empty());
+        EXPECT_TRUE(second->taps.empty());
         EXPECT_TRUE(second->samplers.empty());
         EXPECT_TRUE(second->groups.empty());
         EXPECT_EQ(second->stream, nullptr);
         EXPECT_TRUE(stream.expired()) << "something still holds the removed stream";
-        EXPECT_FALSE(second->add_voice({ 0, 4096 }).has_value());
+        EXPECT_FALSE(second->add_tap({ 0, 4096 }).has_value());
         EXPECT_TRUE(voiced->samples(second).data.empty());
         EXPECT_FALSE(voiced->remove(second));
 
@@ -1270,15 +1270,15 @@ namespace {
         EXPECT_EQ(render_name("take", "x", 0), "take x");
     }
 
-    TEST_F(VoicedCodeTest, AVoiceIsRenderedAsItPlaysAtItsSpeedItsDirectionItsLevelAndItsLoop)
+    TEST_F(VoicedCodeTest, ATapIsRenderedAsItPlaysAtItsSpeedItsDirectionItsLevelAndItsLoop)
     {
         const auto take = voiced->add(ramp(), "take");
         ASSERT_NE(take, nullptr);
-        const auto voice = take->add_voice({ 1000, 1500 });
-        ASSERT_TRUE(voice.has_value());
-        take->loop_voice(*voice, false);
+        const auto tap = take->add_tap({ 1000, 1500 });
+        ASSERT_TRUE(tap.has_value());
+        take->loop_tap(*tap, false);
 
-        const auto once = take->render_voice(*voice);
+        const auto once = take->render_tap(*tap);
         ASSERT_TRUE(once.has_value());
         ASSERT_EQ(once->size(), 1U) << "a channel for the one output it is routed to";
         const auto& heard = once->front();
@@ -1287,37 +1287,37 @@ namespace {
         EXPECT_NEAR(heard[0], step(1000), 1e-9);
         EXPECT_NEAR(heard[250], step(1250), 1e-9);
         EXPECT_NEAR(heard[499], step(1499), 1e-9);
-        EXPECT_EQ(take->render_voice(*voice), once) << "again gives the same, and nothing is played";
-        EXPECT_FALSE(take->voice_sounding(*voice));
+        EXPECT_EQ(take->render_tap(*tap), once) << "again gives the same, and nothing is played";
+        EXPECT_FALSE(take->tap_sounding(*tap));
 
-        *take->voices[*voice].velocity = 2.0 * k_rate;
-        const auto fast = take->render_voice(*voice);
+        *take->taps[*tap].velocity = 2.0 * k_rate;
+        const auto fast = take->render_tap(*tap);
         ASSERT_TRUE(fast.has_value());
         EXPECT_LT(fast->front().size(), 250U + 64U) << "twice as fast takes half as long";
         EXPECT_NEAR(fast->front()[100], step(1200), 1e-9) << "and reads every second frame";
 
-        *take->voices[*voice].velocity = -k_rate;
-        take->voices[*voice].setting.backward = true;
-        const auto back = take->render_voice(*voice);
+        *take->taps[*tap].velocity = -k_rate;
+        take->taps[*tap].setting.backward = true;
+        const auto back = take->render_tap(*tap);
         ASSERT_TRUE(back.has_value());
         EXPECT_NEAR(back->front()[0], step(1499), 1e-9) << "from the end of the stretch";
         EXPECT_NEAR(back->front()[10], step(1489), 1e-9);
 
-        take->voices[*voice].setting.backward = false;
-        *take->voices[*voice].velocity = k_rate;
-        take->voices[*voice].setting.level = 0.5;
-        const auto quiet = take->render_voice(*voice);
+        take->taps[*tap].setting.backward = false;
+        *take->taps[*tap].velocity = k_rate;
+        take->taps[*tap].setting.level = 0.5;
+        const auto quiet = take->render_tap(*tap);
         ASSERT_TRUE(quiet.has_value());
         EXPECT_NEAR(quiet->front()[250], 0.5 * step(1250), 1e-9);
     }
 
-    TEST_F(VoicedCodeTest, ALoopingVoiceGoesRoundAsManyTimesAsAskedAndAPassOfNoneIsOne)
+    TEST_F(VoicedCodeTest, ALoopingTapGoesRoundAsManyTimesAsAskedAndAPassOfNoneIsOne)
     {
         const auto take = voiced->add(ramp(), "take");
-        const auto voice = take->add_voice({ 1000, 1500 });
-        ASSERT_TRUE(voice.has_value());
+        const auto tap = take->add_tap({ 1000, 1500 });
+        ASSERT_TRUE(tap.has_value());
 
-        const auto thrice = take->render_voice(*voice, 3);
+        const auto thrice = take->render_tap(*tap, 3);
         ASSERT_TRUE(thrice.has_value());
         const auto& heard = thrice->front();
         EXPECT_GE(heard.size(), 1500U);
@@ -1325,19 +1325,19 @@ namespace {
         EXPECT_NEAR(heard[500], step(1000), 1e-9) << "the second pass starts over";
         EXPECT_NEAR(heard[1250], step(1250), 1e-9) << "and the third";
 
-        const auto none = take->render_voice(*voice, 0);
+        const auto none = take->render_tap(*tap, 0);
         ASSERT_TRUE(none.has_value());
         EXPECT_LT(none->front().size(), 500U + 64U) << "no passes is the one";
     }
 
-    TEST_F(VoicedCodeTest, AVoiceReadAlongATimeMapIsRenderedAlongItForTheSecondsItLasts)
+    TEST_F(VoicedCodeTest, ATapReadAlongATimeMapIsRenderedAlongItForTheSecondsItLasts)
     {
         const auto take = voiced->add(ramp(), "take");
-        const auto voice = take->add_voice({ 1000, 1500 });
-        ASSERT_TRUE(voice.has_value());
-        take->set_voice_curve(*voice, Yantra::Common::TimeCurve::of(Yantra::Common::TimeShape::Linear, 0.5));
+        const auto tap = take->add_tap({ 1000, 1500 });
+        ASSERT_TRUE(tap.has_value());
+        take->set_tap_curve(*tap, Yantra::Common::TimeCurve::of(Yantra::Common::TimeShape::Linear, 0.5));
 
-        const auto rendered = take->render_voice(*voice);
+        const auto rendered = take->render_tap(*tap);
         ASSERT_TRUE(rendered.has_value());
         const auto& heard = rendered->front();
         EXPECT_GE(heard.size(), 24000U) << "half a second, the whole range read over it";
@@ -1346,28 +1346,28 @@ namespace {
         EXPECT_LT(heard[100], heard[20000]) << "the ramp rises as the map moves up";
     }
 
-    TEST_F(VoicedCodeTest, ARenderOfAVoiceThatIsNotThereOrHasNoOutputIsNothingAndLeavesNoSlotHeld)
+    TEST_F(VoicedCodeTest, ARenderOfATapThatIsNotThereOrHasNoOutputIsNothingAndLeavesNoSlotHeld)
     {
         const auto take = voiced->add(ramp(), "take");
-        EXPECT_FALSE(take->render_voice(0).has_value()) << "no voice yet";
-        const auto voice = take->add_voice({ 1000, 1500 });
-        ASSERT_TRUE(voice.has_value());
-        EXPECT_FALSE(take->render_voice(*voice + 1).has_value());
+        EXPECT_FALSE(take->render_tap(0).has_value()) << "no tap yet";
+        const auto tap = take->add_tap({ 1000, 1500 });
+        ASSERT_TRUE(tap.has_value());
+        EXPECT_FALSE(take->render_tap(*tap + 1).has_value());
 
         const uint32_t before = take->stream->allocate_dynamic_slot();
         take->stream->release_dynamic_slot(before);
-        static_cast<void>(take->render_voice(*voice));
+        static_cast<void>(take->render_tap(*tap));
         const uint32_t after = take->stream->allocate_dynamic_slot();
         take->stream->release_dynamic_slot(after);
         EXPECT_EQ(before, after) << "the slot it read through is given back";
 
-        take->voices[*voice].seats.clear();
-        EXPECT_FALSE(take->render_voice(*voice).has_value());
+        take->taps[*tap].seats.clear();
+        EXPECT_FALSE(take->render_tap(*tap).has_value());
     }
 
-    /** Puts the seats back when it goes, so a test that gave a voice others leaves it where the workflow can stop it. */
+    /** Puts the seats back when it goes, so a test that gave a tap others leaves it where the workflow can stop it. */
     struct SeatsKept {
-        explicit SeatsKept(std::vector<Yantra::Common::AudioVoice::Seat>& of)
+        explicit SeatsKept(std::vector<Yantra::Common::AudioTap::Seat>& of)
             : target(of)
             , seats(of)
         {
@@ -1376,99 +1376,99 @@ namespace {
         SeatsKept(const SeatsKept&) = delete;
         SeatsKept& operator=(const SeatsKept&) = delete;
 
-        std::vector<Yantra::Common::AudioVoice::Seat>& target;
-        std::vector<Yantra::Common::AudioVoice::Seat> seats;
+        std::vector<Yantra::Common::AudioTap::Seat>& target;
+        std::vector<Yantra::Common::AudioTap::Seat> seats;
     };
 
-    TEST_F(VoicedCodeTest, AVoiceRenderKeepsEachChannelOnTheOutputItSoundsOnAndLeavesTheOthersSilent)
+    TEST_F(VoicedCodeTest, ATapRenderKeepsEachChannelOnTheOutputItSoundsOnAndLeavesTheOthersSilent)
     {
         const auto take = voiced->add(ramp(2), "take");
-        const auto voice = take->add_voice({ 1000, 1500 });
-        ASSERT_TRUE(voice.has_value());
-        take->loop_voice(*voice, false);
-        const SeatsKept kept { take->voices[*voice].seats };
+        const auto tap = take->add_tap({ 1000, 1500 });
+        ASSERT_TRUE(tap.has_value());
+        take->loop_tap(*tap, false);
+        const SeatsKept kept { take->taps[*tap].seats };
 
-        const auto left = take->render_voice(*voice);
+        const auto left = take->render_tap(*tap);
         ASSERT_TRUE(left.has_value());
         ASSERT_EQ(left->size(), 1U) << "routed to the first output alone";
         EXPECT_NEAR(left->front()[250], step(1250), 1e-9);
 
-        take->voices[*voice].seats = { { .output = 1, .slot = 0 } };
-        const auto right = take->render_voice(*voice);
+        take->taps[*tap].seats = { { .output = 1, .slot = 0 } };
+        const auto right = take->render_tap(*tap);
         ASSERT_TRUE(right.has_value());
         ASSERT_EQ(right->size(), 2U) << "routed to the second output alone is still two channels wide";
         EXPECT_TRUE(std::ranges::all_of((*right)[0], [](double value) { return value == 0.0; })) << "the first output is silent";
         EXPECT_NEAR((*right)[1][250], -step(1250), 1e-9) << "and the second has the second channel of the stream";
         EXPECT_EQ((*right)[0].size(), (*right)[1].size());
 
-        take->voices[*voice].seats = { { .output = 0, .slot = 0 }, { .output = 1, .slot = 1 } };
-        const auto both = take->render_voice(*voice);
+        take->taps[*tap].seats = { { .output = 0, .slot = 0 }, { .output = 1, .slot = 1 } };
+        const auto both = take->render_tap(*tap);
         ASSERT_TRUE(both.has_value());
         ASSERT_EQ(both->size(), 2U);
         EXPECT_NEAR((*both)[0][250], step(1250), 1e-9);
         EXPECT_NEAR((*both)[1][250], -step(1250), 1e-9);
 
-        take->voices[*voice].seats = { { .output = 1, .slot = 0 }, { .output = 0, .slot = 1 } };
-        const auto swapped = take->render_voice(*voice);
+        take->taps[*tap].seats = { { .output = 1, .slot = 0 }, { .output = 0, .slot = 1 } };
+        const auto swapped = take->render_tap(*tap);
         ASSERT_TRUE(swapped.has_value());
         EXPECT_NEAR((*swapped)[0][250], step(1250), 1e-9) << "by output and not by the order the seats were made";
         EXPECT_NEAR((*swapped)[1][250], -step(1250), 1e-9);
     }
 
-    MAYAFLUX_TEST_WITH(TEST_F, VoicedCodeTest, VoicesOnDifferentOutputsAreJoinedAsWideAsTheWidestWithSilenceWhereTheyAreNot,
+    MAYAFLUX_TEST_WITH(TEST_F, VoicedCodeTest, TapsOnDifferentOutputsAreJoinedAsWideAsTheWidestWithSilenceWhereTheyAreNot,
         (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration,
             ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan,
                 ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
     {
         const auto manager = with_io();
         const auto take = voiced->add(ramp(2), "take");
-        const auto first = take->add_voice({ 1000, 2000 });
-        const auto second = take->add_voice({ 3000, 4000 });
+        const auto first = take->add_tap({ 1000, 2000 });
+        const auto second = take->add_tap({ 3000, 4000 });
         ASSERT_TRUE(first.has_value());
         ASSERT_TRUE(second.has_value());
-        take->loop_voice(*first, false);
-        take->loop_voice(*second, false);
-        const SeatsKept kept { take->voices[*second].seats };
-        take->voices[*second].seats = { { .output = 1, .slot = 0 } };
+        take->loop_tap(*first, false);
+        take->loop_tap(*second, false);
+        const SeatsKept kept { take->taps[*second].seats };
+        take->taps[*second].seats = { { .output = 1, .slot = 0 } };
 
         Yantra::Common::SoundRenderConfig config { .path = render_path("joined.wav"), .separate = false };
-        const auto files = voiced->render_voices(config);
+        const auto files = voiced->render_taps(config);
         manager->wait_for_pending_saves();
         ASSERT_EQ(files.size(), 1U);
         const auto back = manager->load_audio(files.front());
         ASSERT_NE(back, nullptr);
-        EXPECT_EQ(back->get_num_channels(), 2U) << "as wide as the voice on the second output";
+        EXPECT_EQ(back->get_num_channels(), 2U) << "as wide as the tap on the second output";
         EXPECT_GE(back->get_num_frames(), 2000U);
 
         config.separate = true;
         config.path = render_path("apart.wav");
-        const auto apart = voiced->render_voices(config);
+        const auto apart = voiced->render_taps(config);
         manager->wait_for_pending_saves();
         ASSERT_EQ(apart.size(), 2U);
         EXPECT_EQ(manager->load_audio(apart[0])->get_num_channels(), 1U);
         EXPECT_EQ(manager->load_audio(apart[1])->get_num_channels(), 2U);
     }
 
-    MAYAFLUX_TEST_WITH(TEST_F, VoicedCodeTest, RenderingVoicesWritesWhatTheyPlayAFileForEachOrOneAfterTheOtherAndLoopsOnce,
+    MAYAFLUX_TEST_WITH(TEST_F, VoicedCodeTest, RenderingTapsWritesWhatTheyPlayAFileForEachOrOneAfterTheOtherAndLoopsOnce,
         (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration,
             ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan,
                 ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
     {
         const auto manager = with_io();
         const auto take = voiced->add(ramp(), "take");
-        const auto first = take->add_voice({ 1000, 2000 });
-        const auto second = take->add_voice({ 3000, 4500 });
+        const auto first = take->add_tap({ 1000, 2000 });
+        const auto second = take->add_tap({ 3000, 4500 });
         ASSERT_TRUE(first.has_value());
         ASSERT_TRUE(second.has_value());
-        take->loop_voice(*first, false);
-        take->loop_voice(*second, false);
-        Yantra::Common::SoundRenderConfig config { .path = render_path("voices.wav") };
+        take->loop_tap(*first, false);
+        take->loop_tap(*second, false);
+        Yantra::Common::SoundRenderConfig config { .path = render_path("taps.wav") };
 
-        const auto apart = voiced->render_voices(config);
+        const auto apart = voiced->render_taps(config);
         manager->wait_for_pending_saves();
         ASSERT_EQ(apart.size(), 2U);
-        EXPECT_EQ(apart[0], render_path("voices voice 1.wav"));
-        EXPECT_EQ(apart[1], render_path("voices voice 2.wav"));
+        EXPECT_EQ(apart[0], render_path("taps tap 1.wav"));
+        EXPECT_EQ(apart[1], render_path("taps tap 2.wav"));
         const auto one = manager->load_audio(apart[0]);
         const auto two = manager->load_audio(apart[1]);
         ASSERT_NE(one, nullptr);
@@ -1480,18 +1480,18 @@ namespace {
 
         config.separate = false;
         config.path = render_path("together.wav");
-        const auto together = voiced->render_voices(config);
+        const auto together = voiced->render_taps(config);
         manager->wait_for_pending_saves();
         ASSERT_EQ(together.size(), 1U);
         ASSERT_NE(manager->load_audio(together.front()), nullptr);
         EXPECT_GE(manager->load_audio(together.front())->get_num_frames(), 2500U);
 
-        take->loop_voice(*first, true);
-        take->loop_voice(*second, true);
+        take->loop_tap(*first, true);
+        take->loop_tap(*second, true);
         config.separate = true;
         config.loop_count = 2;
         config.path = render_path("looped.wav");
-        const auto looped = voiced->render_voices(config);
+        const auto looped = voiced->render_taps(config);
         manager->wait_for_pending_saves();
         ASSERT_EQ(looped.size(), 2U);
         const auto twice = manager->load_audio(looped[0]);
@@ -1499,10 +1499,10 @@ namespace {
         EXPECT_GE(twice->get_num_frames(), 2000U);
         EXPECT_LT(twice->get_num_frames(), 2064U) << "two passes of a thousand frames, and the file is not repeated again";
 
-        EXPECT_TRUE(voiced->render_voices(Yantra::Common::SoundRenderConfig {}).empty()) << "with no path";
-        take->voices[*first].seats.clear();
-        take->voices[*second].seats.clear();
-        EXPECT_TRUE(voiced->render_voices(config).empty()) << "voices with no output";
+        EXPECT_TRUE(voiced->render_taps(Yantra::Common::SoundRenderConfig {}).empty()) << "with no path";
+        take->taps[*first].seats.clear();
+        take->taps[*second].seats.clear();
+        EXPECT_TRUE(voiced->render_taps(config).empty()) << "taps with no output";
     }
 
     MAYAFLUX_TEST_WITH(TEST_F, VoicedCodeTest, ARenderIsShapedEncodedAndTaggedByItsConfig,

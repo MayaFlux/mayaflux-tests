@@ -80,7 +80,7 @@ namespace {
         EXPECT_NEAR(map(0.5), 2000.0, 1.0e-6);
     }
 
-    class AudioVoiceTest : public ::testing::Test {
+    class AudioTapTest : public ::testing::Test {
     protected:
         void SetUp() override
         {
@@ -146,32 +146,32 @@ namespace {
         std::array<std::vector<double>, 2> heard;
     };
 
-    TEST_F(AudioVoiceTest, AVoiceIsMadeSilentOnTheFirstOutputWithTheSourcesSettings)
+    TEST_F(AudioTapTest, ATapIsMadeSilentOnTheFirstOutputWithTheSourcesSettings)
     {
-        EXPECT_FALSE(source->add_voice({ 10, 11 }));
+        EXPECT_FALSE(source->add_tap({ 10, 11 }));
         source->volume = 0.5;
         source->speed = 2.0;
 
-        const auto index = source->add_voice({ 100, 2000 });
+        const auto index = source->add_tap({ 100, 2000 });
         ASSERT_TRUE(index);
-        const auto& voice = source->voices[*index];
-        EXPECT_DOUBLE_EQ(voice.setting.level, 0.5);
-        EXPECT_DOUBLE_EQ(*voice.velocity, 2.0 * k_rate);
-        EXPECT_TRUE(voice.setting.loop);
-        EXPECT_TRUE(source->voice_routed(0, 0));
-        EXPECT_FALSE(source->voice_routed(0, 1));
-        EXPECT_FALSE(source->voice_sounding(0));
+        const auto& tap = source->taps[*index];
+        EXPECT_DOUBLE_EQ(tap.setting.level, 0.5);
+        EXPECT_DOUBLE_EQ(*tap.velocity, 2.0 * k_rate);
+        EXPECT_TRUE(tap.setting.loop);
+        EXPECT_TRUE(source->tap_routed(0, 0));
+        EXPECT_FALSE(source->tap_routed(0, 1));
+        EXPECT_FALSE(source->tap_sounding(0));
 
         source->open_output = nullptr;
         source->samplers.clear();
-        source->voices.clear();
-        EXPECT_FALSE(source->add_voice({ 0, 100 }));
+        source->taps.clear();
+        EXPECT_FALSE(source->add_tap({ 0, 100 }));
     }
 
-    TEST_F(AudioVoiceTest, APlayedVoiceSoundsItsStretchFromTheStartAndAgainOnRestart)
+    TEST_F(AudioTapTest, APlayedTapSoundsItsStretchFromTheStartAndAgainOnRestart)
     {
-        source->add_voice({ 1000, 5000 });
-        source->play_voice(0);
+        source->add_tap({ 1000, 5000 });
+        source->play_tap(0);
         tick();
         ASSERT_EQ(heard[0].size(), block);
         EXPECT_NEAR(heard[0].front(), ramp(1000), 1.0e-6);
@@ -179,120 +179,120 @@ namespace {
 
         tick();
         EXPECT_NEAR(heard[0].front(), ramp(1000 + block), 1.0e-6);
-        source->play_voice(0);
+        source->play_tap(0);
         tick();
         EXPECT_NEAR(heard[0].front(), ramp(1000), 1.0e-6);
 
-        source->stop_voice(0);
-        EXPECT_FALSE(source->voice_sounding(0));
+        source->stop_tap(0);
+        EXPECT_FALSE(source->tap_sounding(0));
     }
 
-    TEST_F(AudioVoiceTest, AVoiceWithoutLoopEndsAndOneWithItGoesOn)
+    TEST_F(AudioTapTest, ATapWithoutLoopEndsAndOneWithItGoesOn)
     {
-        source->add_voice({ 0, 2 * block });
-        source->add_voice({ 0, 2 * block });
-        source->loop_voice(0, false);
-        source->play_voice(0);
-        source->play_voice(1);
+        source->add_tap({ 0, 2 * block });
+        source->add_tap({ 0, 2 * block });
+        source->loop_tap(0, false);
+        source->play_tap(0);
+        source->play_tap(1);
         tick(5);
-        EXPECT_FALSE(source->voice_sounding(0));
-        EXPECT_TRUE(source->voice_sounding(1));
+        EXPECT_FALSE(source->tap_sounding(0));
+        EXPECT_TRUE(source->tap_sounding(1));
     }
 
-    TEST_F(AudioVoiceTest, ReversingTurnsASoundingVoiceRoundWhereItIs)
+    TEST_F(AudioTapTest, ReversingTurnsASoundingTapRoundWhereItIs)
     {
-        source->add_voice({ 0, k_length });
-        source->play_voice(0);
+        source->add_tap({ 0, k_length });
+        source->play_tap(0);
         tick(4);
-        const auto before = source->voice_position(0).value();
+        const auto before = source->tap_position(0).value();
 
-        source->reverse_voice(0, true);
+        source->reverse_tap(0, true);
         tick(2);
-        EXPECT_LT(source->voice_position(0).value(), before);
+        EXPECT_LT(source->tap_position(0).value(), before);
         EXPECT_GT(heard[0].front(), heard[0].back());
     }
 
-    TEST_F(AudioVoiceTest, MovingAStretchIsHeardFromTheNextBlock)
+    TEST_F(AudioTapTest, MovingAStretchIsHeardFromTheNextBlock)
     {
-        source->add_voice({ 0, 4 * block });
-        source->play_voice(0);
+        source->add_tap({ 0, 4 * block });
+        source->play_tap(0);
         tick();
-        source->place_voice(0, { 4000, 4000 + 4 * block });
+        source->place_tap(0, { 4000, 4000 + 4 * block });
         tick();
         EXPECT_GE(heard[0].front(), ramp(4000) - 1.0e-6);
-        EXPECT_DOUBLE_EQ(source->voices[0].range->x, 4000.0);
+        EXPECT_DOUBLE_EQ(source->taps[0].range->x, 4000.0);
     }
 
-    TEST_F(AudioVoiceTest, ASoundingVoiceIsHeardOnAnOutputAddedToIt)
+    TEST_F(AudioTapTest, ASoundingTapIsHeardOnAnOutputAddedToIt)
     {
-        source->add_voice({ 1000, 7000 });
-        source->play_voice(0);
+        source->add_tap({ 1000, 7000 });
+        source->play_tap(0);
         tick(2);
 
-        source->route_voice(0, 1, true);
-        EXPECT_TRUE(source->voice_routed(0, 1));
+        source->route_tap(0, 1, true);
+        EXPECT_TRUE(source->tap_routed(0, 1));
         tick(2);
         EXPECT_GT(loudest(1), 0.0);
         EXPECT_EQ(heard[0], heard[1]);
 
-        source->route_voice(0, 0, false);
+        source->route_tap(0, 0, false);
         tick(2);
         EXPECT_DOUBLE_EQ(loudest(0), 0.0);
         EXPECT_GT(loudest(1), 0.0);
     }
 
-    TEST_F(AudioVoiceTest, RemovingAVoiceFreesItsSlotAndLeavesTheOthersTheirIds)
+    TEST_F(AudioTapTest, RemovingATapFreesItsSlotAndLeavesTheOthersTheirIds)
     {
-        source->add_voice({ 0, 1000 });
-        source->add_voice({ 0, 1000 });
-        const auto second = source->voices[1].id;
-        source->mapped = source->voices[0].id;
+        source->add_tap({ 0, 1000 });
+        source->add_tap({ 0, 1000 });
+        const auto second = source->taps[1].id;
+        source->mapped = source->taps[0].id;
 
-        source->remove_voice(0);
+        source->remove_tap(0);
         EXPECT_FALSE(source->mapped);
-        ASSERT_EQ(source->voices.size(), 1U);
-        EXPECT_EQ(source->voices[0].id, second);
+        ASSERT_EQ(source->taps.size(), 1U);
+        EXPECT_EQ(source->taps[0].id, second);
 
-        source->add_voice({ 0, 1000 });
-        EXPECT_EQ(source->voices[1].seats[0].slot, 0U);
-        EXPECT_NE(source->voices[1].id, second);
-        EXPECT_EQ(source->voice_of(second), 0U);
+        source->add_tap({ 0, 1000 });
+        EXPECT_EQ(source->taps[1].seats[0].slot, 0U);
+        EXPECT_NE(source->taps[1].id, second);
+        EXPECT_EQ(source->tap_of(second), 0U);
     }
 
-    TEST_F(AudioVoiceTest, ACurveIsReadInPlaceOfTheVelocityAndSaysHowFarItHasGot)
+    TEST_F(AudioTapTest, ACurveIsReadInPlaceOfTheVelocityAndSaysHowFarItHasGot)
     {
-        source->add_voice({ 0, k_length });
-        source->play_voice(0);
+        source->add_tap({ 0, k_length });
+        source->play_tap(0);
         tick();
-        EXPECT_FALSE(source->voice_elapsed(0));
+        EXPECT_FALSE(source->tap_elapsed(0));
 
         auto curve = TimeCurve::of(TimeShape::Freeze, 1.0);
-        source->set_voice_curve(0, curve);
+        source->set_tap_curve(0, curve);
         tick(2);
-        EXPECT_TRUE(source->voice_sounding(0));
+        EXPECT_TRUE(source->tap_sounding(0));
         EXPECT_NEAR(heard[0].front(), ramp(k_length / 2), 1.0e-3);
         EXPECT_NEAR(heard[0].back(), heard[0].front(), 1.0e-9);
-        EXPECT_NEAR(source->voice_elapsed(0).value(), static_cast<double>(2 * block) / k_rate, 1.0e-9);
+        EXPECT_NEAR(source->tap_elapsed(0).value(), static_cast<double>(2 * block) / k_rate, 1.0e-9);
 
-        source->reverse_voice(0, true);
+        source->reverse_tap(0, true);
         tick();
         EXPECT_NEAR(heard[0].front(), ramp(k_length / 2), 1.0e-3);
 
-        source->set_voice_curve(0, std::nullopt);
+        source->set_tap_curve(0, std::nullopt);
         tick();
         EXPECT_GT(heard[0].front(), heard[0].back());
     }
 
-    TEST_F(AudioVoiceTest, ACyclingCurveStartsAgainEveryLength)
+    TEST_F(AudioTapTest, ACyclingCurveStartsAgainEveryLength)
     {
-        source->add_voice({ 0, k_length });
+        source->add_tap({ 0, k_length });
         const double seconds = static_cast<double>(2 * block) / k_rate;
-        source->set_voice_curve(0, TimeCurve::of(TimeShape::Linear, 0.05));
-        auto curve = source->voices[0].curve.value();
+        source->set_tap_curve(0, TimeCurve::of(TimeShape::Linear, 0.05));
+        auto curve = source->taps[0].curve.value();
         curve.seconds = seconds;
         curve.cycle = true;
-        source->set_voice_curve(0, curve);
-        source->play_voice(0);
+        source->set_tap_curve(0, curve);
+        source->play_tap(0);
 
         tick();
         const auto first = heard[0];
@@ -301,21 +301,21 @@ namespace {
         EXPECT_NEAR(heard[0].back(), first.back(), 1.0e-6);
     }
 
-    TEST_F(AudioVoiceTest, TheMapSubjectReadsAndWritesOneVoiceUntilItIsGone)
+    TEST_F(AudioTapTest, TheMapSubjectReadsAndWritesOneTapUntilItIsGone)
     {
-        source->add_voice({ 100, 4900 });
-        const auto subject = source->voice_map(source->voices[0].id);
+        source->add_tap({ 100, 4900 });
+        const auto subject = source->tap_map(source->taps[0].id);
         EXPECT_FALSE(subject.read());
         EXPECT_EQ(subject.range(), (std::pair<uint64_t, uint64_t> { 100, 4900 }));
         EXPECT_DOUBLE_EQ(subject.per_second, k_rate);
 
         subject.write(TimeCurve::of(TimeShape::PingPong, 0.5));
-        ASSERT_TRUE(source->voices[0].curve);
-        EXPECT_EQ(subject.read(), source->voices[0].curve);
+        ASSERT_TRUE(source->taps[0].curve);
+        EXPECT_EQ(subject.read(), source->taps[0].curve);
         const auto [low, high] = subject.side(4000, 4100);
         EXPECT_LE(low, high);
 
-        source->remove_voice(0);
+        source->remove_tap(0);
         EXPECT_FALSE(subject.range());
         EXPECT_FALSE(subject.read());
         EXPECT_FALSE(subject.elapsed());

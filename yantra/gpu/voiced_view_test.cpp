@@ -25,7 +25,7 @@ namespace {
     using Source = std::shared_ptr<Yantra::Common::AudioSource>;
     using Lane = Yantra::Common::AudioLane;
     using Part = Yantra::Common::AudioPart;
-    using Voice = Yantra::Common::VoicePart;
+    using Tap = Yantra::Common::TapPart;
     using Map = Yantra::Common::TimeMapPart;
     using Shape = Yantra::Common::TimeShape;
 
@@ -261,27 +261,27 @@ namespace {
     TEST_F(VoicedViewTest, APartThatIsNotShownHasNoArea)
     {
         open();
-        EXPECT_FALSE(area(take, Voice::Play, size_t { 0 }));
+        EXPECT_FALSE(area(take, Tap::Play, size_t { 0 }));
         EXPECT_FALSE(voiced->view(take)->output_area(0, 0));
         EXPECT_FALSE(area(take, Map::Graph));
         EXPECT_FALSE(area(take, Shape::Linear));
 
-        click(Part::AddVoice);
-        EXPECT_TRUE(area(take, Voice::Play, size_t { 0 }));
-        EXPECT_FALSE(area(take, Voice::Play, size_t { 1 }));
+        click(Part::AddTap);
+        EXPECT_TRUE(area(take, Tap::Play, size_t { 0 }));
+        EXPECT_FALSE(area(take, Tap::Play, size_t { 1 }));
         EXPECT_FALSE(voiced->view(take)->output_area(1, 0));
         EXPECT_FALSE(voiced->view(take)->output_area(0, take->outputs));
         EXPECT_FALSE(area(take, Map::Graph));
 
         const auto box = voiced->view(take)->output_area(0, 0);
         ASSERT_TRUE(box);
-        ASSERT_TRUE(take->voice_routed(0, 0));
+        ASSERT_TRUE(take->tap_routed(0, 0));
         const std::pair<double, double> middle {
             (box->center().x + 1.0) * 0.5 * k_wide, (1.0 - box->center().y) * 0.5 * k_tall
         };
         drag(middle, middle, IO::MouseButtons::Left);
         frames.tick(3);
-        EXPECT_FALSE(take->voice_routed(0, 0));
+        EXPECT_FALSE(take->tap_routed(0, 0));
     }
 
     TEST_F(VoicedViewTest, TheRightButtonSelectsAndTheLeftOneDoesNot)
@@ -1582,77 +1582,77 @@ namespace {
         EXPECT_NEAR(static_cast<double>(voiced->shown().second - voiced->shown().first), static_cast<double>(k_frames), 0.05 * k_frames);
     }
 
-    TEST_F(VoicedViewTest, AVoiceIsMadeFromTheSelectionAndShapedByItsBar)
+    TEST_F(VoicedViewTest, ATapIsMadeFromTheSelectionAndShapedByItsBar)
     {
         open();
         const auto source = take;
         voiced->select(12000, 24000);
-        click(Part::AddVoice);
-        ASSERT_EQ(source->voices.size(), 1U);
-        EXPECT_EQ(source->voices[0].setting.start_frame, 12000U);
-        EXPECT_EQ(source->voices[0].setting.end_frame, 24000U);
+        click(Part::AddTap);
+        ASSERT_EQ(source->taps.size(), 1U);
+        EXPECT_EQ(source->taps[0].setting.start_frame, 12000U);
+        EXPECT_EQ(source->taps[0].setting.end_frame, 24000U);
 
-        drag(over(area(take, Voice::Bar, size_t { 0 }), 18000), over(area(take, Voice::Bar, size_t { 0 }), 24000), IO::MouseButtons::Left);
-        EXPECT_NEAR(static_cast<double>(source->voices[0].setting.start_frame), 18000.0, 200.0);
-        EXPECT_EQ(source->voices[0].setting.end_frame - source->voices[0].setting.start_frame, 12000U);
+        drag(over(area(take, Tap::Bar, size_t { 0 }), 18000), over(area(take, Tap::Bar, size_t { 0 }), 24000), IO::MouseButtons::Left);
+        EXPECT_NEAR(static_cast<double>(source->taps[0].setting.start_frame), 18000.0, 200.0);
+        EXPECT_EQ(source->taps[0].setting.end_frame - source->taps[0].setting.start_frame, 12000U);
 
-        const auto end = source->voices[0].setting.end_frame;
-        drag(over(area(take, Voice::Bar, size_t { 0 }), end), over(area(take, Voice::Bar, size_t { 0 }), 40000), IO::MouseButtons::Left);
-        EXPECT_NEAR(static_cast<double>(source->voices[0].setting.end_frame), 40000.0, 200.0);
-        EXPECT_NEAR(static_cast<double>(source->voices[0].setting.start_frame), 18000.0, 200.0);
+        const auto end = source->taps[0].setting.end_frame;
+        drag(over(area(take, Tap::Bar, size_t { 0 }), end), over(area(take, Tap::Bar, size_t { 0 }), 40000), IO::MouseButtons::Left);
+        EXPECT_NEAR(static_cast<double>(source->taps[0].setting.end_frame), 40000.0, 200.0);
+        EXPECT_NEAR(static_cast<double>(source->taps[0].setting.start_frame), 18000.0, 200.0);
     }
 
-    TEST_F(VoicedViewTest, AVoicePlaysLoopsAndIsRemovedFromItsRow)
+    TEST_F(VoicedViewTest, ATapPlaysLoopsAndIsRemovedFromItsRow)
     {
         open();
         const auto source = take;
-        click(Part::AddVoice);
-        click(Part::AddVoice);
-        ASSERT_EQ(source->voices.size(), 2U);
-        EXPECT_FALSE(source->voice_sounding(0));
+        click(Part::AddTap);
+        click(Part::AddTap);
+        ASSERT_EQ(source->taps.size(), 2U);
+        EXPECT_FALSE(source->tap_sounding(0));
 
-        click(Voice::Play, size_t { 0 });
-        EXPECT_TRUE(source->voice_sounding(0));
-        EXPECT_FALSE(source->voice_sounding(1));
-        click(Voice::Loop, size_t { 0 });
-        EXPECT_FALSE(source->voices[0].setting.loop);
+        click(Tap::Play, size_t { 0 });
+        EXPECT_TRUE(source->tap_sounding(0));
+        EXPECT_FALSE(source->tap_sounding(1));
+        click(Tap::Loop, size_t { 0 });
+        EXPECT_FALSE(source->taps[0].setting.loop);
 
-        click(Part::PlayVoices);
-        EXPECT_FALSE(source->voice_sounding(0));
-        click(Part::PlayVoices);
-        EXPECT_TRUE(source->voice_sounding(0));
-        EXPECT_TRUE(source->voice_sounding(1));
+        click(Part::PlayTaps);
+        EXPECT_FALSE(source->tap_sounding(0));
+        click(Part::PlayTaps);
+        EXPECT_TRUE(source->tap_sounding(0));
+        EXPECT_TRUE(source->tap_sounding(1));
 
         voiced->set_editing(take, false);
         frames.tick(3);
-        EXPECT_TRUE(source->voice_sounding(1));
+        EXPECT_TRUE(source->tap_sounding(1));
         voiced->stop_all();
-        EXPECT_FALSE(source->voice_sounding(1));
+        EXPECT_FALSE(source->tap_sounding(1));
 
-        click(Voice::Remove, size_t { 0 });
-        ASSERT_EQ(source->voices.size(), 1U);
-        EXPECT_TRUE(source->voices[0].setting.loop);
-        click(Part::AddVoice);
-        EXPECT_EQ(source->voices.size(), 2U);
-        EXPECT_NE(source->voices[0].seats[0].slot, source->voices[1].seats[0].slot);
+        click(Tap::Remove, size_t { 0 });
+        ASSERT_EQ(source->taps.size(), 1U);
+        EXPECT_TRUE(source->taps[0].setting.loop);
+        click(Part::AddTap);
+        EXPECT_EQ(source->taps.size(), 2U);
+        EXPECT_NE(source->taps[0].seats[0].slot, source->taps[1].seats[0].slot);
     }
 
-    TEST_F(VoicedViewTest, AVoiceIsReversedAndItsTimeMapChosenAndShapedInItsDrawer)
+    TEST_F(VoicedViewTest, ATapIsReversedAndItsTimeMapChosenAndShapedInItsDrawer)
     {
         open();
         const auto source = take;
-        click(Part::AddVoice);
-        click(Voice::Reverse, size_t { 0 });
-        EXPECT_TRUE(source->voices[0].setting.backward);
-        EXPECT_LT(*source->voices[0].velocity, 0.0);
+        click(Part::AddTap);
+        click(Tap::Reverse, size_t { 0 });
+        EXPECT_TRUE(source->taps[0].setting.backward);
+        EXPECT_LT(*source->taps[0].velocity, 0.0);
 
-        click(Voice::Map, size_t { 0 });
+        click(Tap::Map, size_t { 0 });
         ASSERT_TRUE(area(take, Map::Graph));
-        EXPECT_FALSE(source->voices[0].curve);
+        EXPECT_FALSE(source->taps[0].curve);
         click(Shape::Linear);
-        ASSERT_TRUE(source->voices[0].curve);
-        EXPECT_EQ(source->voices[0].curve->shape, Yantra::Common::TimeShape::Linear);
-        EXPECT_NEAR(source->voices[0].curve->seconds, 1.0, 1.0e-6);
+        ASSERT_TRUE(source->taps[0].curve);
+        EXPECT_EQ(source->taps[0].curve->shape, Yantra::Common::TimeShape::Linear);
+        EXPECT_NEAR(source->taps[0].curve->seconds, 1.0, 1.0e-6);
 
         const auto graph = area(take, Map::Graph).value();
         const auto pixel = [](glm::vec2 at) {
@@ -1660,23 +1660,23 @@ namespace {
         };
         drag(pixel(graph.max), pixel({ graph.min.x + graph.width() * 0.5F, graph.min.y + graph.height() * 0.5F }), IO::MouseButtons::Left);
         frames.tick(3);
-        EXPECT_NEAR(source->voices[0].curve->points[1].x, 0.5F, 0.02F);
-        EXPECT_NEAR(source->voices[0].curve->points[1].y, 0.5F, 0.02F);
+        EXPECT_NEAR(source->taps[0].curve->points[1].x, 0.5F, 0.02F);
+        EXPECT_NEAR(source->taps[0].curve->points[1].y, 0.5F, 0.02F);
 
         click(Map::Longer);
-        EXPECT_NEAR(source->voices[0].curve->seconds, 1.25, 1.0e-6);
+        EXPECT_NEAR(source->taps[0].curve->seconds, 1.25, 1.0e-6);
         click(Shape::Points);
-        EXPECT_EQ(source->voices[0].curve->points.size(), 5U);
+        EXPECT_EQ(source->taps[0].curve->points.size(), 5U);
         click(Shape::Drawn);
-        ASSERT_EQ(source->voices[0].curve->drawn.size(), Yantra::Common::TimeCurve::k_samples);
-        EXPECT_NEAR(source->voices[0].curve->drawn.back(), 0.5F, 0.02F);
+        ASSERT_EQ(source->taps[0].curve->drawn.size(), Yantra::Common::TimeCurve::k_samples);
+        EXPECT_NEAR(source->taps[0].curve->drawn.back(), 0.5F, 0.02F);
 
-        click(Voice::Play, size_t { 0 });
-        EXPECT_TRUE(source->voice_sounding(0));
-        EXPECT_TRUE(source->voice_elapsed(0));
+        click(Tap::Play, size_t { 0 });
+        EXPECT_TRUE(source->tap_sounding(0));
+        EXPECT_TRUE(source->tap_elapsed(0));
         click(Map::Off);
-        EXPECT_FALSE(source->voices[0].curve);
-        EXPECT_TRUE(source->voice_sounding(0));
+        EXPECT_FALSE(source->taps[0].curve);
+        EXPECT_TRUE(source->tap_sounding(0));
 
         click(Map::Close);
         EXPECT_FALSE(area(take, Map::Graph));
@@ -1686,11 +1686,11 @@ namespace {
     {
         open();
         const auto source = take;
-        click(Part::AddVoice);
-        click(Voice::Map, size_t { 0 });
+        click(Part::AddTap);
+        click(Tap::Map, size_t { 0 });
         click(Shape::Points);
-        ASSERT_TRUE(source->voices[0].curve);
-        ASSERT_EQ(source->voices[0].curve->points.size(), 2U);
+        ASSERT_TRUE(source->taps[0].curve);
+        ASSERT_EQ(source->taps[0].curve->points.size(), 2U);
 
         const auto graph = area(take, Map::Graph).value();
         const auto unit = [&graph](float x, float y) {
@@ -1699,37 +1699,37 @@ namespace {
         };
         drag(unit(0.125F, 0.9F), unit(0.125F, 0.9F), IO::MouseButtons::Left);
         frames.tick(3);
-        ASSERT_EQ(source->voices[0].curve->points.size(), 3U);
-        EXPECT_NEAR(source->voices[0].curve->points[1].y, 0.9F, 0.02F);
+        ASSERT_EQ(source->taps[0].curve->points.size(), 3U);
+        EXPECT_NEAR(source->taps[0].curve->points[1].y, 0.9F, 0.02F);
 
         drag(unit(0.125F, 0.9F), unit(0.125F, 0.9F), IO::MouseButtons::Right);
         frames.tick(3);
-        EXPECT_EQ(source->voices[0].curve->points.size(), 2U);
+        EXPECT_EQ(source->taps[0].curve->points.size(), 2U);
 
         drag(unit(0.0F, 0.0F), unit(0.0F, 0.0F), IO::MouseButtons::Right);
         frames.tick(3);
-        EXPECT_EQ(source->voices[0].curve->points.size(), 2U);
+        EXPECT_EQ(source->taps[0].curve->points.size(), 2U);
 
-        EXPECT_FALSE(source->voices[0].curve->smooth);
+        EXPECT_FALSE(source->taps[0].curve->smooth);
         click(Map::Smooth);
-        EXPECT_TRUE(source->voices[0].curve->smooth);
-        EXPECT_TRUE(source->voices[0].curve->cycle);
+        EXPECT_TRUE(source->taps[0].curve->smooth);
+        EXPECT_TRUE(source->taps[0].curve->cycle);
         click(Map::After);
-        EXPECT_FALSE(source->voices[0].curve->cycle);
+        EXPECT_FALSE(source->taps[0].curve->cycle);
         click(Map::Shorter);
-        EXPECT_LT(source->voices[0].curve->seconds, 1.0);
+        EXPECT_LT(source->taps[0].curve->seconds, 1.0);
         click(Map::Natural);
-        EXPECT_NEAR(source->voices[0].curve->seconds, 1.0, 1.0e-6);
+        EXPECT_NEAR(source->taps[0].curve->seconds, 1.0, 1.0e-6);
     }
 
     TEST_F(VoicedViewTest, DrawingFreehandWritesTheStretchPassedOverOnRelease)
     {
         open();
         const auto source = take;
-        click(Part::AddVoice);
-        click(Voice::Map, size_t { 0 });
+        click(Part::AddTap);
+        click(Tap::Map, size_t { 0 });
         click(Shape::Drawn);
-        ASSERT_TRUE(source->voices[0].curve);
+        ASSERT_TRUE(source->taps[0].curve);
 
         const auto graph = area(take, Map::Graph).value();
         const auto unit = [&graph](float x, float y) {
@@ -1739,7 +1739,7 @@ namespace {
         drag(unit(0.25F, 0.9F), unit(0.75F, 0.9F), IO::MouseButtons::Left);
         frames.tick(3);
 
-        const auto& drawn = source->voices[0].curve->drawn;
+        const auto& drawn = source->taps[0].curve->drawn;
         const auto at = [&drawn](double along) { return drawn[static_cast<size_t>(along * static_cast<double>(drawn.size() - 1))]; };
         EXPECT_NEAR(at(0.5), 0.9F, 0.02F);
         EXPECT_NEAR(at(0.1), 0.1F, 0.02F);
@@ -1750,30 +1750,30 @@ namespace {
     {
         open();
         const auto source = take;
-        click(Part::AddVoice);
+        click(Part::AddTap);
         const auto before = area(take, Lane::Waveform)->height();
-        click(Voice::Map, size_t { 0 });
+        click(Tap::Map, size_t { 0 });
         EXPECT_LT(area(take, Lane::Waveform)->height(), before);
         EXPECT_LE(area(take, Map::Graph)->max.y, area(take, Lane::Regions)->min.y);
 
         voiced->set_editing(take, false);
         frames.tick(3);
         EXPECT_TRUE(area(take, Map::Graph));
-        EXPECT_EQ(source->mapped, source->voices[0].id);
+        EXPECT_EQ(source->mapped, source->taps[0].id);
 
-        click(Voice::Map, size_t { 0 });
+        click(Tap::Map, size_t { 0 });
         EXPECT_FALSE(area(take, Map::Graph));
         EXPECT_FALSE(source->mapped);
     }
 
-    TEST_F(VoicedViewTest, ThePlayButtonAuditionsWithoutTouchingTheVoices)
+    TEST_F(VoicedViewTest, ThePlayButtonAuditionsWithoutTouchingTheTaps)
     {
         open();
         const auto source = take;
-        click(Part::AddVoice);
+        click(Part::AddTap);
         click(Part::Play);
         EXPECT_TRUE(voiced->playing());
-        EXPECT_FALSE(source->voice_sounding(0));
+        EXPECT_FALSE(source->tap_sounding(0));
         click(Part::Play);
         EXPECT_FALSE(voiced->playing());
     }
