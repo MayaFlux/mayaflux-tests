@@ -1,6 +1,9 @@
 #include "../../support/forma_rig.hpp"
+#include "../../io/ffmpeg/ffmpeg_fixture.hpp"
 #include "../../support/test_metadata.hpp"
 
+#include "MayaFlux/Core/GlobalStreamInfo.hpp"
+#include "MayaFlux/IO/IOManager.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
@@ -45,6 +48,11 @@ namespace {
         void TearDown() override
         {
             voiced.reset();
+            io.reset();
+            if (!render_root.empty()) {
+                std::error_code ignored;
+                std::filesystem::remove_all(render_root, ignored);
+            }
             FormaRigTest::TearDown();
             if (!IsSkipped()) {
                 Portal::Graphics::get_compute_press().shutdown();
@@ -112,8 +120,27 @@ namespace {
         static constexpr uint64_t k_band_first = 56;
         static constexpr uint64_t k_band_end = 73;
 
+        /** The workflow again, with an IOManager to write files with and a scratch directory for them. */
+        std::shared_ptr<IO::IOManager> with_io()
+        {
+            voiced.reset();
+            render_root = std::filesystem::temp_directory_path() / "mayaflux_voiced_render";
+            std::error_code ignored;
+            std::filesystem::remove_all(render_root, ignored);
+            std::filesystem::create_directories(render_root);
+            io = std::make_shared<IO::IOManager>(stream_info, 60, buffer_manager, frames.scheduler);
+            options.io = io;
+            voiced = std::make_unique<VoicedWorkflow>(frames.scheduler, buffer_manager, options);
+            return io;
+        }
+
+        [[nodiscard]] std::string render_path(const std::string& name) const { return (render_root / name).string(); }
+
         Yantra::Voiced::VoicedOptions options;
         std::unique_ptr<VoicedWorkflow> voiced;
+        Core::GlobalStreamInfo stream_info;
+        std::shared_ptr<IO::IOManager> io;
+        std::filesystem::path render_root;
     };
 
     TEST_F(VoicedCodeTest, ItHoldsMarksAndPlaysWithNoViewAndNoForma)
@@ -1232,6 +1259,436 @@ namespace {
         EXPECT_DOUBLE_EQ(heard[199], 0.125);
         ASSERT_EQ(made->groups.front()->regions.size(), 3U);
         EXPECT_EQ(made->groups.front()->regions[2].start_coordinates[0], 150U);
+    }
+
+    TEST(RenderNameTest, TheNameIsTheStemThenWhatItIsForThenTheExtensionAndStaysInItsDirectory)
+    {
+        using Yantra::Common::render_name;
+        EXPECT_EQ(render_name("dir/take.wav", "region 1", 0), "dir/take region 1.wav");
+        EXPECT_EQ(render_name("a.flac", "", 2), "a 3.flac") << "with nothing to say what it is for, its place counting from 1";
+        EXPECT_EQ(render_name("dir/take.wav", "a/b", 0), "dir/take a/b.wav") << "the writer's to resolve, not corrected here";
+        EXPECT_EQ(render_name("take", "x", 0), "take x");
+    }
+
+    TEST_F(VoicedCodeTest, AVoiceIsRenderedAsItPlaysAtItsSpeedItsDirectionItsLevelAndItsLoop)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        ASSERT_NE(take, nullptr);
+        const auto voice = take->add_voice({ 1000, 1500 });
+        ASSERT_TRUE(voice.has_value());
+        take->loop_voice(*voice, false);
+
+        const auto once = take->render_voice(*voice);
+        ASSERT_TRUE(once.has_value());
+        ASSERT_EQ(once->size(), 1U) << "a channel for the one output it is routed to";
+        const auto& heard = once->front();
+        EXPECT_GE(heard.size(), 500U);
+        EXPECT_LT(heard.size(), 500U + 64U) << "it ends on a block, so at most one block of silence follows";
+        EXPECT_NEAR(heard[0], step(1000), 1e-9);
+        EXPECT_NEAR(heard[250], step(1250), 1e-9);
+        EXPECT_NEAR(heard[499], step(1499), 1e-9);
+        EXPECT_EQ(take->render_voice(*voice), once) << "again gives the same, and nothing is played";
+        EXPECT_FALSE(take->voice_sounding(*voice));
+
+        *take->voices[*voice].velocity = 2.0 * k_rate;
+        const auto fast = take->render_voice(*voice);
+        ASSERT_TRUE(fast.has_value());
+        EXPECT_LT(fast->front().size(), 250U + 64U) << "twice as fast takes half as long";
+        EXPECT_NEAR(fast->front()[100], step(1200), 1e-9) << "and reads every second frame";
+
+        *take->voices[*voice].velocity = -k_rate;
+        take->voices[*voice].setting.backward = true;
+        const auto back = take->render_voice(*voice);
+        ASSERT_TRUE(back.has_value());
+        EXPECT_NEAR(back->front()[0], step(1499), 1e-9) << "from the end of the stretch";
+        EXPECT_NEAR(back->front()[10], step(1489), 1e-9);
+
+        take->voices[*voice].setting.backward = false;
+        *take->voices[*voice].velocity = k_rate;
+        take->voices[*voice].setting.level = 0.5;
+        const auto quiet = take->render_voice(*voice);
+        ASSERT_TRUE(quiet.has_value());
+        EXPECT_NEAR(quiet->front()[250], 0.5 * step(1250), 1e-9);
+    }
+
+    TEST_F(VoicedCodeTest, ALoopingVoiceGoesRoundAsManyTimesAsAskedAndAPassOfNoneIsOne)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const auto voice = take->add_voice({ 1000, 1500 });
+        ASSERT_TRUE(voice.has_value());
+
+        const auto thrice = take->render_voice(*voice, 3);
+        ASSERT_TRUE(thrice.has_value());
+        const auto& heard = thrice->front();
+        EXPECT_GE(heard.size(), 1500U);
+        EXPECT_LT(heard.size(), 1500U + 64U);
+        EXPECT_NEAR(heard[500], step(1000), 1e-9) << "the second pass starts over";
+        EXPECT_NEAR(heard[1250], step(1250), 1e-9) << "and the third";
+
+        const auto none = take->render_voice(*voice, 0);
+        ASSERT_TRUE(none.has_value());
+        EXPECT_LT(none->front().size(), 500U + 64U) << "no passes is the one";
+    }
+
+    TEST_F(VoicedCodeTest, AVoiceReadAlongATimeMapIsRenderedAlongItForTheSecondsItLasts)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const auto voice = take->add_voice({ 1000, 1500 });
+        ASSERT_TRUE(voice.has_value());
+        take->set_voice_curve(*voice, Yantra::Common::TimeCurve::of(Yantra::Common::TimeShape::Linear, 0.5));
+
+        const auto rendered = take->render_voice(*voice);
+        ASSERT_TRUE(rendered.has_value());
+        const auto& heard = rendered->front();
+        EXPECT_GE(heard.size(), 24000U) << "half a second, the whole range read over it";
+        EXPECT_LT(heard.size(), 24000U + 128U);
+        EXPECT_NEAR(heard[12000], step(1249), 5e-4) << "a quarter of a second in, halfway through the range";
+        EXPECT_LT(heard[100], heard[20000]) << "the ramp rises as the map moves up";
+    }
+
+    TEST_F(VoicedCodeTest, ARenderOfAVoiceThatIsNotThereOrHasNoOutputIsNothingAndLeavesNoSlotHeld)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        EXPECT_FALSE(take->render_voice(0).has_value()) << "no voice yet";
+        const auto voice = take->add_voice({ 1000, 1500 });
+        ASSERT_TRUE(voice.has_value());
+        EXPECT_FALSE(take->render_voice(*voice + 1).has_value());
+
+        const uint32_t before = take->stream->allocate_dynamic_slot();
+        take->stream->release_dynamic_slot(before);
+        static_cast<void>(take->render_voice(*voice));
+        const uint32_t after = take->stream->allocate_dynamic_slot();
+        take->stream->release_dynamic_slot(after);
+        EXPECT_EQ(before, after) << "the slot it read through is given back";
+
+        take->voices[*voice].seats.clear();
+        EXPECT_FALSE(take->render_voice(*voice).has_value());
+    }
+
+    /** Puts the seats back when it goes, so a test that gave a voice others leaves it where the workflow can stop it. */
+    struct SeatsKept {
+        explicit SeatsKept(std::vector<Yantra::Common::AudioVoice::Seat>& of)
+            : target(of)
+            , seats(of)
+        {
+        }
+        ~SeatsKept() { target = seats; }
+        SeatsKept(const SeatsKept&) = delete;
+        SeatsKept& operator=(const SeatsKept&) = delete;
+
+        std::vector<Yantra::Common::AudioVoice::Seat>& target;
+        std::vector<Yantra::Common::AudioVoice::Seat> seats;
+    };
+
+    TEST_F(VoicedCodeTest, AVoiceRenderKeepsEachChannelOnTheOutputItSoundsOnAndLeavesTheOthersSilent)
+    {
+        const auto take = voiced->add(ramp(2), "take");
+        const auto voice = take->add_voice({ 1000, 1500 });
+        ASSERT_TRUE(voice.has_value());
+        take->loop_voice(*voice, false);
+        const SeatsKept kept { take->voices[*voice].seats };
+
+        const auto left = take->render_voice(*voice);
+        ASSERT_TRUE(left.has_value());
+        ASSERT_EQ(left->size(), 1U) << "routed to the first output alone";
+        EXPECT_NEAR(left->front()[250], step(1250), 1e-9);
+
+        take->voices[*voice].seats = { { .output = 1, .slot = 0 } };
+        const auto right = take->render_voice(*voice);
+        ASSERT_TRUE(right.has_value());
+        ASSERT_EQ(right->size(), 2U) << "routed to the second output alone is still two channels wide";
+        EXPECT_TRUE(std::ranges::all_of((*right)[0], [](double value) { return value == 0.0; })) << "the first output is silent";
+        EXPECT_NEAR((*right)[1][250], -step(1250), 1e-9) << "and the second has the second channel of the stream";
+        EXPECT_EQ((*right)[0].size(), (*right)[1].size());
+
+        take->voices[*voice].seats = { { .output = 0, .slot = 0 }, { .output = 1, .slot = 1 } };
+        const auto both = take->render_voice(*voice);
+        ASSERT_TRUE(both.has_value());
+        ASSERT_EQ(both->size(), 2U);
+        EXPECT_NEAR((*both)[0][250], step(1250), 1e-9);
+        EXPECT_NEAR((*both)[1][250], -step(1250), 1e-9);
+
+        take->voices[*voice].seats = { { .output = 1, .slot = 0 }, { .output = 0, .slot = 1 } };
+        const auto swapped = take->render_voice(*voice);
+        ASSERT_TRUE(swapped.has_value());
+        EXPECT_NEAR((*swapped)[0][250], step(1250), 1e-9) << "by output and not by the order the seats were made";
+        EXPECT_NEAR((*swapped)[1][250], -step(1250), 1e-9);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, VoicedCodeTest, VoicesOnDifferentOutputsAreJoinedAsWideAsTheWidestWithSilenceWhereTheyAreNot,
+        (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration,
+            ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan,
+                ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+    {
+        const auto manager = with_io();
+        const auto take = voiced->add(ramp(2), "take");
+        const auto first = take->add_voice({ 1000, 2000 });
+        const auto second = take->add_voice({ 3000, 4000 });
+        ASSERT_TRUE(first.has_value());
+        ASSERT_TRUE(second.has_value());
+        take->loop_voice(*first, false);
+        take->loop_voice(*second, false);
+        const SeatsKept kept { take->voices[*second].seats };
+        take->voices[*second].seats = { { .output = 1, .slot = 0 } };
+
+        Yantra::Common::SoundRenderConfig config { .path = render_path("joined.wav"), .separate = false };
+        const auto files = voiced->render_voices(config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(files.size(), 1U);
+        const auto back = manager->load_audio(files.front());
+        ASSERT_NE(back, nullptr);
+        EXPECT_EQ(back->get_num_channels(), 2U) << "as wide as the voice on the second output";
+        EXPECT_GE(back->get_num_frames(), 2000U);
+
+        config.separate = true;
+        config.path = render_path("apart.wav");
+        const auto apart = voiced->render_voices(config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(apart.size(), 2U);
+        EXPECT_EQ(manager->load_audio(apart[0])->get_num_channels(), 1U);
+        EXPECT_EQ(manager->load_audio(apart[1])->get_num_channels(), 2U);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, VoicedCodeTest, RenderingVoicesWritesWhatTheyPlayAFileForEachOrOneAfterTheOtherAndLoopsOnce,
+        (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration,
+            ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan,
+                ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+    {
+        const auto manager = with_io();
+        const auto take = voiced->add(ramp(), "take");
+        const auto first = take->add_voice({ 1000, 2000 });
+        const auto second = take->add_voice({ 3000, 4500 });
+        ASSERT_TRUE(first.has_value());
+        ASSERT_TRUE(second.has_value());
+        take->loop_voice(*first, false);
+        take->loop_voice(*second, false);
+        Yantra::Common::SoundRenderConfig config { .path = render_path("voices.wav") };
+
+        const auto apart = voiced->render_voices(config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(apart.size(), 2U);
+        EXPECT_EQ(apart[0], render_path("voices voice 1.wav"));
+        EXPECT_EQ(apart[1], render_path("voices voice 2.wav"));
+        const auto one = manager->load_audio(apart[0]);
+        const auto two = manager->load_audio(apart[1]);
+        ASSERT_NE(one, nullptr);
+        ASSERT_NE(two, nullptr);
+        EXPECT_GE(one->get_num_frames(), 1000U);
+        EXPECT_LT(one->get_num_frames(), 1064U);
+        EXPECT_GE(two->get_num_frames(), 1500U);
+        EXPECT_LT(two->get_num_frames(), 1564U);
+
+        config.separate = false;
+        config.path = render_path("together.wav");
+        const auto together = voiced->render_voices(config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(together.size(), 1U);
+        ASSERT_NE(manager->load_audio(together.front()), nullptr);
+        EXPECT_GE(manager->load_audio(together.front())->get_num_frames(), 2500U);
+
+        take->loop_voice(*first, true);
+        take->loop_voice(*second, true);
+        config.separate = true;
+        config.loop_count = 2;
+        config.path = render_path("looped.wav");
+        const auto looped = voiced->render_voices(config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(looped.size(), 2U);
+        const auto twice = manager->load_audio(looped[0]);
+        ASSERT_NE(twice, nullptr);
+        EXPECT_GE(twice->get_num_frames(), 2000U);
+        EXPECT_LT(twice->get_num_frames(), 2064U) << "two passes of a thousand frames, and the file is not repeated again";
+
+        EXPECT_TRUE(voiced->render_voices(Yantra::Common::SoundRenderConfig {}).empty()) << "with no path";
+        take->voices[*first].seats.clear();
+        take->voices[*second].seats.clear();
+        EXPECT_TRUE(voiced->render_voices(config).empty()) << "voices with no output";
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, VoicedCodeTest, ARenderIsShapedEncodedAndTaggedByItsConfig,
+        (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration,
+            ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan,
+                ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+    {
+        const auto manager = with_io();
+        const auto take = voiced->add(ramp(2), "take");
+        Yantra::Common::SoundRenderConfig config { .path = render_path("shaped.wav") };
+        config.tail = 0.25;
+        config.bit_depth = 24;
+        config.tags.entries.emplace_back("title", "a title");
+        config.tags.entries.emplace_back("artist", "an artist");
+
+        const auto files = voiced->render_lanes({ take }, config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(files.size(), 1U);
+        const auto back = manager->load_audio(files.front());
+        ASSERT_NE(back, nullptr);
+        EXPECT_EQ(back->get_num_frames(), k_length + 12000U) << "the tail of a quarter second after the lane";
+        EXPECT_EQ(FFmpegFixture::codec_of(files.front()), AV_CODEC_ID_PCM_S24LE);
+        EXPECT_EQ(FFmpegFixture::tag_of(files.front(), "title"), "a title");
+        EXPECT_EQ(FFmpegFixture::tag_of(files.front(), "artist"), "an artist");
+        EXPECT_EQ(FFmpegFixture::tag_of(files.front(), "album"), "") << "what was not given is not there";
+
+        config.path = render_path("shaped.flac");
+        config.codec_id = AV_CODEC_ID_NONE;
+        config.bit_depth = 24;
+        const auto flac = voiced->render_lanes({ take }, config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(flac.size(), 1U);
+        EXPECT_EQ(FFmpegFixture::codec_of(flac.front()), AV_CODEC_ID_FLAC) << "the extension names the container and its encoder";
+    }
+
+    TEST(RenderShapeTest, ASoundIsNormalisedRepeatedFadedAndGivenATailInThatOrderAndSilenceIsLeftAlone)
+    {
+        using Yantra::Common::shape;
+        Yantra::Common::SoundRenderConfig config;
+
+        std::vector<std::vector<double>> sound { std::vector<double>(100, 0.5), std::vector<double>(100, -0.25) };
+        config.normalize = true;
+        config.peak_db = -6.0;
+        shape(sound, 100.0, config);
+        EXPECT_NEAR(sound[0][10], std::pow(10.0, -6.0 / 20.0), 1e-12) << "the largest sample of any channel lands on the peak";
+        EXPECT_NEAR(sound[1][10], -0.5 * std::pow(10.0, -6.0 / 20.0), 1e-12) << "and the channels keep their proportion";
+
+        config.normalize = false;
+        config.loop_count = 3;
+        config.fade_in = 0.1;
+        config.fade_out = 0.2;
+        config.tail = 0.5;
+        shape(sound, 100.0, config);
+        ASSERT_EQ(sound[0].size(), 350U) << "three of 100 frames and half a second of tail";
+        EXPECT_DOUBLE_EQ(sound[0][0], 0.0) << "starts from silence";
+        EXPECT_GT(sound[0][9], sound[0][1]);
+        EXPECT_NEAR(sound[0][10], std::pow(10.0, -6.0 / 20.0), 1e-12) << "after the fade in";
+        EXPECT_DOUBLE_EQ(sound[0][299], 0.0) << "the last frame of the sound itself is the end of the fade out";
+        EXPECT_DOUBLE_EQ(sound[0][300], 0.0);
+        EXPECT_DOUBLE_EQ(sound[0][349], 0.0) << "the tail";
+
+        std::vector<std::vector<double>> silent { std::vector<double>(10, 0.0) };
+        config = {};
+        config.normalize = true;
+        shape(silent, 100.0, config);
+        EXPECT_DOUBLE_EQ(silent[0][3], 0.0) << "nothing to scale, nothing divided by zero";
+
+        std::vector<std::vector<double>> none;
+        shape(none, 100.0, config);
+        EXPECT_TRUE(none.empty());
+
+        std::vector<std::vector<double>> brief { std::vector<double>(10, 1.0) };
+        config = {};
+        config.fade_in = 5.0;
+        config.fade_out = 5.0;
+        shape(brief, 100.0, config);
+        EXPECT_EQ(brief[0].size(), 10U) << "fades longer than the sound stay within it";
+    }
+
+    TEST(RenderOptionsTest, TheWriterIsGivenTheCodecDepthTagsAndABitRateInBitsNotKilobits)
+    {
+        Yantra::Common::SoundRenderConfig config;
+        config.codec_id = AV_CODEC_ID_FLAC;
+        config.bit_depth = 24;
+        config.bit_rate = 192;
+        config.tags.entries.emplace_back("title", "t");
+        const auto options = Yantra::Common::write_options(config);
+        EXPECT_EQ(options.codec_id, AV_CODEC_ID_FLAC);
+        EXPECT_EQ(options.bit_depth, 24U);
+        EXPECT_EQ(options.bit_rate, 192000);
+        ASSERT_EQ(options.tags.entries.size(), 1U);
+        EXPECT_EQ(options.tags.entries.front().second, "t");
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, VoicedCodeTest, RenderingTheRegionsOfAGroupWritesAFileForEachOrOneOfThemWhatTheyComeTo,
+        (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration,
+            ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan,
+                ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+    {
+        const auto manager = with_io();
+        const auto take = voiced->add(ramp(2), "take");
+        const auto group = group_of("g", { { 1000, 1600 }, { 3000, 3700 } });
+        Yantra::Common::SoundRenderConfig config { .path = render_path("take.wav") };
+
+        const auto each = voiced->render_regions(group, config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(each.size(), 2U);
+        EXPECT_EQ(each[0], render_path("take 1.wav"));
+        EXPECT_EQ(each[1], render_path("take 2.wav"));
+        const auto first = manager->load_audio(each[0]);
+        const auto second = manager->load_audio(each[1]);
+        ASSERT_NE(first, nullptr);
+        ASSERT_NE(second, nullptr);
+        EXPECT_EQ(first->get_num_frames(), 600U);
+        EXPECT_EQ(second->get_num_frames(), 700U);
+        EXPECT_EQ(first->get_num_channels(), 2U) << "every channel of the source";
+
+        config.separate = false;
+        config.path = render_path("joined.wav");
+        const auto joined = voiced->render_regions(group, config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(joined.size(), 1U);
+        ASSERT_NE(manager->load_audio(joined.front()), nullptr);
+        EXPECT_EQ(manager->load_audio(joined.front())->get_num_frames(), 1300U) << "what the regions come to";
+
+        const auto overlapping = group_of("o", { { 1000, 1600 }, { 1300, 1900 }, { 3000, 3700 } });
+        config.overlap_add = true;
+        config.path = render_path("summed.wav");
+        const auto summed = voiced->render_regions(overlapping, config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(summed.size(), 1U);
+        ASSERT_NE(manager->load_audio(summed.front()), nullptr);
+        EXPECT_EQ(manager->load_audio(summed.front())->get_num_frames(), 1600U)
+            << "900 frames of the two that overlap, then the 700 that follow, no gap";
+
+        EXPECT_EQ(voiced->render_regions(group, Yantra::Common::SoundRenderConfig {}).size(), 0U) << "with no path";
+        EXPECT_EQ(voiced->render_regions(nullptr, config).size(), 0U) << "with no group";
+        EXPECT_EQ(voiced->render_regions(std::make_shared<Kakshya::RegionGroup>("none"), config).size(), 0U) << "with no region";
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, VoicedCodeTest, RenderingLanesWritesTheActiveOneOrEveryOneEachOrOneAfterTheOther,
+        (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration,
+            ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan,
+                ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+    {
+        const auto manager = with_io();
+        const auto take = voiced->add(ramp(2), "take");
+        const auto other = voiced->add(ramp(2), "other");
+        Yantra::Common::SoundRenderConfig config { .path = render_path("lane.wav") };
+
+        const auto active = voiced->render_lanes({ take }, config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(active.size(), 1U) << "the lane given alone";
+        EXPECT_EQ(active.front(), render_path("lane.wav"));
+        ASSERT_NE(manager->load_audio(active.front()), nullptr);
+        EXPECT_EQ(manager->load_audio(active.front())->get_num_frames(), k_length);
+
+        const auto each = voiced->render_lanes({ take, other }, config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(each.size(), 2U);
+        EXPECT_EQ(each[0], render_path("lane take.wav"));
+        EXPECT_EQ(each[1], render_path("lane other.wav"));
+
+        config.separate = false;
+        config.path = render_path("all.wav");
+        const auto joined = voiced->render_lanes({ take, other }, config);
+        manager->wait_for_pending_saves();
+        ASSERT_EQ(joined.size(), 1U);
+        ASSERT_NE(manager->load_audio(joined.front()), nullptr);
+        EXPECT_EQ(manager->load_audio(joined.front())->get_num_frames(), 2 * k_length);
+
+        const auto mono = voiced->add(ramp(1), "mono");
+        ASSERT_NE(mono, nullptr);
+        EXPECT_TRUE(voiced->render_lanes({ take, mono }, config).empty()) << "a mono lane is not joined to stereo ones";
+        EXPECT_TRUE(voiced->render_lanes({ take }, Yantra::Common::SoundRenderConfig {}).empty()) << "with no path";
+    }
+
+    TEST_F(VoicedCodeTest, RecordingNeedsAPathAndAnIOManagerAndAnAudioBackendAndStopWithoutOneDoesNothing)
+    {
+        Yantra::Common::SoundRenderConfig config;
+        EXPECT_FALSE(voiced->record(config)) << "no path";
+        config.path = "out.wav";
+        EXPECT_FALSE(voiced->record(config)) << "no IOManager";
+        EXPECT_FALSE(voiced->recording());
+        EXPECT_NO_THROW(voiced->stop_recording());
+        EXPECT_TRUE(voiced->render_config() != nullptr);
     }
 
     TEST_F(VoicedCodeTest, PickedOperationsOnAGroupDoNothingWithoutAView)

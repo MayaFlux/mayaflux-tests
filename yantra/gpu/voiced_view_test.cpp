@@ -909,6 +909,35 @@ namespace {
         EXPECT_GT(narrower, wider) << "and gave it back";
     }
 
+    TEST_F(VoicedViewTest, TheRenderPaneShowsItsSettingsAndSharesItsPlaceWithTheOtherPanes)
+    {
+        open();
+        EXPECT_EQ(voiced->render_panel(), nullptr);
+
+        voiced->show_render(true);
+        frames.tick(3);
+        const auto panel = voiced->render_panel();
+        ASSERT_NE(panel, nullptr);
+        for (const char* part : { "row path", "row separate", "row codec", "row bit_depth", "row bit_rate" }) {
+            EXPECT_TRUE(panel->area(part)) << part;
+        }
+
+        voiced->show_stack(true);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->render_shown());
+        EXPECT_EQ(voiced->render_panel(), nullptr);
+
+        voiced->show_render(true);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->stack_shown());
+        EXPECT_NE(voiced->render_panel(), nullptr);
+        voiced->show_edit(true);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->render_shown());
+
+        EXPECT_TRUE(voiced->toolbar_area("Record")) << "the record button is in the toolbar";
+    }
+
     TEST_F(VoicedViewTest, ThePointerShowsWhatIsUnderItAndWhatAHeldShiftWouldDo)
     {
         open();

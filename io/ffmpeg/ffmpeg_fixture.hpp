@@ -2,6 +2,7 @@
 
 #include <fstream>
 
+#include "MayaFlux/IO/CodecContext/FFmpegDemuxContext.hpp"
 #include "MayaFlux/IO/CodecContext/FFmpegMuxContext.hpp"
 #include "MayaFlux/IO/CodecContext/VideoEncodeContext.hpp"
 
@@ -51,6 +52,51 @@ inline std::string noise_bytes(size_t count)
         c = static_cast<char>(state >> 24);
     }
     return out;
+}
+
+/** The value a file's container holds under a tag key, compared without case, or empty when it holds none. */
+inline std::string tag_of(const std::string& path, const std::string& key)
+{
+    IO::FFmpegDemuxContext demux;
+    if (!demux.open(path)) {
+        return {};
+    }
+    IO::FileMetadata meta;
+    demux.extract_container_metadata(meta);
+    const auto* tags = meta.get<IO::ContainerTags>();
+    if (!tags) {
+        return {};
+    }
+    for (const auto& [name, value] : tags->entries) {
+        std::string lower = name;
+        std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lower == key) {
+            return value;
+        }
+    }
+    return {};
+}
+
+/** The encoder an audio file was written with, or AV_CODEC_ID_NONE for a file with no audio. */
+inline AVCodecID codec_of(const std::string& path)
+{
+    IO::FFmpegDemuxContext demux;
+    if (!demux.open(path)) {
+        return AV_CODEC_ID_NONE;
+    }
+    const int audio = demux.find_best_stream(AVMEDIA_TYPE_AUDIO);
+    return audio < 0 ? AV_CODEC_ID_NONE : demux.get_stream(audio)->codecpar->codec_id;
+}
+
+/** The bits of each sample an audio file declares, 0 when it declares none. */
+inline int bits_of(const std::string& path)
+{
+    IO::FFmpegDemuxContext demux;
+    if (!demux.open(path)) {
+        return 0;
+    }
+    const int audio = demux.find_best_stream(AVMEDIA_TYPE_AUDIO);
+    return audio < 0 ? 0 : demux.get_stream(audio)->codecpar->bits_per_raw_sample;
 }
 
 inline void write_bytes(const std::filesystem::path& path, const std::string& bytes)

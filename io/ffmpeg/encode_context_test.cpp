@@ -215,6 +215,67 @@ TEST_F(FFmpegEncodeFileFixture, StereoRoundTripKeepsEveryFrame)
     EXPECT_EQ(demux.get_stream(audio)->codecpar->ch_layout.nb_channels, 2);
 }
 
+TEST_F(FFmpegEncodeFileFixture, AWavAskedForMoreBitsIsWrittenAsPcmOfThatDepthAndAnExplicitCodecIsKept)
+{
+    const auto write = [&](const std::string& name, AVCodecID codec, uint32_t bits) {
+        IO::FFmpegMuxContext mux;
+        EXPECT_TRUE(mux.open(path_of(name))) << mux.last_error();
+        IO::AudioEncodeContext enc;
+        EXPECT_TRUE(enc.open(mux, 8000, 1, codec, IO::SoundWriteOptions { .bit_depth = bits })) << enc.last_error();
+        EXPECT_TRUE(mux.write_header()) << mux.last_error();
+        const std::vector<double> samples(800, 0.25);
+        EXPECT_TRUE(enc.encode_frames(samples, 800, mux)) << enc.last_error();
+        EXPECT_TRUE(enc.drain(mux)) << enc.last_error();
+        enc.close();
+        mux.close();
+        return path_of(name);
+    };
+
+    EXPECT_EQ(FFmpegFixture::codec_of(write("none.wav", AV_CODEC_ID_NONE, 0)), AV_CODEC_ID_PCM_S16LE) << "no depth asked for is the container's own";
+    EXPECT_EQ(FFmpegFixture::codec_of(write("sixteen.wav", AV_CODEC_ID_NONE, 16)), AV_CODEC_ID_PCM_S16LE);
+    EXPECT_EQ(FFmpegFixture::codec_of(write("twentyfour.wav", AV_CODEC_ID_NONE, 24)), AV_CODEC_ID_PCM_S24LE);
+    EXPECT_EQ(FFmpegFixture::codec_of(write("float.wav", AV_CODEC_ID_NONE, 32)), AV_CODEC_ID_PCM_F32LE);
+    EXPECT_EQ(FFmpegFixture::codec_of(write("given.wav", AV_CODEC_ID_PCM_S32LE, 24)), AV_CODEC_ID_PCM_S32LE)
+        << "a codec that was named is not replaced by the depth";
+    EXPECT_EQ(FFmpegFixture::codec_of(write("seven.wav", AV_CODEC_ID_NONE, 7)), AV_CODEC_ID_PCM_S16LE) << "a depth that means nothing is ignored";
+}
+
+TEST_F(FFmpegEncodeFileFixture, FlacIsGivenTheBitsAskedForAndKeepsThemInTheFile)
+{
+    const auto write = [&](const std::string& name, uint32_t bits) {
+        IO::FFmpegMuxContext mux;
+        EXPECT_TRUE(mux.open(path_of(name))) << mux.last_error();
+        IO::AudioEncodeContext enc;
+        EXPECT_TRUE(enc.open(mux, 8000, 1, AV_CODEC_ID_NONE, IO::SoundWriteOptions { .bit_depth = bits })) << enc.last_error();
+        EXPECT_TRUE(mux.write_header()) << mux.last_error();
+        const std::vector<double> samples(800, 0.25);
+        EXPECT_TRUE(enc.encode_frames(samples, 800, mux)) << enc.last_error();
+        EXPECT_TRUE(enc.drain(mux)) << enc.last_error();
+        enc.close();
+        mux.close();
+        return path_of(name);
+    };
+
+    EXPECT_EQ(FFmpegFixture::codec_of(write("a.flac", 24)), AV_CODEC_ID_FLAC);
+    EXPECT_EQ(FFmpegFixture::bits_of(write("b.flac", 24)), 24);
+    EXPECT_EQ(FFmpegFixture::bits_of(write("c.flac", 16)), 16);
+}
+
+TEST_F(FFmpegEncodeFileFixture, ABitRateAskedForIsGivenToALossyEncoderAndNotToALosslessOne)
+{
+    IO::FFmpegMuxContext mux;
+    ASSERT_TRUE(mux.open(path_of("lossy.m4a"))) << mux.last_error();
+    IO::AudioEncodeContext lossy;
+    ASSERT_TRUE(lossy.open(mux, 44100, 2, AV_CODEC_ID_AAC, IO::SoundWriteOptions { .bit_rate = 96000 })) << lossy.last_error();
+    EXPECT_EQ(lossy.codec_context->bit_rate, 96000);
+
+    IO::FFmpegMuxContext plain;
+    ASSERT_TRUE(plain.open(path_of("default.m4a"))) << plain.last_error();
+    IO::AudioEncodeContext own;
+    ASSERT_TRUE(own.open(plain, 44100, 2, AV_CODEC_ID_AAC)) << own.last_error();
+    EXPECT_NE(own.codec_context->bit_rate, 96000) << "with none asked for the encoder's own stands";
+}
+
 // =========================================================================
 // VideoEncodeContext
 // =========================================================================

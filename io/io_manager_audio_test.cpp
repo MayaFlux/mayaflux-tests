@@ -439,6 +439,66 @@ TEST_F(IOManagerAudioWriterTest, WriteOfAnInterleavedStereoContainerKeepsBothCha
     EXPECT_EQ(back->get_num_frames(), 4800U) << "an interleaved container is not read as one channel of twice the length";
 }
 
+TEST_F(IOManagerAudioWriterTest, WriteWithOptionsPutsTheTagsInTheFileAndNothingTheyDidNotName)
+{
+    const auto container = make_audio_container(ramp(4800), k_rate);
+    IO::SoundWriteOptions options;
+    options.tags.entries = { { "title", "a title" }, { "artist", "an artist" }, { "comment", "" } };
+
+    manager->write(container, path_of("tagged.wav"), options);
+    manager->wait_for_pending_saves();
+
+    EXPECT_EQ(FFmpegFixture::tag_of(path_of("tagged.wav"), "title"), "a title");
+    EXPECT_EQ(FFmpegFixture::tag_of(path_of("tagged.wav"), "artist"), "an artist");
+    EXPECT_EQ(FFmpegFixture::tag_of(path_of("tagged.wav"), "album"), "");
+    const auto back = manager->load_audio(path_of("tagged.wav"));
+    ASSERT_NE(back, nullptr);
+    EXPECT_EQ(back->get_num_frames(), 4800U) << "the tags do not change the sound";
+}
+
+TEST_F(IOManagerAudioWriterTest, WriteWithNoTagsLeavesTheKeysOfTheOptionsOutOfTheFile)
+{
+    const auto container = make_audio_container(ramp(4800), k_rate);
+
+    manager->write(container, path_of("plain.wav"), IO::SoundWriteOptions {});
+    manager->wait_for_pending_saves();
+
+    EXPECT_EQ(FFmpegFixture::tag_of(path_of("plain.wav"), "title"), "");
+    EXPECT_EQ(FFmpegFixture::tag_of(path_of("plain.wav"), "artist"), "");
+}
+
+TEST_F(IOManagerAudioWriterTest, WriteWithABitDepthAndACodecWritesThatEncoderAndKeepsTheLength)
+{
+    const auto container = make_audio_container(
+        std::vector<std::vector<double>> { ramp(4800), ramp(4800) }, k_rate);
+
+    manager->write(container, path_of("deep.wav"), IO::SoundWriteOptions { .bit_depth = 24 });
+    manager->write(container, path_of("lossless.flac"), IO::SoundWriteOptions { .codec_id = AV_CODEC_ID_FLAC, .bit_depth = 24 });
+    manager->wait_for_pending_saves();
+
+    EXPECT_EQ(FFmpegFixture::codec_of(path_of("deep.wav")), AV_CODEC_ID_PCM_S24LE);
+    EXPECT_EQ(FFmpegFixture::codec_of(path_of("lossless.flac")), AV_CODEC_ID_FLAC);
+    EXPECT_EQ(FFmpegFixture::bits_of(path_of("lossless.flac")), 24);
+    const auto deep = manager->load_audio(path_of("deep.wav"));
+    const auto flac = manager->load_audio(path_of("lossless.flac"));
+    ASSERT_NE(deep, nullptr);
+    ASSERT_NE(flac, nullptr);
+    EXPECT_EQ(deep->get_num_channels(), 2U);
+    EXPECT_EQ(deep->get_num_frames(), 4800U);
+    EXPECT_EQ(flac->get_num_frames(), 4800U);
+}
+
+TEST_F(IOManagerAudioWriterTest, WriteWithAnEncoderTheContainerCannotHoldLeavesNoReadableFileAndNoWriter)
+{
+    const auto container = make_audio_container(ramp(4800), k_rate);
+
+    EXPECT_NO_THROW(manager->write(container, path_of("wrong.wav"), IO::SoundWriteOptions { .codec_id = AV_CODEC_ID_H264 }));
+    manager->wait_for_pending_saves();
+
+    EXPECT_EQ(manager->load_audio(path_of("wrong.wav")), nullptr);
+    EXPECT_TRUE(manager->get_sound_writers().empty());
+}
+
 TEST_F(IOManagerAudioWriterTest, WriteToAnUnknownExtensionLeavesNoFileAndNoWriter)
 {
     const auto container = make_audio_container(ramp(4800), k_rate);
@@ -588,6 +648,31 @@ TEST_F(IOManagerAudioCaptureTest, StopFinalisesTheFileAndClosesTheWriter)
     EXPECT_FALSE(writer->is_open());
     EXPECT_TRUE(exists("take.wav"));
     EXPECT_TRUE(manager->get_audio_capture_ids().empty());
+    EXPECT_EQ(backend.observer_count(), 0U);
+}
+
+TEST_F(IOManagerAudioCaptureTest, CaptureWithOptionsWritesTheirTagsAndEncoderIntoTheFile)
+{
+    FakeAudioBackend backend;
+    IO::SoundWriteOptions options { .bit_depth = 24 };
+    options.tags.entries = { { "title", "a take" } };
+
+    const auto id = manager->capture_output(path_of("take.wav"), options);
+    ASSERT_NE(id, 0U);
+    manager->stop_audio_capture(id);
+    manager->wait_for_pending_saves();
+
+    EXPECT_EQ(FFmpegFixture::tag_of(path_of("take.wav"), "title"), "a take");
+    EXPECT_EQ(FFmpegFixture::codec_of(path_of("take.wav")), AV_CODEC_ID_PCM_S24LE);
+}
+
+TEST_F(IOManagerAudioCaptureTest, CaptureWithOptionsOnAnUnwritablePathStillGivesZeroAndNoObserver)
+{
+    FakeAudioBackend backend;
+    IO::SoundWriteOptions options { .bit_depth = 24 };
+    options.tags.entries = { { "title", "a take" } };
+
+    EXPECT_EQ(manager->capture_output(path_of("no_such_dir/take.wav"), options), 0U);
     EXPECT_EQ(backend.observer_count(), 0U);
 }
 
