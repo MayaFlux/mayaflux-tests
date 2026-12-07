@@ -657,6 +657,18 @@ namespace {
         return count;
     }
 
+    std::string loop_bound(const std::string& text, std::string_view tag)
+    {
+        const auto test = text.find("%fft_" + std::string(tag) + "t = OpLabel");
+        if (test == std::string::npos) {
+            return {};
+        }
+        const auto branch = text.find("OpBranchConditional", test);
+        const auto compare = text.rfind("OpULessThan", branch);
+        const auto start = text.rfind(' ', text.find('\n', compare)) + 1;
+        return text.substr(start, text.find('\n', compare) - start);
+    }
+
     TEST(FftAsmTest, ListsTheWorkgroupBuiltinsAndSharedArraysInTheInterface)
     {
         const std::string text = emit_spirv_asm(fft_spec(64, Portal::Graphics::SpectrumOutput::Complex, 32));
@@ -676,11 +688,29 @@ namespace {
                 { "%sd_f64_less = OpFunction", "no ordering in an FFT" } }));
     }
 
-    TEST(FftAsmTest, OneBarrierSeparatesTheLoadAndEveryStage)
+    TEST(FftAsmTest, TheStagesLoopWithOneBarrierAfterTheLoadAndOneInTheStage)
     {
-        EXPECT_EQ(occurrences(emit_spirv_asm(fft_spec(2, Portal::Graphics::SpectrumOutput::Complex, 1)), "OpControlBarrier"), 2U);
-        EXPECT_EQ(occurrences(emit_spirv_asm(fft_spec(16, Portal::Graphics::SpectrumOutput::Complex, 8)), "OpControlBarrier"), 5U);
-        EXPECT_EQ(occurrences(emit_spirv_asm(fft_spec(256, Portal::Graphics::SpectrumOutput::Complex, 128)), "OpControlBarrier"), 9U);
+        struct Size {
+            uint32_t points;
+            uint32_t local;
+            std::string_view stages;
+        };
+        for (const auto& [points, local, stages] : { Size { 2, 1, "%sd_k1" }, Size { 16, 8, "%sd_k4" }, Size { 256, 128, "%sd_k8" } }) {
+            const std::string text = emit_spirv_asm(fft_spec(points, Portal::Graphics::SpectrumOutput::Complex, local));
+            EXPECT_EQ(occurrences(text, "OpControlBarrier"), 2U) << points;
+            EXPECT_EQ(occurrences(text, "OpLoopMerge %fft_sgm %fft_sgc None"), 1U) << points;
+            EXPECT_EQ(loop_bound(text, "sg"), stages) << points;
+        }
+    }
+
+    TEST(FftAsmTest, TheShaderCallsTheSameNumberOfOperationsAtEverySize)
+    {
+        for (const auto output : { Portal::Graphics::SpectrumOutput::Complex, Portal::Graphics::SpectrumOutput::Power }) {
+            const size_t small = occurrences(emit_spirv_asm(fft_spec(16, output, 8)), "OpFunctionCall");
+            EXPECT_GT(small, 0U);
+            EXPECT_EQ(occurrences(emit_spirv_asm(fft_spec(1024, output, 256)), "OpFunctionCall"), small);
+            EXPECT_EQ(occurrences(emit_spirv_asm(fft_spec(2048, output, 4)), "OpFunctionCall"), small);
+        }
     }
 
     TEST(FftAsmTest, PowerOutputGuardsEachRoundOfBinsAndComplexOutputDoesNot)
@@ -688,11 +718,11 @@ namespace {
         const std::string power = emit_spirv_asm(fft_spec(8, Portal::Graphics::SpectrumOutput::Power, 2));
         const std::string complex = emit_spirv_asm(fft_spec(8, Portal::Graphics::SpectrumOutput::Complex, 2));
 
-        EXPECT_TRUE(contains_all(power,
-            { { "%fft_pw2 = OpLabel", "five bins over two invocations take three rounds" },
-                { "OpSelectionMerge %fft_pm0 None", "the guard is structured" } }));
-        EXPECT_TRUE(contains_none(power, { { "%fft_pw3 = OpLabel", "only three rounds" } }));
-        EXPECT_TRUE(contains_none(complex, { { "%fft_pw0", "every bin of a complex output is in range" } }));
+        EXPECT_EQ(loop_bound(power, "po"), "%sd_k3") << "five bins over two invocations take three rounds";
+        EXPECT_EQ(occurrences(power, "OpSelectionMerge %fft_pm None"), 1U) << "one structured guard, in the loop";
+        EXPECT_EQ(occurrences(power, "%fft_pw = OpLabel"), 1U);
+        EXPECT_EQ(loop_bound(complex, "co"), "%sd_k4") << "eight points over two invocations take four rounds";
+        EXPECT_TRUE(contains_none(complex, { { "%fft_pw", "every bin of a complex output is in range" } }));
     }
 
     ShaderSpec fft_projection_spec(uint32_t points, uint32_t descriptors, uint32_t workgroup, bool with_weights = true)
@@ -725,10 +755,10 @@ namespace {
 
         EXPECT_TRUE(contains_all(text,
             { { "%fft_acc = OpVariable %fft_pf_v2 Function", "the running sum of a row lives in a function variable" },
-                { "OpLoopMerge %fft_lm0 %fft_lc0 None", "each row loops over the bins" },
+                { "OpLoopMerge %fft_lm %fft_lc None", "each row loops over the bins" },
                 { "OpControlBarrier", "the power spectrum is complete before any row reads it" },
                 { "%buf_weights", "the weights are a fifth binding" },
-                { "%fft_dw0 = OpLabel", "a row is guarded against the descriptor count" } }));
+                { "%fft_dw = OpLabel", "a row is guarded against the descriptor count" } }));
         EXPECT_TRUE(contains_none(text, { { "OpFAdd", "arithmetic is integer only" } }));
     }
 
@@ -736,8 +766,8 @@ namespace {
     {
         const std::string text = emit_spirv_asm(fft_projection_spec(64, 70, 16));
 
-        EXPECT_TRUE(contains_all(text, { { "%fft_dw4 = OpLabel", "70 rows over 16 invocations take five rounds" } }));
-        EXPECT_TRUE(contains_none(text, { { "%fft_dw5 = OpLabel", "only five rounds" } }));
+        EXPECT_EQ(loop_bound(text, "ro"), "%sd_k5") << "70 rows over 16 invocations take five rounds";
+        EXPECT_EQ(loop_bound(emit_spirv_asm(fft_projection_spec(64, 5, 16)), "ro"), "%sd_k1") << "five rows take one";
     }
 
     TEST(FftAsmTest, AProjectionWithoutWeightsOrRowsEmitsNoEntryPoint)

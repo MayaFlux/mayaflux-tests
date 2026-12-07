@@ -80,6 +80,56 @@ namespace {
         EXPECT_NEAR(map(0.5), 2000.0, 1.0e-6);
     }
 
+    TEST(TimeCurveTest, AMapFromAFunctionIsReadAsItIsClampedAndHasNoHandles)
+    {
+        const auto curve = TimeCurve::of(Kinesis::TimeMap { .fn = [](const double& t) { return t * t - 0.5; } }, 3.0, false);
+        EXPECT_EQ(curve.shape, TimeShape::Function);
+        EXPECT_TRUE(curve.points.empty());
+        EXPECT_FALSE(curve.cycle);
+        EXPECT_DOUBLE_EQ(curve.seconds, 3.0);
+
+        const auto unit = curve.unit();
+        EXPECT_DOUBLE_EQ(unit(0.0), 0.0);
+        EXPECT_NEAR(unit(0.9), 0.31, 1.0e-12);
+        EXPECT_NEAR(unit(1.0), 0.5, 1.0e-12);
+        EXPECT_DOUBLE_EQ(unit(2.0), 1.0);
+    }
+
+    TEST(TimeCurveTest, ALambdaIsAFunctionWithNoNameAndATimeMapKeepsItsOwn)
+    {
+        int reads = 0;
+        const auto counted = TimeCurve::of([&reads](double t) { ++reads; return t / 2.0; }, 1.0);
+        EXPECT_EQ(counted.shape, TimeShape::Function);
+        EXPECT_TRUE(counted.call.first.empty());
+        EXPECT_NEAR(counted.unit()(1.0), 0.5, 1.0e-12);
+        EXPECT_EQ(reads, 1);
+
+        const Kinesis::TimeMap held { .fn = [](const double& t) { return 1.0 - t; } };
+        const auto direct = TimeCurve::of(held, 1.0, false);
+        EXPECT_NEAR(direct.unit()(0.25), 0.75, 1.0e-12);
+        EXPECT_FALSE(direct.cycle);
+    }
+
+    TEST(TimeCurveTest, AFunctionTakesAnotherShapeWithItsOutlineAndLetsTheMapGo)
+    {
+        auto curve = TimeCurve::of(Kinesis::TimeMap { .fn = [](const double& t) { return t / 4.0; } }, 2.0, true,
+            Reflect::FunctionCall { "quarter", {} });
+        EXPECT_EQ(curve.call.first, "quarter");
+        const auto copy = curve;
+        EXPECT_EQ(copy, curve);
+
+        curve.become(TimeShape::Drawn);
+        EXPECT_FALSE(curve.map);
+        EXPECT_TRUE(curve.call.first.empty());
+        EXPECT_NEAR(curve.unit()(1.0), 0.25, 5.0e-3);
+
+        curve.become(TimeShape::Function);
+        EXPECT_EQ(curve.shape, TimeShape::Drawn);
+
+        curve.become(TimeShape::Linear);
+        EXPECT_EQ(curve.points.size(), 2U);
+    }
+
     class AudioTapTest : public ::testing::Test {
     protected:
         void SetUp() override
@@ -320,6 +370,79 @@ namespace {
         EXPECT_FALSE(subject.read());
         EXPECT_FALSE(subject.elapsed());
         subject.write(std::nullopt);
+    }
+
+    TEST_F(AudioTapTest, ALevelSetWhileATapSoundsIsHeardFromTheNextBlockAndRendered)
+    {
+        source->add_tap({ 1000, 7000 });
+        source->play_tap(0);
+        tick();
+
+        source->level_tap(0, 0.25);
+        const auto at = source->tap_position(0).value();
+        tick();
+        EXPECT_DOUBLE_EQ(source->taps[0].setting.level, 0.25);
+        EXPECT_NEAR(heard[0].front(), 0.25 * ramp(at), 1.0e-6);
+
+        const auto rendered = source->render_tap(0);
+        ASSERT_TRUE(rendered);
+        EXPECT_NEAR(rendered->front()[1], 0.25 * ramp(1001), 1.0e-6);
+
+        source->level_tap(5, 2.0);
+        EXPECT_DOUBLE_EQ(source->taps[0].setting.level, 0.25);
+    }
+
+    TEST_F(AudioTapTest, ATapReadsTheChannelGivenOnEveryOutputAndEachItsOwnWithNone)
+    {
+        std::vector<double> left(k_length);
+        for (uint64_t i = 0; i < k_length; ++i) {
+            left[i] = ramp(i);
+        }
+        const std::vector<double> right(k_length, -0.25);
+        source->stream = std::make_shared<Kakshya::DynamicSoundStream>(k_rate, 2);
+        source->stream->write_frames(std::vector<std::span<const double>> { left, right }, 0);
+
+        source->add_tap({ 1000, k_length });
+        source->route_tap(0, 1, true);
+        source->play_tap(0);
+        tick();
+        EXPECT_GT(heard[0].back(), 0.0);
+        EXPECT_DOUBLE_EQ(heard[1].front(), -0.25);
+        EXPECT_DOUBLE_EQ(heard[1].back(), -0.25);
+
+        source->channel_tap(0, 1);
+        tick();
+        EXPECT_DOUBLE_EQ(heard[0].front(), -0.25);
+        EXPECT_DOUBLE_EQ(heard[0].back(), -0.25);
+        EXPECT_EQ(heard[0], heard[1]);
+
+        source->channel_tap(0, 0);
+        tick();
+        EXPECT_GT(heard[1].back(), 0.0);
+        EXPECT_EQ(heard[0], heard[1]);
+
+        source->channel_tap(0, 2);
+        EXPECT_EQ(source->taps[0].setting.source_channel, 0U);
+
+        source->channel_tap(0, std::nullopt);
+        tick();
+        EXPECT_FALSE(source->taps[0].setting.source_channel);
+        EXPECT_GT(heard[0].back(), 0.0);
+        EXPECT_DOUBLE_EQ(heard[1].back(), -0.25);
+    }
+
+    TEST_F(AudioTapTest, AMapFromAFunctionIsReadInPlaceOfTheVelocityAndShownAsOne)
+    {
+        source->add_tap({ 0, k_length });
+        source->set_tap_curve(0, TimeCurve::of([](double) { return 0.25; }, 1.0));
+        source->play_tap(0);
+        tick();
+        EXPECT_NEAR(heard[0].front(), ramp(k_length / 4), 1.0e-3);
+        EXPECT_NEAR(heard[0].back(), heard[0].front(), 1.0e-9);
+
+        const auto shown = source->tap_map(source->taps[0].id).read();
+        ASSERT_TRUE(shown);
+        EXPECT_EQ(shown->shape, TimeShape::Function);
     }
 
 } // namespace

@@ -29,6 +29,17 @@ namespace {
         EXPECT_EQ(Reflect::short_type_name<std::vector<std::string>>('<'), "vector");
     }
 
+    TEST(TypeInfoNameTest, UnqualifiedCutsEveryNamespaceAndLeavesAPlainNameAlone)
+    {
+        static_assert(Reflect::unqualified("MayaFlux::Nexus::follow_buffer") == "follow_buffer");
+        EXPECT_EQ(Reflect::unqualified("Outer::Inner::Name"), "Name");
+        EXPECT_EQ(Reflect::unqualified("Name"), "Name");
+        EXPECT_EQ(Reflect::unqualified(""), "");
+        EXPECT_EQ(Reflect::unqualified("::Global"), "Global");
+        EXPECT_EQ(Reflect::unqualified("Trailing::"), "");
+        EXPECT_EQ(Reflect::short_type_name<Plain>(), "Plain");
+    }
+
     TEST(TypeInfoNameTest, WithoutTheCharacterItIsTheShortName)
     {
         EXPECT_EQ(Reflect::short_type_name<Plain>('<'), Reflect::short_type_name<Plain>());
