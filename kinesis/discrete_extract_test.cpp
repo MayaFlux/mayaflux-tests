@@ -404,6 +404,51 @@ namespace {
         EXPECT_TRUE(D::spans_between(std::vector<size_t> { 5 }, 0).empty());
     }
 
+    TEST(KinesisGatherTest, IntervalsInTheirOrderAreLaidEndToEnd)
+    {
+        const std::vector<size_t> positions { 0, 10, 20, 30, 40, 50 };
+        const std::vector<double> values { 0.0, 1.0, 2.0, 3.0, 4.0, 5.0 };
+
+        const auto [at, gathered] = D::gather_intervals(values, positions, { { 40, 60 }, { 0, 20 } });
+
+        EXPECT_EQ(gathered, (std::vector<double> { 4.0, 5.0, 0.0, 1.0 }));
+        EXPECT_EQ(at, (std::vector<size_t> { 0, 10, 20, 30 })) << "the second interval starts where the first ended";
+    }
+
+    TEST(KinesisGatherTest, EachIntervalKeepsItsLengthEvenWhereItHoldsNoValue)
+    {
+        const std::vector<size_t> positions { 5, 25 };
+        const std::vector<double> values { 1.0, 2.0 };
+
+        const auto [at, gathered] = D::gather_intervals(values, positions, { { 10, 20 }, { 20, 30 }, { 0, 10 } });
+
+        EXPECT_EQ(gathered, (std::vector<double> { 2.0, 1.0 }));
+        EXPECT_EQ(at, (std::vector<size_t> { 15, 25 })) << "the empty first interval still moves what follows by 10";
+    }
+
+    TEST(KinesisGatherTest, RepeatedAndOverlappingIntervalsTakeTheirValuesAgain)
+    {
+        const std::vector<size_t> positions { 0, 1, 2, 3 };
+        const std::vector<double> values { 7.0, 8.0, 9.0, 6.0 };
+
+        const auto [at, gathered] = D::gather_intervals(values, positions, { { 1, 3 }, { 1, 3 }, { 2, 4 } });
+
+        EXPECT_EQ(gathered, (std::vector<double> { 8.0, 9.0, 8.0, 9.0, 9.0, 6.0 }));
+        EXPECT_EQ(at, (std::vector<size_t> { 0, 1, 2, 3, 4, 5 }));
+    }
+
+    TEST(KinesisGatherTest, ReversedIntervalsAndExtraValuesAreIgnored)
+    {
+        const std::vector<size_t> positions { 0, 4 };
+        const std::vector<double> values { 1.0, 2.0, 99.0 };
+
+        const auto [at, gathered] = D::gather_intervals(values, positions, { { 6, 2 }, { 0, 8 } });
+
+        EXPECT_EQ(gathered, (std::vector<double> { 1.0, 2.0 }));
+        EXPECT_EQ(at, (std::vector<size_t> { 0, 4 }));
+        EXPECT_TRUE(D::gather_intervals(values, positions, {}).first.empty());
+    }
+
     TEST(KinesisUnjoinTest, AnIntervalAcrossAJoinIsSplitAtIt)
     {
         const Intervals spans { { 100, 110 }, { 500, 520 } };
