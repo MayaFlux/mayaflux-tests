@@ -830,6 +830,39 @@ namespace {
                 { "OpImageWrite %img_out", "output write" } }));
     }
 
+    TEST(AsmGeneratorTest, StencilInvocationsOutsideTheGridReadAndWriteNothing)
+    {
+        for (const auto op : { KernelOp::Add, KernelOp::WeightedBlend }) {
+            const std::string text = emit_spirv_asm(ShaderSpec::Assemble {}
+                    .tmpl(KernelTemplate::Stencil)
+                    .ssbo("state_in", BindingDirection::Input, GpuDataFormat::FLOAT32)
+                    .ssbo("state_out", BindingDirection::Output, GpuDataFormat::FLOAT32)
+                    .pc("width", GpuDataFormat::UINT32)
+                    .pc("height", GpuDataFormat::UINT32)
+                    .pc("rate", GpuDataFormat::FLOAT32)
+                    .pc("neighbor_scale", GpuDataFormat::FLOAT32)
+                    .op(op)
+                    .workgroup(16, 16)
+                    .build());
+
+            EXPECT_TRUE(contains_all(text,
+                { { "OpUGreaterThanEqual %bool %ix %pc_width", "columns past the width are skipped" },
+                    { "OpUGreaterThanEqual %bool %iy %pc_height", "rows past the height are skipped" } }));
+            EXPECT_EQ(occurrences(text, "OpStore "), 1U);
+
+            const auto guard = text.find("OpBranchConditional %oob");
+            const auto first_read = text.find("%buf_state_in %c0u", text.find("%main  = OpFunction"));
+            const auto store = text.find("OpStore ");
+            const auto merge = text.find("%main_merge = OpLabel");
+            ASSERT_NE(guard, std::string::npos);
+            ASSERT_NE(first_read, std::string::npos);
+            ASSERT_NE(merge, std::string::npos);
+            EXPECT_LT(guard, first_read);
+            EXPECT_LT(guard, store);
+            EXPECT_LT(store, merge);
+        }
+    }
+
     // ------------------------------------------------------------------
     // GLSL kernel path
     // ------------------------------------------------------------------
