@@ -103,8 +103,8 @@ namespace {
         TensorSet weights;
     };
 
-    using HardwareOptions = ::testing::Types<GpuDispatchFixture<true>>;
-    TYPED_TEST_SUITE(SwiftF0GpuTest, HardwareOptions);
+    using SwiftF0HardwareOptions = ::testing::Types<GpuDispatchFixture<true>>;
+    TYPED_TEST_SUITE(SwiftF0GpuTest, SwiftF0HardwareOptions);
 
     void swiftf0_expect_reference(const TensorSet& weights, const fs::path& audio_path, const fs::path& output_path)
     {

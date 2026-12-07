@@ -17,7 +17,7 @@ namespace {
     using Yantra::SharedSeries;
     using Yantra::WordPairExecutionContext;
 
-    constexpr auto k_word = GpuBufferBinding::ElementType::VEC2_U32;
+    constexpr auto k_shared_series_word = GpuBufferBinding::ElementType::VEC2_U32;
     constexpr uint32_t k_result = 2;
 
     std::unique_ptr<WordPairExecutionContext> make_owner()
@@ -30,8 +30,8 @@ namespace {
     template <typename Fixture>
     class SharedSeriesGpuTest : public Fixture { };
 
-    using HardwareOptions = ::testing::Types<GpuDispatchFixture<true>, GpuDispatchFixture<false>>;
-    TYPED_TEST_SUITE(SharedSeriesGpuTest, HardwareOptions);
+    using SharedSeriesHardwareOptions = ::testing::Types<GpuDispatchFixture<true>, GpuDispatchFixture<false>>;
+    TYPED_TEST_SUITE(SharedSeriesGpuTest, SharedSeriesHardwareOptions);
 
     TYPED_TEST(SharedSeriesGpuTest, NothingIsReportedWhereNoBufferExists)
     {
@@ -45,7 +45,7 @@ namespace {
     {
         auto owner = make_owner();
         SharedSeries follow(0, k_result);
-        owner->ensure_shared_buffer(0, k_result, 16, k_word);
+        owner->ensure_shared_buffer(0, k_result, 16, k_shared_series_word);
 
         const auto first = follow.changed(*owner, 4);
         ASSERT_TRUE(first.has_value());
@@ -53,10 +53,10 @@ namespace {
         EXPECT_NE(first->address, 0U);
         EXPECT_FALSE(follow.changed(*owner, 4).has_value());
 
-        owner->ensure_shared_buffer(0, k_result, 8, k_word);
+        owner->ensure_shared_buffer(0, k_result, 8, k_shared_series_word);
         EXPECT_FALSE(follow.changed(*owner, 4).has_value());
 
-        owner->ensure_shared_buffer(0, k_result, 4096, k_word);
+        owner->ensure_shared_buffer(0, k_result, 4096, k_shared_series_word);
         const auto grown = follow.changed(*owner, 4);
         ASSERT_TRUE(grown.has_value());
         EXPECT_EQ(grown->address, owner->shared_buffer_address(0, k_result));
@@ -67,7 +67,7 @@ namespace {
     {
         auto owner = make_owner();
         SharedSeries follow(0, k_result);
-        owner->ensure_shared_buffer(0, k_result, 16, k_word);
+        owner->ensure_shared_buffer(0, k_result, 16, k_shared_series_word);
 
         ASSERT_TRUE(follow.changed(*owner, 4).has_value());
         follow.reset();
@@ -78,13 +78,13 @@ namespace {
     {
         auto owner = make_owner();
         SharedSeries follow(0, k_result);
-        owner->ensure_shared_buffer(0, k_result, 16, k_word);
+        owner->ensure_shared_buffer(0, k_result, 16, k_shared_series_word);
 
         auto old_source = follow.changed(*owner, 4);
         ASSERT_TRUE(old_source.has_value());
         const std::weak_ptr<const void> watch = old_source->hold;
 
-        owner->ensure_shared_buffer(0, k_result, 4096, k_word);
+        owner->ensure_shared_buffer(0, k_result, 4096, k_shared_series_word);
         EXPECT_FALSE(watch.expired());
 
         old_source.reset();
@@ -97,13 +97,13 @@ namespace {
         EXPECT_FALSE(nothing.changed(4).has_value());
 
         auto owner = make_owner();
-        owner->ensure_shared_buffer(0, k_result, 16, k_word);
+        owner->ensure_shared_buffer(0, k_result, 16, k_shared_series_word);
         SharedSeries follow { owner->shared_slot(0, k_result) };
 
         ASSERT_TRUE(follow.changed(4, 2).has_value());
         EXPECT_FALSE(follow.changed(4, 2).has_value());
 
-        owner->ensure_shared_buffer(0, k_result, 4096, k_word);
+        owner->ensure_shared_buffer(0, k_result, 4096, k_shared_series_word);
         const auto grown = follow.changed(4, 2);
         ASSERT_TRUE(grown.has_value());
         EXPECT_EQ(grown->address, owner->shared_buffer_address(0, k_result));
@@ -120,7 +120,7 @@ namespace {
     {
         auto owner = make_owner();
         SharedSeries follow(0, k_result);
-        owner->ensure_shared_buffer(0, k_result, 16, k_word);
+        owner->ensure_shared_buffer(0, k_result, 16, k_shared_series_word);
 
         const auto source = follow.changed(*owner, 4);
         ASSERT_TRUE(source.has_value());
@@ -136,7 +136,7 @@ namespace {
     TYPED_TEST(SharedSeriesGpuTest, TheDeclaredElementTypeIsTheFormatAndAnUnreadableOneGivesNothing)
     {
         auto owner = make_owner();
-        owner->ensure_shared_buffer(0, k_result, 16, k_word);
+        owner->ensure_shared_buffer(0, k_result, 16, k_shared_series_word);
         owner->ensure_shared_buffer(0, 3, 16, GpuBufferBinding::ElementType::FLOAT32);
         owner->ensure_shared_buffer(0, 4, 16, GpuBufferBinding::ElementType::UINT32);
 
@@ -149,7 +149,7 @@ namespace {
     TYPED_TEST(SharedSeriesGpuTest, AShapeLargerThanTheBufferOrWithNothingInItIsRefused)
     {
         auto owner = make_owner();
-        owner->ensure_shared_buffer(0, k_result, 16, k_word);
+        owner->ensure_shared_buffer(0, k_result, 16, k_shared_series_word);
         const size_t held = owner->shared_buffer_info(0, k_result)->element_count;
 
         EXPECT_TRUE(Yantra::shared_series(*owner, 0, k_result, held / 4, 4));
@@ -164,7 +164,7 @@ namespace {
     {
         auto owner = make_owner();
         SharedSeries follow(0, k_result);
-        owner->ensure_shared_buffer(0, k_result, 16, k_word);
+        owner->ensure_shared_buffer(0, k_result, 16, k_shared_series_word);
 
         ASSERT_TRUE(follow.changed(*owner, 4).has_value());
         const auto longer = follow.changed(*owner, 8);
