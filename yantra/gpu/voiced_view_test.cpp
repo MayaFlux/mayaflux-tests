@@ -82,10 +82,50 @@ namespace {
             return stream;
         }
 
+        /** Frames until @p done holds, as long as work on another thread may take, then two to lay out what it made. */
+        template <typename Done>
+        bool until(Done done)
+        {
+            for (int i = 0; i < 2000 && !done(); ++i) {
+                frames.tick(1);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            const bool held = done();
+            frames.tick(2);
+            return held;
+        }
+
+        /** Frames until every one of @p wanted is held, each measured on another thread. */
+        void arrive(const std::vector<Source>& wanted)
+        {
+            EXPECT_TRUE(until([&] {
+                const auto now = voiced->sources();
+                return std::ranges::all_of(wanted, [&now](const Source& one) { return std::ranges::find(now, one) != now.end(); });
+            })) << "a source made did not arrive";
+        }
+
+        /** As above, until @p count sources are held, for those made by a press. */
+        void arrive(size_t count)
+        {
+            EXPECT_TRUE(until([&] { return voiced->sources().size() >= count; })) << "a source made did not arrive";
+        }
+
+        /** A left press and release in the middle of @p box, with no frame after it. */
+        void feed_click(const Kinesis::AABB2D& box)
+        {
+            auto& ctx = voiced->surface().ctx();
+            const double x = (box.center().x + 1.0) * 0.5 * k_wide;
+            const double y = (1.0 - box.center().y) * 0.5 * k_tall;
+            ctx.feed_move(x, y);
+            ctx.feed_press(x, y, IO::MouseButtons::Left);
+            ctx.feed_release(x, y, IO::MouseButtons::Left);
+        }
+
         void open(uint32_t channels = 1)
         {
             take = voiced->add(tone(channels), "take");
-            frames.tick(3);
+            arrive({ take });
+            frames.tick(1);
             voiced->set_editing(take, true);
             frames.tick(3);
         }
@@ -158,7 +198,7 @@ namespace {
         Source take;
     };
 
-    TEST_F(VoicedViewTest, ArrivingIsTheViewAndWhatIsAddedAppearsOnTheNextFrame)
+    TEST_F(VoicedViewTest, ArrivingIsTheViewAndWhatIsAddedAppearsOnceMeasured)
     {
         frames.tick(3);
         EXPECT_TRUE(voiced->sources().empty());
@@ -169,11 +209,14 @@ namespace {
 
         take = voiced->add(tone(), "take");
         const auto second = voiced->add(tone(), "take");
-        EXPECT_TRUE(voiced->sources().empty());
-        frames.tick(2);
+        EXPECT_TRUE(voiced->sources().empty()) << "nothing is held before a frame takes it in";
+        arrive({ take, second });
 
-        EXPECT_EQ(voiced->sources(), (std::vector<Source> { take, second }));
-        EXPECT_EQ(voiced->active(), take);
+        EXPECT_EQ(voiced->sources().size(), 2U);
+        ASSERT_TRUE(voiced->active());
+        EXPECT_TRUE(voiced->active() == take || voiced->active() == second) << "the first to arrive is active";
+        voiced->activate(take);
+        frames.tick(2);
         EXPECT_TRUE(area(take, Part::Time));
         EXPECT_TRUE(area(take, Part::Play));
         EXPECT_TRUE(area(take, Part::Switch));
@@ -217,7 +260,7 @@ namespace {
     {
         const auto first = voiced->add(tone(), "same");
         const auto second = voiced->add(tone(), "same");
-        frames.tick(3);
+        arrive({ first, second });
         ASSERT_NE(first, second);
         EXPECT_EQ(first->name, second->name);
 
@@ -237,25 +280,38 @@ namespace {
         EXPECT_EQ(voiced->view(second)->source(), second);
     }
 
-    TEST_F(VoicedViewTest, AddingPastOneFramesRoomGivesNullAndHoldsTheRest)
+    TEST_F(VoicedViewTest, ManyAddedFromSeveralThreadsAtOnceAllArriveOnce)
     {
-        std::vector<Source> taken;
-        size_t refused = 0;
-        for (int i = 0; i < 200; ++i) {
-            auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
-            const std::vector<double> samples(512, 0.25);
-            stream->write_frames(std::vector<std::span<const double>> { samples }, 0);
-            if (auto source = voiced->add(stream, "n")) {
-                taken.push_back(std::move(source));
-            } else {
-                ++refused;
-            }
+        constexpr size_t threads = 4;
+        constexpr size_t each = 50;
+        std::vector<std::vector<Source>> made(threads);
+        std::vector<std::thread> adding;
+        for (size_t t = 0; t < threads; ++t) {
+            adding.emplace_back([this, &made, t] {
+                for (size_t i = 0; i < each; ++i) {
+                    auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+                    const std::vector<double> samples(512, 0.25);
+                    stream->write_frames(std::vector<std::span<const double>> { samples }, 0);
+                    made[t].push_back(voiced->add(stream, "n"));
+                }
+            });
         }
-        EXPECT_GT(refused, 0U);
-        ASSERT_FALSE(taken.empty());
+        for (auto& one : adding) {
+            one.join();
+        }
+        std::vector<Source> taken;
+        for (const auto& some : made) {
+            taken.insert(taken.end(), some.begin(), some.end());
+        }
+        ASSERT_EQ(taken.size(), threads * each);
+        EXPECT_TRUE(std::ranges::none_of(taken, [](const Source& one) { return !one; }));
 
-        frames.tick(2);
-        EXPECT_EQ(voiced->sources(), taken);
+        arrive(taken);
+        auto held = voiced->sources();
+        EXPECT_EQ(held.size(), taken.size()) << "none arrives twice";
+        std::ranges::sort(held);
+        std::ranges::sort(taken);
+        EXPECT_EQ(held, taken);
     }
 
     TEST_F(VoicedViewTest, APartThatIsNotShownHasNoArea)
@@ -377,6 +433,8 @@ namespace {
         EXPECT_EQ(voiced->sources().size(), 1U);
         const auto made = voiced->apply();
         ASSERT_NE(made, nullptr);
+        EXPECT_EQ(voiced->sources().size(), 1U) << "held only once measured";
+        arrive({ made });
         EXPECT_EQ(voiced->sources().size(), 2U);
     }
 
@@ -414,6 +472,7 @@ namespace {
         EXPECT_TRUE(voiced->stack()[1].second);
 
         press("to here 0");
+        arrive(2);
         EXPECT_EQ(voiced->sources().size(), 2U) << "the first row alone made a stream";
         voiced->activate(take);
         frames.tick(2);
@@ -424,6 +483,7 @@ namespace {
         EXPECT_FALSE(panel->area("row 2")) << "the panel follows a row going";
 
         press("apply all");
+        arrive(3);
         EXPECT_EQ(voiced->sources().size(), 3U);
         voiced->activate(take);
         frames.tick(2);
@@ -631,6 +691,7 @@ namespace {
         voiced->draw_level(0, 0.5, k_frames, 0.5);
         press("Actions");
         press("Apply");
+        arrive(2);
         EXPECT_EQ(voiced->sources().size(), 2U);
         voiced->activate(take);
         frames.tick(2);
@@ -704,11 +765,11 @@ namespace {
 
         EXPECT_TRUE(take->curves.empty());
         press(0);
-        ASSERT_EQ(take->curves.size(), 1U);
+        ASSERT_TRUE(until([&] { return take->curves.size() == 1; })) << "the curve is measured off the frame and lands";
         EXPECT_EQ(take->curves[0]->name, offered[0].first + " " + offered[0].second);
         EXPECT_TRUE(voiced->analysis_shown()) << "the sidebar stays open";
         press(1);
-        EXPECT_EQ(take->curves.size(), 2U);
+        EXPECT_TRUE(until([&] { return take->curves.size() == 2; }));
         press(0);
         ASSERT_EQ(take->curves.size(), 1U) << "a method that is drawn is taken away by pressing it again";
         EXPECT_EQ(take->curves[0]->name, offered[1].first + " " + offered[1].second);
@@ -719,6 +780,34 @@ namespace {
         EXPECT_TRUE(take->curves.empty()) << "clear takes every curve away";
         EXPECT_TRUE(voiced->analysis_shown()) << "and keeps the sidebar";
         EXPECT_TRUE(panel->area(0));
+    }
+
+    TEST_F(VoicedViewTest, APlotPressedAgainBeforeItLandsIsTakenBack)
+    {
+        open();
+        const auto offered = voiced->measures();
+        ASSERT_GE(offered.size(), 2U);
+        voiced->show_analysis(true);
+        frames.tick(3);
+        const auto panel = voiced->analysis_panel();
+        ASSERT_NE(panel, nullptr);
+        feed_click(panel->area(offered.front().first).value());
+        frames.tick(3);
+        ASSERT_TRUE(panel->area(size_t { 0 }));
+        ASSERT_TRUE(panel->area(size_t { 1 }));
+
+        feed_click(panel->area(size_t { 0 }).value());
+        feed_click(panel->area(size_t { 0 }).value());
+        EXPECT_TRUE(take->curves.empty()) << "nothing is drawn in line";
+        feed_click(panel->area(size_t { 1 }).value());
+
+        ASSERT_TRUE(until([&] { return !take->curves.empty(); }));
+        for (int i = 0; i < 100; ++i) {
+            frames.tick(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        ASSERT_EQ(take->curves.size(), 1U) << "the method pressed twice never lands";
+        EXPECT_EQ(take->curves[0]->name, offered[1].first + " " + offered[1].second);
     }
 
     TEST_F(VoicedViewTest, TheAnalysisSidebarAndTheStackShareTheColumnAndShowingOneHidesTheOther)
@@ -1121,8 +1210,8 @@ namespace {
         const auto made = voiced->apply();
         ASSERT_TRUE(made);
         EXPECT_NE(made, take);
+        arrive({ made });
         EXPECT_EQ(made->name, "take edit");
-        frames.tick(2);
         EXPECT_EQ(voiced->active(), made);
         EXPECT_TRUE(area(made, Part::Time));
 
@@ -1202,6 +1291,7 @@ namespace {
     {
         using Yantra::Voiced::VoicedPlot;
         const auto other_source = voiced->add(tone(), "other");
+        arrive({ other_source });
         open();
         voiced->set_editing(other_source, true);
         frames.tick(3);
@@ -1324,6 +1414,7 @@ namespace {
         voiced->draw_level(12000, 0.5, 24000, 0.5);
         const auto made = voiced->apply();
         ASSERT_TRUE(made);
+        arrive({ made });
 
         ASSERT_EQ(made->groups.size(), 2U);
         ASSERT_TRUE(made->marked);
@@ -1364,6 +1455,7 @@ namespace {
         voiced->select(12000, 24000);
         const auto made = voiced->apply_operation();
         ASSERT_TRUE(made) << view->problem();
+        arrive({ made });
         ASSERT_NE(made->length, take->length);
 
         const auto kept = marks_of(made);
@@ -1485,6 +1577,7 @@ namespace {
         voiced->select(12000, 24000);
         const auto made = voiced->apply_operation();
         ASSERT_TRUE(made);
+        arrive({ made });
         const auto after = samples_of(made->stream, 1);
         ASSERT_EQ(after.size(), before.size());
         EXPECT_DOUBLE_EQ(after[11999], before[11999]);
@@ -1498,10 +1591,54 @@ namespace {
         EXPECT_FLOAT_EQ(area(made, Lane::Waveform)->width(), wide);
     }
 
+    TEST_F(VoicedViewTest, APressedApplyRunsOffTheFrameAndASecondWaitsItsTurn)
+    {
+        open(2);
+        const auto view = voiced->operations();
+        ASSERT_TRUE(view->add("TemporalTransformer"));
+        frames.tick(3);
+        const auto before = samples_of(take->stream, 1);
+        voiced->select(12000, 24000);
+        ASSERT_TRUE(view->area("apply"));
+
+        feed_click(view->area("apply").value());
+        feed_click(view->area("apply").value());
+        EXPECT_EQ(voiced->sources().size(), 1U) << "nothing is made in line";
+        EXPECT_NE(view->problem().find("waiting"), std::string::npos) << view->problem();
+
+        ASSERT_TRUE(until([&] { return voiced->sources().size() == 3; })) << view->problem();
+        for (const auto& made : voiced->sources()) {
+            if (made == take) {
+                continue;
+            }
+            const auto after = samples_of(made->stream, 1);
+            ASSERT_EQ(after.size(), before.size());
+            EXPECT_DOUBLE_EQ(after[11999], before[11999]);
+            EXPECT_DOUBLE_EQ(after[12000], before[23999]);
+            EXPECT_DOUBLE_EQ(after[23999], before[12000]);
+        }
+        EXPECT_EQ(samples_of(take->stream, 1), before);
+    }
+
+    TEST_F(VoicedViewTest, AnAnswerForASourceRemovedMeanwhileIsDroppedAndSaid)
+    {
+        open(2);
+        const auto view = voiced->operations();
+        ASSERT_TRUE(view->add("TemporalTransformer"));
+        frames.tick(3);
+        voiced->select(12000, 24000);
+
+        feed_click(view->area("apply").value());
+        ASSERT_TRUE(voiced->remove(take));
+        ASSERT_TRUE(until([&] { return view->problem().find("went away") != std::string::npos; })) << view->problem();
+        EXPECT_TRUE(voiced->sources().empty());
+        EXPECT_FALSE(voiced->active());
+    }
+
     TEST_F(VoicedViewTest, APlayerTurnsIntoAnEditorAndBackKeepingWhatWasDone)
     {
         take = voiced->add(tone(), "take");
-        frames.tick(3);
+        arrive({ take });
         voiced->select(12000, 24000);
         voiced->mark();
         voiced->zoom_to_selection();
@@ -1899,11 +2036,13 @@ namespace {
 
     TEST_F(VoicedViewTest, SourcesThatDoNotFitArePagedAndNeverSquashed)
     {
-        std::vector<Source> added;
+        std::vector<Source> made;
         for (int i = 0; i < 8; ++i) {
-            added.push_back(voiced->add(tone(), "n"));
+            made.push_back(voiced->add(tone(), "n"));
         }
-        frames.tick(3);
+        arrive(made);
+        const auto added = voiced->sources();
+        frames.tick(1);
 
         const auto first = area(added.front(), Lane::Regions);
         ASSERT_TRUE(first);

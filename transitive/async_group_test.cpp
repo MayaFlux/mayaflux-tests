@@ -360,5 +360,190 @@ namespace {
         EXPECT_EQ(observed, (std::vector<double> { 1.0, 2.0, 3.0 }));
     }
 
+    TEST(AsyncGroupHandBackTest, AFollowUpNeverRunsOnASubmittingThread)
+    {
+        AsyncGroup<void> group;
+        std::optional<std::thread::id> ran_on;
+
+        group.submit(ready_future(), [&ran_on] { ran_on = std::this_thread::get_id(); });
+        std::thread([&group] {
+            for (int i = 0; i < 20; ++i) {
+                group.submit(ready_future());
+            }
+        }).join();
+
+        EXPECT_FALSE(ran_on);
+        EXPECT_EQ(group.approx_pending(), 1U);
+
+        EXPECT_EQ(group.hand_back(), 1U);
+        EXPECT_EQ(ran_on, std::this_thread::get_id());
+        EXPECT_EQ(group.approx_pending(), 0U);
+    }
+
+    TEST(AsyncGroupHandBackTest, AnUnfinishedTaskIsLeftForALaterCall)
+    {
+        AsyncGroup<int> group;
+        std::promise<int> promise;
+        std::vector<int> given;
+
+        group.submit(promise.get_future(), [&given](int&& value) { given.push_back(value); });
+        EXPECT_EQ(group.hand_back(), 0U);
+        EXPECT_TRUE(given.empty());
+
+        promise.set_value(7);
+        EXPECT_EQ(group.hand_back(), 1U);
+        EXPECT_EQ(group.hand_back(), 0U);
+        EXPECT_EQ(given, (std::vector<int> { 7 }));
+    }
+
+    TEST(AsyncGroupHandBackTest, AMoveOnlyResultReachesItsFollowUpWhole)
+    {
+        AsyncGroup<std::unique_ptr<std::vector<double>>> group;
+        std::unique_ptr<std::vector<double>> kept;
+
+        group.submit(std::async(std::launch::async, [] { return std::make_unique<std::vector<double>>(4096, 0.5); }),
+            [&kept](std::unique_ptr<std::vector<double>>&& result) { kept = std::move(result); });
+        while (group.hand_back() == 0) {
+            std::this_thread::yield();
+        }
+
+        ASSERT_NE(kept, nullptr);
+        EXPECT_EQ(kept->size(), 4096U);
+    }
+
+    TEST(AsyncGroupHandBackTest, AFailedTaskSkipsItsFollowUpAndIsReported)
+    {
+        AsyncGroup<void> group;
+        bool followed = false;
+
+        group.submit(failed_future("failed work"), [&followed] { followed = true; });
+        EXPECT_EQ(group.hand_back(), 1U);
+
+        EXPECT_FALSE(followed);
+        const auto errors = group.take_errors();
+        ASSERT_EQ(errors.size(), 1U);
+        EXPECT_EQ(message_of(errors.front()), "failed work");
+    }
+
+    TEST(AsyncGroupHandBackTest, AThrowingFollowUpIsReportedAndTheOthersStillRun)
+    {
+        std::vector<std::string> reported;
+        AsyncGroup<int> group([&reported](std::exception_ptr ep) { reported.push_back(message_of(ep)); });
+        int after = 0;
+
+        std::promise<int> first;
+        first.set_value(1);
+        group.submit(first.get_future(), [](int&&) { throw std::runtime_error("follow-up"); });
+        std::promise<int> second;
+        second.set_value(2);
+        group.submit(second.get_future(), [&after](int&& value) { after = value; });
+
+        EXPECT_EQ(group.hand_back(), 2U);
+        EXPECT_EQ(reported, (std::vector<std::string> { "follow-up" }));
+        EXPECT_EQ(after, 2);
+    }
+
+    TEST(AsyncGroupHandBackTest, DrainWaitsForFollowedTasksAndDropsTheirFollowUps)
+    {
+        bool followed = false;
+        std::atomic<bool> finished { false };
+        {
+            AsyncGroup<void> group;
+            group.submit(std::async(std::launch::async, [&finished] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                finished = true;
+            }),
+                [&followed] { followed = true; });
+            group.drain();
+            EXPECT_TRUE(finished.load());
+            EXPECT_EQ(group.hand_back(), 0U);
+        }
+        EXPECT_FALSE(followed);
+    }
+
+    TEST(AsyncGroupHandBackTest, WhatAFollowUpSubmitsWaitsForTheNextCall)
+    {
+        AsyncGroup<int> group;
+        std::vector<int> order;
+        std::function<void(int&&)> chain = [&](int&& value) {
+            order.push_back(value);
+            if (value < 3) {
+                std::promise<int> next;
+                next.set_value(value + 1);
+                group.submit(next.get_future(), chain);
+            }
+        };
+
+        std::promise<int> first;
+        first.set_value(1);
+        group.submit(first.get_future(), chain);
+
+        EXPECT_EQ(group.hand_back(), 1U);
+        EXPECT_EQ(order, (std::vector<int> { 1 }));
+        EXPECT_EQ(group.hand_back(), 1U);
+        EXPECT_EQ(group.hand_back(), 1U);
+        EXPECT_EQ(group.hand_back(), 0U);
+        EXPECT_EQ(order, (std::vector<int> { 1, 2, 3 }));
+    }
+
+    TEST(AsyncGroupHandBackTest, WaitingHandsBackWorkStillRunningAndLeavesPlainTasks)
+    {
+        AsyncGroup<int> group;
+        std::promise<int> slow;
+        std::promise<int> plain;
+        std::vector<int> given;
+
+        group.submit(slow.get_future(), [&given](int&& value) { given.push_back(value); });
+        group.submit(plain.get_future());
+        std::thread later([&slow] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            slow.set_value(5);
+        });
+
+        EXPECT_EQ(group.hand_back(), 0U);
+        EXPECT_EQ(group.hand_back(true), 1U);
+        later.join();
+        EXPECT_EQ(given, (std::vector<int> { 5 }));
+        EXPECT_EQ(group.approx_pending(), 1U) << "a task with no follow-up is not waited for";
+
+        plain.set_value(0);
+        group.drain();
+    }
+
+    TEST(AsyncGroupHandBackTest, ConcurrentCallsHandEachTaskBackOnce)
+    {
+        constexpr int tasks = 400;
+        constexpr int takers = 4;
+
+        AsyncGroup<int> group;
+        std::atomic<int> followed { 0 };
+        std::atomic<long> sum { 0 };
+        for (int i = 0; i < tasks; ++i) {
+            group.submit(std::async(std::launch::async, [i] { return i; }),
+                [&followed, &sum](int&& value) {
+                    followed.fetch_add(1);
+                    sum.fetch_add(value);
+                });
+        }
+
+        std::atomic<size_t> handed { 0 };
+        std::vector<std::thread> threads;
+        for (int t = 0; t < takers; ++t) {
+            threads.emplace_back([&] {
+                while (handed.load() < static_cast<size_t>(tasks)) {
+                    handed.fetch_add(group.hand_back());
+                    std::this_thread::yield();
+                }
+            });
+        }
+        for (auto& t : threads) {
+            t.join();
+        }
+
+        EXPECT_EQ(handed.load(), static_cast<size_t>(tasks));
+        EXPECT_EQ(followed.load(), tasks);
+        EXPECT_EQ(sum.load(), static_cast<long>(tasks) * (tasks - 1) / 2);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

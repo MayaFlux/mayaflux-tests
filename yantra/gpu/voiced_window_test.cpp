@@ -53,6 +53,11 @@ namespace {
         auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
         stream->write_frames(std::vector<std::span<const double>> { std::span<const double>(samples) }, 0);
         take = voiced->add(stream, "take");
+        for (int i = 0; i < 2000 && voiced->sources().empty(); ++i) {
+            frames.tick(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_EQ(voiced->sources().size(), 1U) << "the source did not arrive";
         frames.tick(3);
         voiced->set_editing(take, true);
         frames.tick(3);
@@ -87,6 +92,32 @@ namespace {
         window->key_up(IO::Keys::RightBracket);
         frames.tick(3);
         EXPECT_NEAR(static_cast<double>(voiced->selection()->second), 40000.0, 400.0) << "the later edge, after a button was pressed";
+    }
+
+    TEST_F(VoicedWindowTest, ClosingTheWindowHoldsWhatWasInFlightAndLaterCallsWorkInLine)
+    {
+        const auto tone = [] {
+            std::vector<double> samples(48000);
+            for (size_t i = 0; i < samples.size(); ++i) samples[i] = 0.5 * std::sin(0.01 * static_cast<double>(i));
+            auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+            stream->write_frames(std::vector<std::span<const double>> { std::span<const double>(samples) }, 0);
+            return stream;
+        };
+        const auto first = voiced->add(tone(), "first");
+        window->close();
+        EXPECT_EQ(voiced->sources(), (std::vector { first })) << "what was being measured is held once the close returns";
+        EXPECT_FALSE(first->windows.empty()) << "and it was measured";
+
+        const auto second = voiced->add(tone(), "second");
+        EXPECT_EQ(voiced->sources(), (std::vector { first, second })) << "after the close, add holds in line";
+
+        voiced->activate(second);
+        voiced->draw_level(0, 0.5, 48000, 0.5);
+        const auto made = voiced->apply();
+        ASSERT_TRUE(made);
+        EXPECT_EQ(made->name, "second edit") << "apply fills its source in line";
+        EXPECT_EQ(voiced->sources().size(), 3U);
+        EXPECT_EQ(voiced->active(), made);
     }
 }
 }
