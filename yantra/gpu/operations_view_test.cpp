@@ -7,6 +7,8 @@
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/PitchAnalyzer.hpp"
+#include "MayaFlux/Yantra/Extractors/FeatureExtractor.hpp"
+#include "MayaFlux/Kinesis/Discrete/Extract.hpp"
 #include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/View/OperationsView.hpp"
@@ -285,10 +287,11 @@ namespace {
     TEST_F(OperationsViewTest, AClassIsOfferedOnceForWhatItGivesWhateverItTakes)
     {
         const auto offered = view->offered();
-        for (const std::string name : { "EnergyAnalyzer", "StatisticalAnalyzer", "FeatureExtractor",
+        for (const std::string name : { "EnergyAnalyzer", "StatisticalAnalyzer",
                  "IntervalExtractor", "StandardSorter", "PitchAnalyzer" }) {
             EXPECT_EQ(std::ranges::count(offered, name), 1) << name;
         }
+        EXPECT_EQ(std::ranges::count(offered, "FeatureExtractor"), 2) << "samples out and regions out";
         EXPECT_GT(std::ranges::count(offered, "PhonemeExtractor"), 1);
     }
 
@@ -524,6 +527,79 @@ namespace {
         view->clear();
         EXPECT_FALSE(view->area("add"));
         view->follow();
+    }
+
+    TEST_F(OperationsViewTest, RegionsFoundInJoinedSamplesSayWhereTheyWereJoinedFrom)
+    {
+        auto registry = std::make_shared<Yantra::OperationRegistry>();
+        registry->add<Yantra::GroupFeatureExtractor>();
+        view->clear();
+        view = std::make_shared<OperationsView>(*surface, registry);
+        view->build({ .min = { -0.98F, -0.98F }, .max = { 0.98F, 0.98F } });
+        step();
+        ASSERT_TRUE(view->add("FeatureExtractor"));
+
+        Samples samples(8000, 0.0);
+        for (const auto& [first, end] : { std::pair<size_t, size_t> { 1200, 1700 }, { 5300, 5800 } }) {
+            for (size_t i = first; i < end; ++i) {
+                samples[i] = 0.5 * std::sin(static_cast<double>(i) * 0.1);
+            }
+        }
+        auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+        stream->write_frames(std::vector<std::span<const double>> { samples }, 0);
+        Kakshya::RegionGroup group("marks");
+        group.add_region(Kakshya::Region::audio_span(1000, 1999, 0, 0));
+        group.add_region(Kakshya::Region::audio_span(5000, 5999, 0, 0));
+
+        const std::shared_ptr<Kakshya::SignalSourceContainer> container = stream;
+        const auto answer = view->run(std::any(Yantra::RegionGroupIO { group, container }));
+        const auto* found = std::any_cast<Yantra::RegionGroupIO>(&answer);
+        ASSERT_NE(found, nullptr);
+        const auto* joined = found->facets.get(Yantra::Common::joined_from());
+        ASSERT_NE(joined, nullptr) << "the regions were found in the marks' samples joined";
+        EXPECT_EQ(*joined, (std::vector<std::pair<size_t, size_t>> { { 1000, 2000 }, { 5000, 6000 } }));
+
+        ASSERT_FALSE(found->data.regions.empty());
+        std::vector<std::pair<size_t, size_t>> inside;
+        for (const auto& region : found->data.regions) {
+            inside.emplace_back(region.start_coordinates[0], region.end_coordinates[0] + 1);
+        }
+        const auto placed = Kinesis::Discrete::unjoin_intervals(inside, *joined);
+        bool first_heard = false;
+        bool second_heard = false;
+        for (const auto& [first, end] : placed) {
+            EXPECT_TRUE((first >= 1000 && end <= 2000) || (first >= 5000 && end <= 6000)) << first << " to " << end;
+            first_heard = first_heard || (first <= 1450 && 1450 < end);
+            second_heard = second_heard || (first <= 5550 && 5550 < end);
+        }
+        EXPECT_TRUE(first_heard);
+        EXPECT_TRUE(second_heard);
+    }
+
+    TEST_F(OperationsViewTest, RegionsFoundInAWholeStreamCarryNoJoin)
+    {
+        auto registry = std::make_shared<Yantra::OperationRegistry>();
+        registry->add<Yantra::GroupFeatureExtractor>();
+        view->clear();
+        view = std::make_shared<OperationsView>(*surface, registry);
+        view->build({ .min = { -0.98F, -0.98F }, .max = { 0.98F, 0.98F } });
+        step();
+        ASSERT_TRUE(view->add("FeatureExtractor"));
+
+        Samples samples(4000, 0.0);
+        for (size_t i = 1000; i < 2000; ++i) {
+            samples[i] = 0.5 * std::sin(static_cast<double>(i) * 0.1);
+        }
+        auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+        stream->write_frames(std::vector<std::span<const double>> { samples }, 0);
+        const std::shared_ptr<Kakshya::SignalSourceContainer> container = stream;
+
+        const auto answer = view->run(std::any(Yantra::ContainerIO { container, container }));
+        const auto* found = std::any_cast<Yantra::RegionGroupIO>(&answer);
+        ASSERT_NE(found, nullptr);
+        EXPECT_EQ(found->facets.get(Yantra::Common::joined_from()), nullptr);
+        ASSERT_FALSE(found->data.regions.empty());
+        EXPECT_LE(found->data.regions.front().start_coordinates[0], 1000U);
     }
 
 } // namespace

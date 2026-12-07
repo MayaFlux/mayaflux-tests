@@ -330,6 +330,23 @@ namespace {
         }
     }
 
+    TEST_F(MathTransformerTest, EachOperationWithItsDefaultsLeavesTheSignalAsItIs)
+    {
+        const auto input = ramp_input();
+        const auto in = channel_samples(input, 0);
+        for (const auto op : { MathematicalOperation::GAIN, MathematicalOperation::OFFSET, MathematicalOperation::POLYNOMIAL }) {
+            MathematicalTransformerConfig cfg;
+            cfg.operation = op;
+            MathematicalTransformer<> transformer(cfg);
+
+            const auto out = channel_samples(transformer.apply_operation(input), 0);
+            ASSERT_EQ(out.size(), in.size()) << operation_name(op);
+            for (std::size_t i = 0; i < in.size(); ++i) {
+                ASSERT_NEAR(out[i], in[i], 1e-9) << operation_name(op) << " with its default config, sample " << i;
+            }
+        }
+    }
+
     TEST_F(MathTransformerTest, SetConfigReplacesTheOperation)
     {
         MathematicalTransformerConfig gain;

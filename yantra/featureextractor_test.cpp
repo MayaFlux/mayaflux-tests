@@ -15,6 +15,10 @@ namespace {
 
     using Kakshya::SignalSourceContainer;
     using Yantra::ContainerFeatureExtractor;
+    using Yantra::ContainerGroupFeatureExtractor;
+    using Yantra::GroupFeatureExtractor;
+    using Yantra::StandardFeatureExtractor;
+    using Channels = Datum<std::vector<Kakshya::DataVariant>>;
     using Yantra::Datum;
     using Yantra::ExtractionMethod;
     using Yantra::ExtractionScope;
@@ -90,6 +94,10 @@ namespace {
             return "Silence";
         case ExtractionMethod::ONSET_DATA:
             return "Onset";
+        case ExtractionMethod::ONSET_PIECES:
+            return "OnsetPieces";
+        case ExtractionMethod::QUIET_PIECES:
+            return "QuietPieces";
         }
         return "Unknown";
     }
@@ -110,7 +118,9 @@ namespace {
             ExtractionMethod::OVERLAPPING_WINDOWS,
             ExtractionMethod::ZERO_CROSSING_DATA,
             ExtractionMethod::SILENCE_DATA,
-            ExtractionMethod::ONSET_DATA),
+            ExtractionMethod::ONSET_DATA,
+            ExtractionMethod::ONSET_PIECES,
+            ExtractionMethod::QUIET_PIECES),
         [](const ::testing::TestParamInfo<ExtractionMethod>& info) {
             return std::string(method_name(info.param));
         });
@@ -471,6 +481,176 @@ namespace {
             return std::string(path == FeatureInputPath::Inferred ? "Inferred" : path == FeatureInputPath::Explicit ? "Explicit" : "Container")
                 + std::to_string(std::get<1>(info.param)) + "Channels";
         });
+
+    std::vector<double> region_samples_of(const std::vector<double>& data, const Kakshya::RegionGroup& group)
+    {
+        std::vector<double> out;
+        for (const auto& region : group.regions) {
+            out.insert(out.end(), data.begin() + static_cast<std::ptrdiff_t>(region.start_coordinates[0]),
+                data.begin() + static_cast<std::ptrdiff_t>(region.end_coordinates[0] + 1));
+        }
+        return out;
+    }
+
+    bool covers(const Kakshya::RegionGroup& group, uint64_t frame)
+    {
+        return std::ranges::any_of(group.regions, [frame](const Kakshya::Region& region) {
+            return region.start_coordinates[0] <= frame && frame <= region.end_coordinates[0];
+        });
+    }
+
+    /** A 0.5 tone with silence over each of @p quiet. */
+    std::vector<double> tone_with_gaps(size_t count, const std::vector<std::pair<size_t, size_t>>& quiet)
+    {
+        auto data = tone(count, 64.0);
+        for (auto& sample : data) {
+            sample *= 0.5;
+        }
+        for (const auto& [first, end] : quiet) {
+            std::fill(data.begin() + static_cast<std::ptrdiff_t>(first), data.begin() + static_cast<std::ptrdiff_t>(end), 0.0);
+        }
+        return data;
+    }
+
+    class FeatureExtractorRegionsTest : public ::testing::TestWithParam<ExtractionMethod> { };
+
+    INSTANTIATE_TEST_SUITE_P(Methods, FeatureExtractorRegionsTest,
+        ::testing::Values(
+            ExtractionMethod::HIGH_ENERGY_DATA,
+            ExtractionMethod::PEAK_DATA,
+            ExtractionMethod::OUTLIER_DATA,
+            ExtractionMethod::HIGH_SPECTRAL_DATA,
+            ExtractionMethod::ABOVE_MEAN_DATA,
+            ExtractionMethod::OVERLAPPING_WINDOWS,
+            ExtractionMethod::ZERO_CROSSING_DATA,
+            ExtractionMethod::SILENCE_DATA,
+            ExtractionMethod::ONSET_DATA,
+            ExtractionMethod::ONSET_PIECES,
+            ExtractionMethod::QUIET_PIECES),
+        [](const ::testing::TestParamInfo<ExtractionMethod>& info) {
+            return std::string(method_name(info.param));
+        });
+
+    TEST_P(FeatureExtractorRegionsTest, OneChannelsRegionsHoldWhatTheSamplesFormCopies)
+    {
+        const auto data = burst();
+        const auto config = config_for(GetParam());
+        const Channels input { std::vector<Kakshya::DataVariant> { data } };
+
+        const auto copied = StandardFeatureExtractor(config).apply_operation(input).data;
+        const auto group = GroupFeatureExtractor(config).apply_operation(input).data;
+
+        ASSERT_EQ(copied.size(), 1U);
+        EXPECT_EQ(region_samples_of(data, group), copied.front());
+    }
+
+    TEST(FeatureExtractorRegionsAcrossTest, EveryChannelsRangesAreMergedIntoRegionsOverAllOfThem)
+    {
+        const auto first = tone_with_gaps(8192, { { 0, 1000 }, { 2000, 8192 } });
+        const auto second = tone_with_gaps(8192, { { 0, 1800 }, { 2600, 5000 }, { 6000, 8192 } });
+        auto config = config_for(ExtractionMethod::HIGH_ENERGY_DATA);
+        config.energy_threshold = 0.1;
+
+        const auto group = GroupFeatureExtractor(config).apply_operation(Channels { std::vector<Kakshya::DataVariant> { first, second } }).data;
+
+        ASSERT_EQ(group.regions.size(), 2U) << "the overlapping loud parts of the two channels are one region";
+        for (const auto& region : group.regions) {
+            EXPECT_EQ(region.start_coordinates[1], 0U);
+            EXPECT_EQ(region.end_coordinates[1], 1U);
+        }
+        EXPECT_LT(group.regions[0].end_coordinates[0], group.regions[1].start_coordinates[0]);
+        EXPECT_TRUE(covers(group, 1500));
+        EXPECT_TRUE(covers(group, 2400));
+        EXPECT_TRUE(covers(group, 5500));
+        EXPECT_FALSE(covers(group, 4000));
+    }
+
+    TEST(FeatureExtractorRegionsAcrossTest, OverlappingWindowsStayOneRegionEach)
+    {
+        auto config = config_for(ExtractionMethod::OVERLAPPING_WINDOWS);
+        config.overlap = 0.5;
+
+        const auto group = GroupFeatureExtractor(config).apply_operation(Channels { std::vector<Kakshya::DataVariant> { burst(), burst() } }).data;
+
+        ASSERT_EQ(group.regions.size(), 7U);
+        for (size_t i = 0; i < group.regions.size(); ++i) {
+            EXPECT_EQ(group.regions[i].start_coordinates[0], i * 128);
+            EXPECT_EQ(group.regions[i].end_coordinates[0], i * 128 + 255);
+        }
+    }
+
+    class FeatureExtractorPiecesTest : public ::testing::TestWithParam<ExtractionMethod> { };
+
+    INSTANTIATE_TEST_SUITE_P(Methods, FeatureExtractorPiecesTest,
+        ::testing::Values(ExtractionMethod::ONSET_PIECES, ExtractionMethod::QUIET_PIECES),
+        [](const ::testing::TestParamInfo<ExtractionMethod>& info) {
+            return std::string(method_name(info.param));
+        });
+
+    TEST_P(FeatureExtractorPiecesTest, PiecesCoverTheSignalEndToEndWithNoGap)
+    {
+        const auto data = tone_with_gaps(20000, { { 5000, 5200 }, { 12000, 12200 } });
+        auto config = config_for(GetParam());
+        config.onset_fft_window_size = 256;
+        config.onset_threshold = 0.1;
+
+        const auto group = GroupFeatureExtractor(config).apply_operation(Channels { std::vector<Kakshya::DataVariant> { data, data } }).data;
+
+        ASSERT_FALSE(group.regions.empty());
+        EXPECT_EQ(group.regions.front().start_coordinates[0], 0U);
+        EXPECT_EQ(group.regions.back().end_coordinates[0], data.size() - 1);
+        for (size_t i = 1; i < group.regions.size(); ++i) {
+            EXPECT_EQ(group.regions[i].start_coordinates[0], group.regions[i - 1].end_coordinates[0] + 1) << "piece " << i;
+        }
+    }
+
+    TEST(FeatureExtractorPiecesCutTest, QuietPiecesAreCutInTheQuietAndKeptApart)
+    {
+        const auto data = tone_with_gaps(20000, { { 5000, 5200 }, { 12000, 12200 } });
+        auto config = config_for(ExtractionMethod::QUIET_PIECES);
+        config.quiet_min_distance = 4096;
+
+        const auto group = GroupFeatureExtractor(config).apply_operation(Channels { std::vector<Kakshya::DataVariant> { data } }).data;
+
+        std::vector<uint64_t> cuts;
+        for (size_t i = 1; i < group.regions.size(); ++i) {
+            cuts.push_back(group.regions[i].start_coordinates[0]);
+        }
+        const auto near = [&cuts](uint64_t frame) {
+            return std::ranges::any_of(cuts, [frame](uint64_t cut) { return cut + 200 >= frame && cut <= frame + 200; });
+        };
+        EXPECT_TRUE(near(5100)) << "a cut in the first gap";
+        EXPECT_TRUE(near(12100)) << "a cut in the second gap";
+        for (size_t i = 1; i < cuts.size(); ++i) {
+            EXPECT_GE(cuts[i] - cuts[i - 1], 4096U) << "cuts " << i - 1 << " and " << i;
+        }
+    }
+
+    TEST(FeatureExtractorSilenceTest, RunsShorterThanTheLeastDurationAreDropped)
+    {
+        const auto data = tone_with_gaps(8192, { { 1000, 1600 }, { 4000, 7000 } });
+        auto config = config_for(ExtractionMethod::SILENCE_DATA);
+        config.silence_threshold = 0.01;
+        config.silence_min_duration = 1024;
+
+        const auto group = GroupFeatureExtractor(config).apply_operation(Channels { std::vector<Kakshya::DataVariant> { data } }).data;
+
+        ASSERT_EQ(group.regions.size(), 1U) << "the 600 sample gap is shorter than 1024";
+        EXPECT_GE(group.regions.front().start_coordinates[0], 3900U);
+        EXPECT_LE(group.regions.front().end_coordinates[0], 7100U);
+        EXPECT_GE(group.regions.front().end_coordinates[0] - group.regions.front().start_coordinates[0] + 1, 1024U);
+    }
+
+    TEST(FeatureExtractorContainerRegionsTest, RegionsOfAContainerKeepIt)
+    {
+        const auto container = two_channels();
+        const auto output = ContainerGroupFeatureExtractor(config_for(ExtractionMethod::OVERLAPPING_WINDOWS))
+                                .apply_operation(Datum<std::shared_ptr<SignalSourceContainer>>(container));
+
+        EXPECT_EQ(output.get_container(), container);
+        ASSERT_FALSE(output.data.regions.empty());
+        EXPECT_EQ(output.data.regions.front().end_coordinates[1], 1U);
+    }
 
 } // namespace
 } // namespace MayaFlux::Test

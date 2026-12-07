@@ -389,5 +389,26 @@ namespace {
         EXPECT_TRUE(D::peak_positions(impulses(0.1, 0.8), 0.9, 1).empty());
     }
 
+    TEST(KinesisTroughTest, TheLowerOfTwoCloseMinimaIsKept)
+    {
+        const std::vector<double> data { 5, 1, 6, 7, 0.5, 6, 7, 8, 7, 2, 5 };
+        EXPECT_EQ(D::trough_positions(data, 1), (std::vector<size_t> { 1, 4, 9 }));
+        EXPECT_EQ(D::trough_positions(data, 4), (std::vector<size_t> { 4, 9 }));
+        EXPECT_EQ(D::trough_positions(data, 20), (std::vector<size_t> { 4 }));
+    }
+
+    TEST(KinesisTroughTest, AmongEqualMinimaTheEarlierIsKept)
+    {
+        const std::vector<double> data { 3, 1, 3, 1, 3 };
+        EXPECT_EQ(D::trough_positions(data, 3), (std::vector<size_t> { 1 }));
+        EXPECT_EQ(D::trough_positions(data, 0), (std::vector<size_t> { 1, 3 })) << "a distance of 0 counts as 1";
+    }
+
+    TEST(KinesisTroughTest, TooShortOrMonotoneDataHasNone)
+    {
+        EXPECT_TRUE(D::trough_positions(std::vector<double> { 0.0, 1.0 }, 1).empty());
+        EXPECT_TRUE(D::trough_positions(std::vector<double> { 1.0, 2.0, 3.0, 4.0 }, 1).empty());
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

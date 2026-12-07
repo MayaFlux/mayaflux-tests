@@ -20,10 +20,11 @@ namespace {
     using Yantra::StandardGpuFeatureExtractor;
     using FeatureInput = Yantra::Datum<std::vector<Kakshya::DataVariant>>;
 
-    constexpr std::array<ExtractionMethod, 9> k_feature_methods {
+    constexpr std::array<ExtractionMethod, 11> k_feature_methods {
         ExtractionMethod::HIGH_ENERGY_DATA, ExtractionMethod::PEAK_DATA, ExtractionMethod::OUTLIER_DATA,
         ExtractionMethod::HIGH_SPECTRAL_DATA, ExtractionMethod::ABOVE_MEAN_DATA, ExtractionMethod::OVERLAPPING_WINDOWS,
-        ExtractionMethod::ZERO_CROSSING_DATA, ExtractionMethod::SILENCE_DATA, ExtractionMethod::ONSET_DATA
+        ExtractionMethod::ZERO_CROSSING_DATA, ExtractionMethod::SILENCE_DATA, ExtractionMethod::ONSET_DATA,
+        ExtractionMethod::ONSET_PIECES, ExtractionMethod::QUIET_PIECES
     };
 
     /** Quiet noise with a loud burst of its own level every few thousand samples. */
@@ -154,8 +155,8 @@ namespace {
             const auto on = [&](Yantra::Target target) {
                 return std::ranges::count_if(found, [&](const auto& binding) { return binding.target == target; });
             };
-            EXPECT_EQ(on(Yantra::targets::cpu), 2);
-            EXPECT_EQ(on(Yantra::targets::vulkan), 2);
+            EXPECT_EQ(on(Yantra::targets::cpu), 4) << "data and container, each with samples and regions out";
+            EXPECT_EQ(on(Yantra::targets::vulkan), 4);
         }
     }
 

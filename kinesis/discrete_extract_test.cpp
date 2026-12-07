@@ -392,5 +392,33 @@ namespace {
         }
     }
 
+    TEST(KinesisSpansBetweenTest, CutsCoverTheLengthEndToEndWhateverTheirOrder)
+    {
+        const std::vector<size_t> cuts { 70, 30, 30, 0, 100, 250 };
+        EXPECT_EQ(D::spans_between(cuts, 100), (Intervals { { 0, 30 }, { 30, 70 }, { 70, 100 } }));
+    }
+
+    TEST(KinesisSpansBetweenTest, NoCutIsOneSpanAndNoLengthIsNone)
+    {
+        EXPECT_EQ(D::spans_between(std::vector<size_t> {}, 40), (Intervals { { 0, 40 } }));
+        EXPECT_TRUE(D::spans_between(std::vector<size_t> { 5 }, 0).empty());
+    }
+
+    TEST(KinesisUnjoinTest, AnIntervalAcrossAJoinIsSplitAtIt)
+    {
+        const Intervals spans { { 100, 110 }, { 500, 520 } };
+        EXPECT_EQ(D::unjoin_intervals({ { 5, 15 } }, spans), (Intervals { { 105, 110 }, { 500, 505 } }));
+        EXPECT_EQ(D::unjoin_intervals({ { 12, 18 } }, spans), (Intervals { { 502, 508 } }));
+        EXPECT_EQ(D::unjoin_intervals({ { 0, 10 } }, spans), (Intervals { { 100, 110 } })) << "ending on a join takes nothing after it";
+    }
+
+    TEST(KinesisUnjoinTest, PastTheJoinedLengthIsDroppedAndEmptySpansTakeNothing)
+    {
+        const Intervals spans { { 50, 50 }, { 60, 64 } };
+        EXPECT_EQ(D::unjoin_intervals({ { 2, 10 } }, spans), (Intervals { { 62, 64 } }));
+        EXPECT_TRUE(D::unjoin_intervals({ { 4, 9 } }, spans).empty());
+        EXPECT_TRUE(D::unjoin_intervals({ { 0, 3 } }, {}).empty());
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
