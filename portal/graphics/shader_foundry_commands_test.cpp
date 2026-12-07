@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "../../support/concurrent_support.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKCommandManager.hpp"
@@ -763,6 +764,190 @@ namespace {
         EXPECT_FALSE(shader_foundry_commands_foundry().flush_deferred());
         EXPECT_FALSE(backend()->get_command_manager().has_deferred_commands());
         backend()->get_command_manager().wait(point);
+    }
+
+
+    // ------------------------------------------------------------------
+    // Threads
+    // ------------------------------------------------------------------
+
+    constexpr size_t k_recording_threads = 6;
+
+    std::vector<uint32_t> filled_with(uint32_t value)
+    {
+        return std::vector<uint32_t>(k_shader_foundry_commands_words, value);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, ShaderFoundryDeviceTest, ThreadsRecordingAndSubmittingTheirOwnBuffersAllLand, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
+    {
+        constexpr uint32_t k_rounds = 12;
+        LogCapture::install();
+        LogCapture::clear();
+
+        std::vector<std::unique_ptr<RawVulkanBuffer>> buffers;
+        for (size_t i = 0; i < k_recording_threads; ++i) {
+            buffers.push_back(host_buffer());
+        }
+        std::vector<std::vector<Portal::Graphics::CommandBufferID>> ids(k_recording_threads);
+
+        run_threads_together(k_recording_threads, [&](size_t thread) {
+            auto& foundry = shader_foundry_commands_foundry();
+            const auto& buffer = *buffers[thread];
+            for (uint32_t round = 0; round < k_rounds; ++round) {
+                const uint32_t pattern = static_cast<uint32_t>((thread + 1) * 1000 + round);
+                const auto id = foundry.begin_commands(CommandType::COMPUTE);
+                ids[thread].push_back(id);
+                foundry.get_command_buffer(id).fillBuffer(buffer.buffer(), 0, k_shader_foundry_commands_bytes, pattern);
+
+                if (round % 2 == 0) {
+                    foundry.submit_and_wait(id);
+                } else {
+                    const auto fence = foundry.submit_async(id);
+                    ASSERT_NE(fence, INVALID_FENCE);
+                    foundry.wait_for_fence(fence);
+                    EXPECT_TRUE(foundry.is_fence_signaled(fence));
+                    foundry.release_fence(fence);
+                }
+
+                EXPECT_EQ(words(buffer), filled_with(pattern)) << "thread " << thread << " round " << round;
+                EXPECT_FALSE(foundry.get_command_buffer(id)) << "thread " << thread << " round " << round;
+            }
+        });
+
+        std::vector<Portal::Graphics::CommandBufferID> all;
+        for (const auto& thread_ids : ids) {
+            all.insert(all.end(), thread_ids.begin(), thread_ids.end());
+        }
+        ASSERT_EQ(all.size(), k_recording_threads * k_rounds);
+        std::ranges::sort(all);
+        EXPECT_EQ(std::ranges::adjacent_find(all), all.end()) << "two buffers got one ID";
+        expect_no_validation_messages();
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, ShaderFoundryDeviceTest, ThreadsReleasingOneFenceTogetherReleaseItOnce, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
+    {
+        LogCapture::install();
+        LogCapture::clear();
+        Portal::Graphics::SlotArena arena;
+        ASSERT_TRUE(arena.initialize(64, Portal::Graphics::BufferUsageHint::UNIFORM, 2));
+        const auto buffer = host_buffer();
+
+        for (int round = 0; round < 20; ++round) {
+            const auto id = shader_foundry_commands_foundry().begin_commands(CommandType::COMPUTE);
+            shader_foundry_commands_foundry().get_command_buffer(id).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, k_pattern);
+            shader_foundry_commands_foundry().hold_until_complete(id, arena.lease(0));
+            const auto fence = shader_foundry_commands_foundry().submit_async(id);
+            ASSERT_NE(fence, INVALID_FENCE);
+
+            run_threads_together(k_recording_threads, [fence](size_t) {
+                shader_foundry_commands_foundry().release_fence(fence);
+            });
+
+            EXPECT_FALSE(shader_foundry_commands_foundry().get_command_buffer(id));
+            EXPECT_FALSE(shader_foundry_commands_foundry().is_fence_signaled(fence));
+        }
+
+        backend()->wait_idle();
+        shader_foundry_commands_foundry().submit_and_wait(shader_foundry_commands_foundry().begin_commands(CommandType::COMPUTE));
+        EXPECT_EQ(arena.acquire(), 0U) << "a lease outlived its released fence";
+        arena.release();
+        expect_no_validation_messages();
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, ShaderFoundryDeviceTest, BuffersRetiredOnSomeThreadsWhileOthersBeginAreAllReleased, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
+    {
+        constexpr size_t k_each = 16;
+        LogCapture::install();
+        LogCapture::clear();
+
+        std::vector<std::vector<Portal::Graphics::CommandBufferID>> retired(k_recording_threads);
+        run_threads_together(k_recording_threads, [&retired](size_t thread) {
+            auto& foundry = shader_foundry_commands_foundry();
+            for (size_t i = 0; i < k_each; ++i) {
+                const auto id = foundry.begin_commands(CommandType::COMPUTE);
+                if (thread % 2 == 0) {
+                    const std::array<Portal::Graphics::CommandBufferID, 1> ids { id };
+                    foundry.retire_after_submit(ids);
+                    retired[thread].push_back(id);
+                } else {
+                    foundry.submit_and_wait(id);
+                }
+            }
+        });
+
+        backend()->wait_idle();
+        shader_foundry_commands_foundry().submit_and_wait(shader_foundry_commands_foundry().begin_commands(CommandType::COMPUTE));
+
+        for (const auto& ids : retired) {
+            for (const auto id : ids) {
+                EXPECT_FALSE(shader_foundry_commands_foundry().get_command_buffer(id)) << "retired buffer " << id << " was never released";
+            }
+        }
+        expect_no_validation_messages();
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, ShaderFoundryDeviceTest, DescriptorSetsAllocatedAndWrittenOnManyThreadsStayDistinct, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
+    {
+        constexpr size_t k_threads = 8;
+        constexpr size_t k_each = 48;
+        LogCapture::install();
+        LogCapture::clear();
+        StorageLayout layout;
+        const auto buffer = host_buffer();
+
+        std::vector<std::vector<Portal::Graphics::DescriptorSetID>> ids(k_threads);
+        run_threads_together(k_threads, [&](size_t thread) {
+            auto& foundry = shader_foundry_commands_foundry();
+            for (size_t i = 0; i < k_each; ++i) {
+                const auto id = foundry.allocate_descriptor_set(layout.get());
+                foundry.update_descriptor_buffer(id, 0, vk::DescriptorType::eStorageBuffer,
+                    buffer->buffer(), 0, k_shader_foundry_commands_bytes);
+                ids[thread].push_back(id);
+            }
+        });
+
+        std::vector<Portal::Graphics::DescriptorSetID> all_ids;
+        std::vector<VkDescriptorSet> all_sets;
+        for (const auto& thread_ids : ids) {
+            for (const auto id : thread_ids) {
+                all_ids.push_back(id);
+                const auto set = shader_foundry_commands_foundry().get_descriptor_set(id);
+                EXPECT_TRUE(set);
+                all_sets.push_back(set);
+            }
+        }
+        ASSERT_EQ(all_ids.size(), k_threads * k_each);
+        std::ranges::sort(all_ids);
+        std::ranges::sort(all_sets);
+        EXPECT_EQ(std::ranges::adjacent_find(all_ids), all_ids.end());
+        EXPECT_EQ(std::ranges::adjacent_find(all_sets), all_sets.end());
+        expect_no_validation_messages();
+    }
+
+    TEST_F(ShaderFoundryDeviceTest, TimestampsFromManyThreadsAreEachKeptUnderTheirOwnBuffer)
+    {
+        constexpr uint32_t k_rounds = 6;
+        std::vector<std::unique_ptr<RawVulkanBuffer>> buffers;
+        for (size_t i = 0; i < k_recording_threads; ++i) {
+            buffers.push_back(host_buffer());
+        }
+
+        run_threads_together(k_recording_threads, [&buffers](size_t thread) {
+            auto& foundry = shader_foundry_commands_foundry();
+            const std::string label = "t" + std::to_string(thread);
+            for (uint32_t round = 0; round < k_rounds; ++round) {
+                const auto id = foundry.begin_commands(CommandType::COMPUTE);
+                foundry.begin_timestamp(id, label);
+                foundry.get_command_buffer(id).fillBuffer(buffers[thread]->buffer(), 0, k_shader_foundry_commands_bytes, round);
+                foundry.end_timestamp(id, label);
+                foundry.submit_and_wait(id);
+
+                const auto result = foundry.get_timestamp_result(id, label);
+                EXPECT_TRUE(result.valid) << "thread " << thread << " round " << round;
+                EXPECT_EQ(result.label, label);
+                EXPECT_FALSE(foundry.get_timestamp_result(id, "t" + std::to_string(thread + 1)).valid);
+            }
+        });
     }
 
 } // namespace

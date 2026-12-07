@@ -3,6 +3,7 @@
 
 #include <string_view>
 
+#include "../../support/concurrent_support.hpp"
 #include "../../support/scoped_working_dir.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
@@ -393,6 +394,133 @@ void main() {
 
         EXPECT_NE(reloaded, nullptr);
         EXPECT_TRUE(shader_foundry().is_cached("dilate.comp"));
+    }
+
+    // ------------------------------------------------------------------
+    // Threads
+    // ------------------------------------------------------------------
+
+    constexpr size_t k_loader_threads = 8;
+
+    bool shader_is_loaded(ShaderID id)
+    {
+        return !shader_foundry().get_shader_reflection(id).descriptor_bindings.empty();
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, ShaderFoundryTest, ThreadsLoadingOneSourceAtOnceShareOneShaderAndEachHoldsIt, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
+    {
+        ASSERT_TRUE(shader_foundry().initialize(backend()));
+        LogCapture::install();
+        LogCapture::clear();
+
+        std::array<ShaderID, k_loader_threads> ids {};
+        run_threads_together(k_loader_threads, [&ids](size_t thread) {
+            ids[thread] = shader_foundry().load_shader(std::string(k_shader_foundry_compute_source), ShaderStage::COMPUTE);
+        });
+
+        ASSERT_NE(ids[0], INVALID_SHADER);
+        for (const ShaderID id : ids) {
+            EXPECT_EQ(id, ids[0]);
+        }
+
+        for (size_t i = 1; i < k_loader_threads; ++i) {
+            shader_foundry().destroy_shader(ids[0]);
+            ASSERT_TRUE(shader_is_loaded(ids[0])) << "released early, after " << i << " of " << k_loader_threads;
+        }
+        shader_foundry().destroy_shader(ids[0]);
+        EXPECT_FALSE(shader_is_loaded(ids[0]));
+        expect_no_validation_messages();
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, ShaderFoundryTest, ThreadsLoadingOneFileAtOnceShareOneCachedModule, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
+    {
+        ASSERT_TRUE(shader_foundry().initialize(backend()));
+        LogCapture::install();
+        LogCapture::clear();
+
+        std::array<ShaderID, k_loader_threads> ids {};
+        run_threads_together(k_loader_threads, [&ids](size_t thread) {
+            ids[thread] = shader_foundry().load_shader("dilate.comp");
+        });
+
+        ASSERT_NE(ids[0], INVALID_SHADER);
+        for (const ShaderID id : ids) {
+            EXPECT_EQ(id, ids[0]);
+        }
+        const auto keys = shader_foundry().get_cached_keys();
+        EXPECT_EQ(std::ranges::count(keys, "dilate.comp"), 1);
+
+        for (size_t i = 0; i < k_loader_threads; ++i) {
+            EXPECT_TRUE(shader_foundry().is_cached("dilate.comp"));
+            shader_foundry().destroy_shader(ids[0]);
+        }
+        EXPECT_FALSE(shader_foundry().is_cached("dilate.comp"));
+        expect_no_validation_messages();
+    }
+
+    TEST_F(ShaderFoundryTest, RacingRetainsAndReleasesLeaveTheHolderCountExact)
+    {
+        ASSERT_TRUE(shader_foundry().initialize(backend()));
+        const ShaderID id = shader_foundry().load_shader(std::string(k_shader_foundry_compute_source), ShaderStage::COMPUTE);
+        ASSERT_NE(id, INVALID_SHADER);
+
+        run_threads_together(k_loader_threads, [id](size_t) {
+            for (int i = 0; i < 200; ++i) {
+                shader_foundry().retain_shader(id);
+                shader_foundry().destroy_shader(id);
+            }
+        });
+
+        ASSERT_TRUE(shader_is_loaded(id)) << "a release was counted twice";
+        shader_foundry().destroy_shader(id);
+        EXPECT_FALSE(shader_is_loaded(id)) << "a retain was lost or counted twice";
+    }
+
+    TEST_F(ShaderFoundryTest, ThreadsLoadingDifferentSourcesGetDifferentShaders)
+    {
+        ASSERT_TRUE(shader_foundry().initialize(backend()));
+
+        std::array<ShaderID, k_loader_threads> ids {};
+        run_threads_together(k_loader_threads, [&ids](size_t thread) {
+            ids[thread] = shader_foundry().load_shader(
+                std::string(k_shader_foundry_compute_source) + "// variant " + std::to_string(thread) + "\n",
+                ShaderStage::COMPUTE);
+        });
+
+        for (const ShaderID id : ids) {
+            EXPECT_NE(id, INVALID_SHADER);
+            EXPECT_TRUE(shader_is_loaded(id));
+        }
+        auto sorted = ids;
+        std::ranges::sort(sorted);
+        EXPECT_EQ(std::ranges::adjacent_find(sorted), sorted.end());
+    }
+
+    TEST_F(ShaderFoundryTest, AShaderDestroyedWhileOthersLoadItIsEitherSharedOrLoadedAfresh)
+    {
+        ASSERT_TRUE(shader_foundry().initialize(backend()));
+
+        for (int round = 0; round < 20; ++round) {
+            const ShaderID first = shader_foundry().load_shader("dilate.comp");
+            ASSERT_NE(first, INVALID_SHADER);
+            std::array<ShaderID, k_loader_threads> ids {};
+            run_threads_together(k_loader_threads, [&ids, first](size_t thread) {
+                if (thread == 0) {
+                    shader_foundry().destroy_shader(first);
+                } else {
+                    ids[thread] = shader_foundry().load_shader("dilate.comp");
+                }
+            });
+
+            for (size_t thread = 1; thread < k_loader_threads; ++thread) {
+                ASSERT_NE(ids[thread], INVALID_SHADER);
+                EXPECT_TRUE(shader_is_loaded(ids[thread])) << "round " << round << " thread " << thread;
+            }
+            for (size_t thread = 1; thread < k_loader_threads; ++thread) {
+                shader_foundry().destroy_shader(ids[thread]);
+            }
+            EXPECT_FALSE(shader_foundry().is_cached("dilate.comp")) << "round " << round;
+        }
     }
 
     // ------------------------------------------------------------------

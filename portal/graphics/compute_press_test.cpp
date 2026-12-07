@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "../../support/concurrent_support.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
@@ -584,6 +585,86 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         EXPECT_THROW(press().bind_descriptor_sets(cmd, id, { 9999 }), std::invalid_argument);
 
         foundry().submit_and_wait(cmd);
+    }
+
+
+    // ------------------------------------------------------------------
+    // Threads
+    // ------------------------------------------------------------------
+
+    constexpr size_t k_press_threads = 6;
+
+    MAYAFLUX_TEST_WITH(TEST_F, ComputePressTest, ThreadsCreatingAndRunningPipelinesAtOnceEachGetTheirOwnResult, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
+    {
+        constexpr size_t k_each = 4;
+        LogCapture::install();
+        LogCapture::clear();
+        const ShaderID shader = compute_shader();
+        ASSERT_NE(shader, INVALID_SHADER);
+
+        std::vector<std::unique_ptr<RawVulkanBuffer>> buffers;
+        for (size_t i = 0; i < k_press_threads; ++i) {
+            buffers.push_back(storage_buffer());
+        }
+        std::vector<std::vector<Portal::Graphics::ComputePipelineID>> ids(k_press_threads);
+
+        run_threads_together(k_press_threads, [&](size_t thread) {
+            for (size_t i = 0; i < k_each; ++i) {
+                const auto id = press().create_pipeline(shader, one_storage_binding(), sizeof(uint32_t));
+                ASSERT_NE(id, INVALID_COMPUTE_PIPELINE);
+                ids[thread].push_back(id);
+            }
+
+            const auto id = ids[thread].back();
+            const auto sets = press().allocate_pipeline_descriptors(id);
+            ASSERT_EQ(sets.size(), 1U);
+            const auto& buffer = *buffers[thread];
+            fill_ascending(buffer);
+            foundry().update_descriptor_buffer(sets[0], 0, vk::DescriptorType::eStorageBuffer, buffer.buffer(), 0, k_bytes);
+            const auto factor = static_cast<uint32_t>(thread + 2);
+
+            const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+            press().bind_all(cmd, id, sets, &factor, sizeof(factor));
+            press().dispatch(cmd, 1, 1, 1);
+            foundry().submit_and_wait(cmd);
+
+            EXPECT_EQ(words(buffer), ascending_times(factor)) << "thread " << thread;
+        });
+
+        std::vector<Portal::Graphics::ComputePipelineID> all;
+        for (const auto& thread_ids : ids) {
+            for (const auto id : thread_ids) {
+                EXPECT_TRUE(press().has_pipeline(id));
+                all.push_back(id);
+            }
+        }
+        ASSERT_EQ(all.size(), k_press_threads * k_each);
+        std::ranges::sort(all);
+        EXPECT_EQ(std::ranges::adjacent_find(all), all.end());
+        expect_no_validation_messages();
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, ComputePressTest, ThreadsDestroyingOnePipelineTogetherCleanItUpOnce, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
+    {
+        LogCapture::install();
+        LogCapture::clear();
+        const ShaderID shader = compute_shader();
+
+        for (int round = 0; round < 20; ++round) {
+            const auto id = press().create_pipeline(shader, one_storage_binding(), sizeof(uint32_t));
+            ASSERT_NE(id, INVALID_COMPUTE_PIPELINE);
+
+            run_threads_together(k_press_threads, [id](size_t) {
+                press().destroy_pipeline(id);
+            });
+
+            EXPECT_FALSE(press().has_pipeline(id)) << "round " << round;
+        }
+
+        foundry().submit_and_wait(foundry().begin_commands(CommandType::COMPUTE));
+        foundry().wait_submitted();
+        foundry().submit_and_wait(foundry().begin_commands(CommandType::COMPUTE));
+        expect_no_validation_messages();
     }
 
 } // namespace

@@ -3,6 +3,7 @@
 
 #include <string_view>
 
+#include "../../support/concurrent_support.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKGraphicsPipeline.hpp"
@@ -683,6 +684,80 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
         EXPECT_NO_THROW(flow().unregister_window(nullptr));
         EXPECT_FALSE(flow().is_window_registered(nullptr));
         EXPECT_TRUE(flow().get_registered_windows().empty());
+    }
+
+
+    // ------------------------------------------------------------------
+    // Threads
+    // ------------------------------------------------------------------
+
+    constexpr size_t k_flow_threads = 8;
+
+    MAYAFLUX_TEST_WITH(TEST_F, RenderFlowTest, ThreadsAskingForOneConfigAtOnceShareOneState, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
+    {
+        LogCapture::install();
+        LogCapture::clear();
+        const auto config = basic_config();
+
+        std::array<RenderPipelineID, k_flow_threads> ids {};
+        run_threads_together(k_flow_threads, [&ids, &config](size_t thread) {
+            ids[thread] = flow().create_pipeline(config, { k_color_format });
+        });
+
+        for (size_t thread = 0; thread < k_flow_threads; ++thread) {
+            ASSERT_NE(ids[thread], INVALID_RENDER_PIPELINE);
+            EXPECT_TRUE(share_state(ids[0], ids[thread])) << "thread " << thread << " built its own state";
+        }
+        auto sorted = ids;
+        std::ranges::sort(sorted);
+        EXPECT_EQ(std::ranges::adjacent_find(sorted), sorted.end());
+
+        const auto latecomer = flow().create_pipeline(config, { k_color_format });
+        EXPECT_TRUE(share_state(ids[0], latecomer));
+        expect_no_validation_messages();
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, RenderFlowTest, SharersComingAndGoingOnManyThreadsLeaveTheHeldStateIntact, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
+    {
+        LogCapture::install();
+        LogCapture::clear();
+        const auto config = basic_config();
+        const auto held = flow().create_pipeline(config, { k_color_format });
+        ASSERT_NE(held, INVALID_RENDER_PIPELINE);
+        const auto layout = flow().get_view_transform_layout(held);
+
+        run_threads_together(k_flow_threads, [&config, held](size_t thread) {
+            for (int i = 0; i < 20; ++i) {
+                const auto id = flow().create_pipeline(config, { k_color_format });
+                ASSERT_NE(id, INVALID_RENDER_PIPELINE);
+                EXPECT_TRUE(share_state(held, id)) << "thread " << thread << " pass " << i;
+                flow().destroy_pipeline(id);
+                EXPECT_FALSE(flow().get_view_transform_layout(id));
+            }
+        });
+
+        EXPECT_EQ(flow().get_view_transform_layout(held), layout);
+        EXPECT_FALSE(flow().allocate_pipeline_descriptors(held).empty());
+        expect_no_validation_messages();
+    }
+
+    TEST_F(RenderFlowTest, ThreadsDestroyingOnePipelineTogetherRemoveItOnce)
+    {
+        const auto config = basic_config();
+        const auto keeper = flow().create_pipeline(config, { k_color_format });
+        const auto layout = flow().get_view_transform_layout(keeper);
+
+        for (int round = 0; round < 20; ++round) {
+            const auto id = flow().create_pipeline(config, { k_color_format });
+            ASSERT_NE(id, INVALID_RENDER_PIPELINE);
+
+            run_threads_together(k_flow_threads, [id](size_t) {
+                flow().destroy_pipeline(id);
+            });
+
+            EXPECT_FALSE(flow().get_view_transform_layout(id)) << "round " << round;
+            EXPECT_EQ(flow().get_view_transform_layout(keeper), layout) << "round " << round;
+        }
     }
 
 } // namespace

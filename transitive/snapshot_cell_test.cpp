@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
+#include "MayaFlux/Transitive/Memory/FlatMap.hpp"
 #include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
@@ -394,6 +395,124 @@ namespace {
         cell.publish(Versioned(-1, 8));
 
         EXPECT_EQ(LiveCount::live.load(), 1);
+    }
+
+
+    using SnapshotNames = Memory::FlatMap<int, std::string>;
+
+    TEST_F(SnapshotCellTest, FindInGivesNothingForAnEmptyCellOrAMissingKey)
+    {
+        Memory::SnapshotCell<SnapshotNames> cell;
+        EXPECT_FALSE(Memory::find_in(cell, 1));
+
+        Memory::put_in(cell, 2, std::string("two"));
+
+        EXPECT_FALSE(Memory::find_in(cell, 1));
+        EXPECT_EQ(Memory::find_in(cell, 2), "two");
+    }
+
+    TEST_F(SnapshotCellTest, AValueFoundOutlivesItsEntry)
+    {
+        Memory::SnapshotCell<Memory::FlatMap<int, std::shared_ptr<Versioned>>> cell;
+        Memory::put_in(cell, 1, std::make_shared<Versioned>(7, 2));
+
+        const auto found = Memory::find_in(cell, 1);
+        Memory::take_from(cell, 1);
+        cell.reset();
+
+        ASSERT_TRUE(found && *found);
+        EXPECT_EQ((*found)->values, std::vector<int>(2, 7));
+    }
+
+    TEST_F(SnapshotCellTest, TakingAMissingKeyPublishesNoNewSnapshot)
+    {
+        Memory::SnapshotCell<SnapshotNames> cell;
+        Memory::put_in(cell, 1, std::string("one"));
+        const SnapshotNames* before = cell.read().get();
+
+        EXPECT_FALSE(Memory::take_from(cell, 2));
+
+        EXPECT_EQ(cell.read().get(), before);
+    }
+
+    TEST_F(SnapshotCellTest, PutInOverwritesAnExistingKey)
+    {
+        Memory::SnapshotCell<SnapshotNames> cell;
+        Memory::put_in(cell, 1, std::string("one"));
+        Memory::put_in(cell, 1, std::string("uno"));
+
+        ASSERT_TRUE(cell.read());
+        EXPECT_EQ(cell.read()->size(), 1U);
+        EXPECT_EQ(Memory::find_in(cell, 1), "uno");
+    }
+
+    TEST_F(SnapshotCellTest, ConcurrentTakesOfOneKeyGiveItToExactlyOneThread)
+    {
+        constexpr size_t k_threads = 8;
+        constexpr int k_rounds = 200;
+        Memory::SnapshotCell<SnapshotNames> cell;
+
+        for (int round = 0; round < k_rounds; ++round) {
+            Memory::put_in(cell, round, std::to_string(round));
+            std::atomic<int> winners { 0 };
+            std::vector<std::thread> threads;
+            start_together(threads, k_threads, [&](size_t) {
+                if (const auto taken = Memory::take_from(cell, round)) {
+                    EXPECT_EQ(*taken, std::to_string(round));
+                    ++winners;
+                }
+            });
+            ASSERT_EQ(winners.load(), 1) << "round " << round;
+            ASSERT_FALSE(Memory::find_in(cell, round));
+        }
+    }
+
+    TEST_F(SnapshotCellTest, ConcurrentPutsOfDistinctKeysLoseNone)
+    {
+        constexpr size_t k_threads = 8;
+        constexpr int k_each = 200;
+        Memory::SnapshotCell<SnapshotNames> cell;
+
+        std::vector<std::thread> threads;
+        start_together(threads, k_threads, [&cell](size_t thread) {
+            for (int i = 0; i < k_each; ++i) {
+                const int key = static_cast<int>(thread) * k_each + i;
+                Memory::put_in(cell, key, std::to_string(key));
+            }
+        });
+
+        const auto names = cell.read();
+        ASSERT_TRUE(names);
+        ASSERT_EQ(names->size(), k_threads * k_each);
+        for (const auto& [key, name] : *names) {
+            EXPECT_EQ(name, std::to_string(key));
+        }
+    }
+
+    TEST_F(SnapshotCellTest, ATokenPassedByTakeAndPutIsNeverLostOrDuplicated)
+    {
+        constexpr size_t k_threads = 8;
+        constexpr int k_passes = 500;
+        Memory::SnapshotCell<Memory::FlatMap<int, int>> cell;
+        Memory::put_in(cell, 0, 0);
+
+        std::atomic<int> passes { 0 };
+        std::vector<std::thread> threads;
+        start_together(threads, k_threads, [&](size_t) {
+            int mine = 0;
+            while (mine < k_passes) {
+                if (const auto token = Memory::take_from(cell, 0)) {
+                    Memory::put_in(cell, 0, *token + 1);
+                    ++mine;
+                    ++passes;
+                } else {
+                    std::this_thread::yield();
+                }
+            }
+        });
+
+        EXPECT_EQ(passes.load(), static_cast<int>(k_threads) * k_passes);
+        EXPECT_EQ(Memory::find_in(cell, 0), static_cast<int>(k_threads) * k_passes);
     }
 
 } // namespace
