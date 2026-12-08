@@ -175,7 +175,7 @@ namespace {
         const auto registry = make_default_registry();
         for (const auto& entry : registry.entries()) {
             EXPECT_TRUE(entry.name.ends_with("Analyzer") || entry.name.ends_with("Extractor")
-                || entry.name.ends_with("Sorter") || entry.name.ends_with("Transformer")
+                || entry.name.ends_with("Sorter") || entry.name.ends_with("Selector") || entry.name.ends_with("Transformer")
                 || entry.name.starts_with("StandardSorter") || entry.name.starts_with("StandardVectorSorter"))
                 << entry.name;
             EXPECT_EQ(entry.name.find_first_of(":<> ,"), std::string::npos) << entry.name;

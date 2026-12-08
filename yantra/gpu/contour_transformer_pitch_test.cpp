@@ -191,7 +191,7 @@ namespace {
         for (size_t i = 0; i < source.size(); ++i) {
             source[i] = (i < k_pitch_half ? 0.6 : 0.15) * std::sin(2.0 * std::numbers::pi * static_cast<double>(i) / 64.0);
         }
-        ASSERT_GT(Yantra::GpuEnergyAnalyzer<>::fitness(Yantra::DataIO { std::vector<Kakshya::DataVariant> { source } }), 1.0F)
+        ASSERT_GT(Yantra::StandardGpuEnergyAnalyzer::fitness(Yantra::DataIO { std::vector<Kakshya::DataVariant> { source } }), 1.0F)
             << "the sound must be long enough for the device to be chosen";
 
         const auto answer = ContourTransformer().apply_operation(Yantra::Datum<Kakshya::RegionGroup> { device_swapped(), make_audio_container(source) });

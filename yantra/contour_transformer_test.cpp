@@ -1,9 +1,12 @@
+#include "../support/audio_container.hpp"
 #include "MayaFlux/Kinesis/Discrete/Spectral.hpp"
 #include "MayaFlux/Kinesis/Discrete/Taper.hpp"
+#include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/ContourTransformer.hpp"
-#include "../support/audio_container.hpp"
 
 #include <gtest/gtest.h>
+#include <random>
+
 #include "../support/test_metadata.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
@@ -146,8 +149,7 @@ namespace {
         const auto source = two_halves(0.6, 0.15);
         const auto container = make_audio_container(source);
 
-        const auto moved = channel(ContourTransformer(moving_level()).apply_operation(
-            Grains { grains_of({ { 0, k_half }, { k_half, 2 * k_half } }), container }));
+        const auto moved = channel(ContourTransformer(moving_level()).apply_operation(Grains { grains_of({ { 0, k_half }, { k_half, 2 * k_half } }), container }));
 
         ASSERT_EQ(moved.size(), source.size());
         for (size_t i = 0; i < source.size(); i += 97) {
@@ -160,8 +162,7 @@ namespace {
         const auto source = two_halves(0.6, 0.15);
         const auto container = make_audio_container(source);
 
-        const auto moved = channel(ContourTransformer(moving_level()).apply_operation(
-            Grains { grains_of({ { k_half, 2 * k_half } }), container }));
+        const auto moved = channel(ContourTransformer(moving_level()).apply_operation(Grains { grains_of({ { k_half, 2 * k_half } }), container }));
 
         EXPECT_NEAR(level(moved, 4000, 20000), level(source, 28000, 44000), 0.02 * level(source, 28000, 44000));
         for (size_t i = k_half + 2048; i < source.size(); i += 97) {
@@ -270,6 +271,32 @@ namespace {
         EXPECT_NEAR(crossing_rate(moved, 4000, 20000), 2.0 * crossing_rate(source, 4000, 20000), 0.05 * 2.0 * crossing_rate(source, 4000, 20000));
     }
 
+    TEST(ContourTransformerPitchedTest, PeriodicShareMovesHowNoisyEachHalfIsAsFarAsTheSplitAllows)
+    {
+        std::vector<double> source(2 * k_half);
+        std::mt19937 noise(3);
+        std::uniform_real_distribution<double> spread(-1.0, 1.0);
+        for (size_t i = 0; i < source.size(); ++i) {
+            const double phase = 2.0 * std::numbers::pi * static_cast<double>(i) / 100.0;
+            source[i] = 0.3 * std::sin(phase) + 0.15 * std::sin(2.0 * phase) + (i < k_half ? 0.01 : 0.12) * spread(noise);
+        }
+        const auto container = make_audio_container(source);
+        auto step = pitched_by_crossings(PitchedMove::PERIODIC_SHARE);
+        step.confidence_threshold = 0.3;
+
+        const auto moved = channel(ContourTransformer(with_steps({ step })).apply_operation(Grains { grains_of(k_swapped), container }));
+
+        ASSERT_EQ(moved.size(), source.size());
+        EXPECT_NEAR(crossing_rate(moved, 4000, 20000), crossing_rate(source, 28000, 44000), 0.15 * crossing_rate(source, 28000, 44000));
+        EXPECT_NEAR(level(moved, 4000, 20000), level(source, 4000, 20000), 0.05 * level(source, 4000, 20000));
+
+        const auto split = Kinesis::Discrete::pitch_scaled_split(source, std::vector<double>(source.size(), 100.0), 4, 256);
+        const double cleanest = crossing_rate(split.first, 28000, 44000);
+        ASSERT_LT(cleanest, crossing_rate(source, 28000, 44000));
+        EXPECT_NEAR(crossing_rate(moved, 28000, 44000), cleanest, 0.1 * cleanest)
+            << "the noisy half is made as clean as its periodic part, which keeps the noise at the harmonic bins";
+    }
+
     TEST(ContourTransformerStepsTest, StepsMoveInOrderEachOnWhatTheLastLeft)
     {
         const auto source = two_halves(0.6, 0.15, 64.0, 32.0);
@@ -330,10 +357,51 @@ namespace {
             std::runtime_error);
     }
 
+    TEST(ContourTransformerRegistryTest, OnceAddedAGrammarResolvesItByItsFamily)
+    {
+        auto registry = Yantra::make_default_registry();
+        const Yantra::ComputationSignature pitched_family(ContourQuantity::PITCHED);
+        EXPECT_TRUE(registry.resolve(pitched_family).empty()) << "not in the default registry";
+
+        registry.add<ContourTransformer>().add<ContourTransformer>();
+
+        const std::type_index contour { typeid(ContourTransformer) };
+        ASSERT_EQ(std::ranges::count(registry.entries(), contour, &Yantra::OperationRegistry::Entry::type), 1)
+            << "adding twice lists it once";
+        const auto entry = std::ranges::find(registry.entries(), contour, &Yantra::OperationRegistry::Entry::type);
+        EXPECT_TRUE(entry->assets.empty());
+        EXPECT_EQ(entry->name, "ContourTransformer");
+
+        const auto found = registry.resolve(pitched_family);
+        ASSERT_EQ(found.size(), 1U);
+        const auto pitched = std::any_cast<std::shared_ptr<ContourTransformer>>(found.front().instance);
+        const auto source = two_halves(0.4, 0.4, 64.0, 32.0);
+        const auto moved = channel(pitched->apply_operation(Grains { grains_of(k_swapped), make_audio_container(source) }));
+        EXPECT_NEAR(crossing_rate(moved, 4000, 20000), crossing_rate(source, 28000, 44000), 0.05 * crossing_rate(source, 28000, 44000))
+            << "the selection makes one PITCHED step with Granular's defaults";
+    }
+
+    TEST(ContourTransformerStepsTest, NoStepsMakeOneOfTheSelectedFamilyAndStepsGivenOverrideIt)
+    {
+        const auto source = two_halves(0.6, 0.15, 64.0, 32.0);
+        const auto container = make_audio_container(source);
+        ContourTransformerConfig dynamics;
+        ContourTransformerConfig overridden;
+        overridden.operation = ContourQuantity::PROJECTIONS;
+        overridden.steps = { ContourStep {} };
+
+        const auto levelled = channel(ContourTransformer(dynamics).apply_operation(Grains { grains_of(k_swapped), container }));
+        const auto stepped = channel(ContourTransformer(overridden).apply_operation(Grains { grains_of(k_swapped), container }));
+
+        EXPECT_NEAR(level(levelled, 4000, 20000), level(source, 28000, 44000), 0.02 * level(source, 28000, 44000));
+        EXPECT_NEAR(crossing_rate(levelled, 4000, 20000), crossing_rate(source, 4000, 20000), 1e-3) << "DYNAMICS leaves the crossings";
+        for (size_t i = 0; i < source.size(); i += 97) {
+            ASSERT_DOUBLE_EQ(stepped[i], levelled[i]) << "frame " << i;
+        }
+    }
+
     TEST(ContourTransformerEdgeTest, SettingsThatCannotMoveAreRefused)
     {
-        EXPECT_THROW(ContourTransformer { with_steps({}) }, std::invalid_argument);
-
         ContourStep hopless;
         hopless.hop_size = 0;
         EXPECT_THROW(ContourTransformer { with_steps({ hopless }) }, std::invalid_argument);
@@ -367,6 +435,10 @@ namespace {
         ContourStep loose_bins = pitched_by_crossings(PitchedMove::SCALED_BINS);
         loose_bins.hop_size = 768;
         EXPECT_THROW(ContourTransformer { with_steps({ loose_bins }) }, std::invalid_argument);
+
+        ContourStep unshared = pitched_by_crossings(PitchedMove::PERIODIC_SHARE);
+        unshared.most_share = 0.5;
+        EXPECT_THROW(ContourTransformer { with_steps({ unshared }) }, std::invalid_argument);
 
         ContourStep upside_down = pitched_by_crossings(PitchedMove::PERIODS);
         upside_down.low_frequency = 500.0;

@@ -1,9 +1,11 @@
-#include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
+#include "gtest/gtest.h"
 
 #include "MayaFlux/Kinesis/Discrete/Analysis.hpp"
 #include "MayaFlux/Kinesis/Discrete/Spectral.hpp"
 #include "MayaFlux/Kinesis/Discrete/Transform.hpp"
+
+#include <random>
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -99,7 +101,19 @@ namespace {
         }
     }
 
-    TEST(KinesisExponentialTiltTest, ATargetOutOfReachEndsAtTheBoundAndMovesTowardIt)
+    /** Relative entropy in nats of the series under gains from the series, both over the series' total. */
+    double change_of(const std::vector<double>& series, const std::vector<double>& gains)
+    {
+        const double total = sum_under(series, std::vector<double>(series.size(), 1.0));
+        double entropy = 1.0;
+        for (size_t k = 0; k < series.size(); ++k) {
+            const double q = series[k] * gains[k] / total;
+            entropy += q * std::log(gains[k]) - q;
+        }
+        return entropy;
+    }
+
+    TEST(KinesisExponentialTiltTest, ATargetOutOfReachMovesTowardItAndStopsAtTheMostChange)
     {
         const auto series = uneven_series(33);
         const double before = mean_index(series, std::vector<double>(series.size(), 1.0));
@@ -107,13 +121,33 @@ namespace {
 
         const auto gains = D::exponential_tilt(series, rows, targets, 2.0);
 
-        const double after = mean_index(series, gains);
-        EXPECT_GT(after, before);
-        EXPECT_LT(after, 32.0);
         for (const double g : gains) {
             ASSERT_TRUE(std::isfinite(g));
-            EXPECT_LE(g, std::exp(4.0) + 1e-9) << "two rows each bounded by 2 after scaling to a largest weight of 1";
         }
+        EXPECT_GT(mean_index(series, gains), before);
+        EXPECT_LE(change_of(series, gains), 2.0 + 1e-9);
+    }
+
+    TEST(KinesisExponentialTiltTest, RowsThatSumToAnotherAndRowsOverNearEmptyValuesAreMet)
+    {
+        std::vector<double> series(65);
+        for (size_t k = 0; k < series.size(); ++k) {
+            series[k] = k < 32 ? 1.0 + 0.1 * static_cast<double>(k % 3) : 1e-15;
+        }
+        const size_t n = series.size();
+        std::vector<double> rows(4 * n, 0.0);
+        for (size_t k = 0; k < n; ++k) {
+            rows[k] = 1.0;
+            rows[n + k] = static_cast<double>(k);
+            rows[(k < 16 ? 2 : 3) * n + k] = 1.0;
+        }
+        const double total = sum_under(series, std::vector<double>(n, 1.0));
+        const std::vector<double> targets { total, 10.0 * total, 0.6 * total, 0.4 * total };
+
+        const auto gains = D::exponential_tilt(series, rows, targets, 8.0);
+
+        EXPECT_NEAR(sum_under(series, gains), total, 1e-6 * total);
+        EXPECT_NEAR(mean_index(series, gains), 10.0, 1e-6);
     }
 
     TEST(KinesisExponentialTiltTest, RepeatedRowsAreSolvedTogether)
@@ -212,6 +246,104 @@ namespace {
         EXPECT_EQ(D::resampled_overlap_add(source, ratios, 512, 300), source);
         EXPECT_EQ(D::resampled_overlap_add(source, ratios, 512, 0), source);
         EXPECT_TRUE(D::resampled_overlap_add({}, ratios, 512, 128).empty());
+    }
+
+    /** Harmonics 1 and 2 of a period of 64 samples, of equal amplitude. */
+    std::vector<double> two_harmonics(size_t n)
+    {
+        std::vector<double> data(n);
+        for (size_t i = 0; i < n; ++i) {
+            const double phase = 2.0 * std::numbers::pi * static_cast<double>(i) / 64.0;
+            data[i] = 0.3 * std::sin(phase) + 0.3 * std::sin(2.0 * phase + 0.7);
+        }
+        return data;
+    }
+
+    double energy_over(const std::vector<double>& data, size_t first, size_t end)
+    {
+        double sum = 0.0;
+        for (size_t i = first; i < end; ++i) {
+            sum += data[i] * data[i];
+        }
+        return sum;
+    }
+
+    TEST(KinesisPitchScaledSplitTest, ThePartsAlwaysSumToTheSignal)
+    {
+        auto source = two_harmonics(12000);
+        std::mt19937 noise(7);
+        std::uniform_real_distribution<double> spread(-0.2, 0.2);
+        for (double& v : source) {
+            v += spread(noise);
+        }
+        std::vector<double> periods(source.size(), 64.0);
+        std::fill(periods.begin() + 5000, periods.begin() + 7000, 0.0);
+
+        const auto [periodic, aperiodic] = D::pitch_scaled_split(source, periods, 4, 256);
+
+        ASSERT_EQ(periodic.size(), source.size());
+        ASSERT_EQ(aperiodic.size(), source.size());
+        for (size_t i = 0; i < source.size(); ++i) {
+            ASSERT_NEAR(periodic[i] + aperiodic[i], source[i], 1e-9) << "sample " << i;
+        }
+    }
+
+    TEST(KinesisPitchScaledSplitTest, ASignalThatRepeatsAtItsPeriodIsAllPeriodic)
+    {
+        const auto source = two_harmonics(12000);
+
+        const auto [periodic, aperiodic] = D::pitch_scaled_split(source, std::vector<double>(source.size(), 64.0), 4, 256);
+
+        EXPECT_LT(energy_over(aperiodic, 1000, 11000), 1e-6 * energy_over(source, 1000, 11000));
+    }
+
+    TEST(KinesisPitchScaledSplitTest, NoiseOverAToneGoesMostlyToTheAperiodicPart)
+    {
+        const auto tone = two_harmonics(12000);
+        std::vector<double> source = tone;
+        std::mt19937 noise(11);
+        std::uniform_real_distribution<double> spread(-0.2, 0.2);
+        for (double& v : source) {
+            v += spread(noise);
+        }
+
+        const auto [periodic, aperiodic] = D::pitch_scaled_split(source, std::vector<double>(source.size(), 64.0), 4, 256);
+
+        std::vector<double> missed(source.size());
+        for (size_t i = 0; i < source.size(); ++i) {
+            missed[i] = periodic[i] - tone[i];
+        }
+        EXPECT_LT(energy_over(missed, 1000, 11000), 0.5 * (energy_over(source, 1000, 11000) - energy_over(tone, 1000, 11000)))
+            << "the periodic part is nearer the tone than the noise is";
+    }
+
+    TEST(KinesisPitchScaledSplitTest, APeriodAnOctaveTooShortLeavesTheOddHarmonicsOut)
+    {
+        const auto source = two_harmonics(12000);
+
+        const auto [periodic, aperiodic] = D::pitch_scaled_split(source, std::vector<double>(source.size(), 32.0), 4, 256);
+        const auto [longer, rest] = D::pitch_scaled_split(source, std::vector<double>(source.size(), 128.0), 4, 256);
+
+        EXPECT_NEAR(energy_over(aperiodic, 1000, 11000), 0.5 * energy_over(source, 1000, 11000), 0.05 * energy_over(source, 1000, 11000));
+        EXPECT_LT(energy_over(rest, 1000, 11000), 1e-6 * energy_over(source, 1000, 11000));
+    }
+
+    TEST(KinesisPitchScaledSplitTest, NoPeriodAnywhereIsAllAperiodic)
+    {
+        const auto source = two_harmonics(3000);
+
+        const auto [periodic, aperiodic] = D::pitch_scaled_split(source, {}, 4, 256);
+        const auto [unpitched, rest] = D::pitch_scaled_split(source, std::vector<double>(source.size(), 0.0), 4, 256);
+
+        EXPECT_EQ(aperiodic, source);
+        EXPECT_TRUE(std::ranges::all_of(periodic, [](double v) { return v == 0.0; }));
+        EXPECT_TRUE(std::ranges::all_of(unpitched, [](double v) { return v == 0.0; }));
+        for (size_t i = 0; i < source.size(); ++i) {
+            ASSERT_NEAR(rest[i], source[i], 1e-12) << "sample " << i;
+        }
+        const auto [empty_periodic, empty_aperiodic] = D::pitch_scaled_split({}, {}, 4, 256);
+        EXPECT_TRUE(empty_periodic.empty());
+        EXPECT_TRUE(empty_aperiodic.empty());
     }
 
 }
