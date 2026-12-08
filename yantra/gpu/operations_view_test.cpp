@@ -291,7 +291,7 @@ namespace {
                  "IntervalExtractor", "StandardSorter", "PitchAnalyzer" }) {
             EXPECT_EQ(std::ranges::count(offered, name), 1) << name;
         }
-        EXPECT_EQ(std::ranges::count(offered, "FeatureExtractor"), 2) << "samples out and regions out";
+        EXPECT_EQ(std::ranges::count(offered, "FeatureExtractor"), 3) << "samples out, regions out and segments out";
         EXPECT_GT(std::ranges::count(offered, "PhonemeExtractor"), 1);
     }
 

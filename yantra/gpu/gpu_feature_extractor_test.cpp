@@ -155,8 +155,8 @@ namespace {
             const auto on = [&](Yantra::Target target) {
                 return std::ranges::count_if(found, [&](const auto& binding) { return binding.target == target; });
             };
-            EXPECT_EQ(on(Yantra::targets::cpu), 4) << "data and container, each with samples and regions out";
-            EXPECT_EQ(on(Yantra::targets::vulkan), 4);
+            EXPECT_EQ(on(Yantra::targets::cpu), 5) << "data and container, each with samples and regions out, and the container with segments out";
+            EXPECT_EQ(on(Yantra::targets::vulkan), 5);
         }
     }
 
