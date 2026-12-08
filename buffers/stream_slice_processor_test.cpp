@@ -468,6 +468,203 @@ namespace {
         expect_near(play(), stream_slice_processor_ramp(0, 8, k_stream_slice_processor_block));
     }
 
+    Kakshya::Region stream_slice_processor_region(const std::shared_ptr<DynamicSoundStream>& stream, uint64_t first, uint64_t last)
+    {
+        return StreamSlice::from_frame_range(stream, first, last).region;
+    }
+
+    std::vector<double> stream_slice_processor_faded(uint64_t first, std::vector<double> gains)
+    {
+        for (size_t i = 0; i < gains.size(); ++i) {
+            gains[i] *= stream_slice_processor_sample(first + i, 0);
+        }
+        return gains;
+    }
+
+    TEST_P(StreamSliceProcessorTest, StartWithNoSlotLoadedStartsNothing)
+    {
+        EXPECT_FALSE(processor->start(stream_slice_processor_region(stream, 0, 3)));
+        EXPECT_FALSE(processor->any_active());
+    }
+
+    TEST_P(StreamSliceProcessorTest, StartTakesAnIdleSlotBeforeASoundingOne)
+    {
+        processor->load(0, StreamSlice::from_stream(stream).with_looping(true));
+        processor->load(1, StreamSlice::from_stream(stream));
+        processor->bind(0);
+
+        EXPECT_EQ(processor->start(stream_slice_processor_region(stream, 8, 11)), 1U);
+    }
+
+    TEST_P(StreamSliceProcessorTest, StartTakesTheSlotStartedLongestAgoWhenNoneIsIdle)
+    {
+        for (size_t i = 0; i < 3; ++i) {
+            processor->load(i, StreamSlice::from_stream(stream).with_looping(true));
+        }
+        processor->bind(1);
+        processor->bind(0);
+        processor->bind(2);
+
+        EXPECT_EQ(processor->start(stream_slice_processor_region(stream, 0, 3)), 1U);
+        EXPECT_EQ(processor->start(stream_slice_processor_region(stream, 0, 3)), 0U);
+        EXPECT_EQ(processor->start(stream_slice_processor_region(stream, 0, 3)), 2U);
+        EXPECT_EQ(processor->start(stream_slice_processor_region(stream, 0, 3)), 1U);
+    }
+
+    TEST_P(StreamSliceProcessorTest, StartReadsTheRegionWithWhatTheLoadedSliceCarries)
+    {
+        processor->load(0, StreamSlice::from_frame_range(stream, 0, 3).with_scale(0.5));
+
+        processor->start(stream_slice_processor_region(stream, 8, 11));
+
+        expect_near(play(), stream_slice_processor_ramp(0, 8, k_stream_slice_processor_block, 0.5));
+        EXPECT_EQ(play(), std::vector<double>(k_stream_slice_processor_block, 0.0));
+        EXPECT_FALSE(processor->any_active());
+    }
+
+    TEST_P(StreamSliceProcessorTest, StartAtALevelSetsTheScaleOfThatReading)
+    {
+        processor->load(0, StreamSlice::from_frame_range(stream, 0, 3).with_scale(0.5));
+
+        processor->start(stream_slice_processor_region(stream, 8, 11), 0, 0.25);
+
+        expect_near(play(), stream_slice_processor_ramp(0, 8, k_stream_slice_processor_block, 0.25));
+    }
+
+    TEST_P(StreamSliceProcessorTest, StartWithAnOffsetBeginsThatManyFramesIn)
+    {
+        processor->load(0, StreamSlice::from_frame_range(stream, 0, 3));
+
+        processor->start(stream_slice_processor_region(stream, 8, 15), 2);
+
+        expect_near(play(), { 0.0, 0.0, stream_slice_processor_sample(8, 0), stream_slice_processor_sample(9, 0) });
+        expect_near(play(), stream_slice_processor_ramp(0, 10, k_stream_slice_processor_block));
+    }
+
+    TEST_P(StreamSliceProcessorTest, ASoundingSlotTakenWithoutAReleaseIsCut)
+    {
+        processor->load(0, StreamSlice::from_stream(stream).with_looping(true));
+        processor->bind(0);
+        play();
+
+        processor->start(stream_slice_processor_region(stream, 8, 15));
+
+        expect_near(play(), stream_slice_processor_ramp(0, 8, k_stream_slice_processor_block));
+    }
+
+    TEST_P(StreamSliceProcessorTest, ASoundingSlotTakenWithAReleaseFadesUnderTheNewReading)
+    {
+        processor->load(0, StreamSlice::from_stream(stream).with_looping(true));
+        processor->set_release(4);
+        processor->bind(0);
+        play();
+
+        processor->start(stream_slice_processor_region(stream, 8, 15));
+
+        expect_near(play(), sum(stream_slice_processor_ramp(0, 8, k_stream_slice_processor_block), stream_slice_processor_faded(4, { 1.0, 0.75, 0.5, 0.25 })));
+        expect_near(play(), stream_slice_processor_ramp(0, 12, k_stream_slice_processor_block));
+    }
+
+    TEST_P(StreamSliceProcessorTest, AReleaseBeginsOnTheNewReadingsFirstFrame)
+    {
+        processor->set_release(4);
+        processor->load(0, StreamSlice::from_stream(stream).with_looping(true));
+        processor->bind(0);
+        play();
+
+        processor->start(stream_slice_processor_region(stream, 8, 15), 2);
+
+        expect_near(play(), sum({ 0.0, 0.0, stream_slice_processor_sample(8, 0), stream_slice_processor_sample(9, 0) }, stream_slice_processor_faded(4, { 1.0, 1.0, 1.0, 0.75 })));
+        expect_near(play(), sum(stream_slice_processor_ramp(0, 10, k_stream_slice_processor_block), stream_slice_processor_faded(8, { 0.5, 0.25, 0.0, 0.0 })));
+    }
+
+    TEST_P(StreamSliceProcessorTest, AFadingReadingThatEndsDoesNotEndTheSlot)
+    {
+        std::vector<size_t> ended;
+        processor->set_on_end([&ended](size_t index) { ended.push_back(index); });
+        processor->set_release(8);
+        processor->load(0, StreamSlice::from_frame_range(stream, 0, 5));
+        processor->bind(0);
+        play();
+
+        processor->start(stream_slice_processor_region(stream, 8, 15));
+
+        expect_near(play(), sum(stream_slice_processor_ramp(0, 8, k_stream_slice_processor_block), stream_slice_processor_faded(4, { 1.0, 0.875, 0.0, 0.0 })));
+        EXPECT_TRUE(ended.empty());
+        EXPECT_TRUE(processor->slice(0).active);
+    }
+
+    TEST_P(StreamSliceProcessorTest, AReadingStillFadingKeepsTheProcessorActive)
+    {
+        processor->set_release(8);
+        processor->load(0, StreamSlice::from_stream(stream));
+        processor->bind(0);
+        play();
+
+        processor->start(stream_slice_processor_region(stream, 0, 1));
+        play();
+
+        EXPECT_FALSE(processor->slice(0).active);
+        EXPECT_TRUE(processor->any_active());
+        expect_near(play(), stream_slice_processor_faded(8, { 0.5, 0.375, 0.25, 0.125 }));
+        EXPECT_FALSE(processor->any_active());
+        EXPECT_EQ(play(), std::vector<double>(k_stream_slice_processor_block, 0.0));
+    }
+
+    TEST_P(StreamSliceProcessorTest, ASlotTakenBeforeItSoundedHasNothingToFade)
+    {
+        processor->set_release(4);
+        processor->load(0, StreamSlice::from_stream(stream).with_looping(true));
+        processor->start(stream_slice_processor_region(stream, 0, 3), 2 * k_stream_slice_processor_block);
+
+        processor->start(stream_slice_processor_region(stream, 8, 15));
+
+        expect_near(play(), stream_slice_processor_ramp(0, 8, k_stream_slice_processor_block));
+    }
+
+    TEST_P(StreamSliceProcessorTest, BindingASoundingSlotCutsItWhateverTheRelease)
+    {
+        processor->set_release(4);
+        processor->load(0, StreamSlice::from_stream(stream).with_looping(true));
+        processor->bind(0);
+        play();
+
+        processor->bind(0);
+
+        expect_near(play(), stream_slice_processor_ramp(0, 0, k_stream_slice_processor_block));
+    }
+
+    TEST_P(StreamSliceProcessorTest, AReleaseHoldsASecondStreamSlotForEachLoadedSlot)
+    {
+        processor->load(0, StreamSlice::from_stream(stream));
+
+        processor->set_release(4);
+
+        EXPECT_EQ(stream->allocate_dynamic_slot(), 2U);
+    }
+
+    TEST_P(StreamSliceProcessorTest, ClearingTheReleaseLetsTheSecondStreamSlotGo)
+    {
+        processor->load(0, StreamSlice::from_stream(stream));
+        processor->set_release(4);
+
+        processor->set_release(0);
+
+        EXPECT_EQ(stream->allocate_dynamic_slot(), 1U);
+    }
+
+    TEST_P(StreamSliceProcessorTest, DetachingReleasesTheSecondStreamSlotsToo)
+    {
+        processor->set_release(4);
+        processor->load(0, StreamSlice::from_stream(stream));
+
+        processor->on_detach(buffer);
+
+        EXPECT_EQ(stream->allocate_dynamic_slot(), 0U);
+        EXPECT_EQ(stream->allocate_dynamic_slot(), 1U);
+        EXPECT_EQ(stream->allocate_dynamic_slot(), 2U);
+    }
+
     TEST_P(StreamSliceProcessorTest, NullBuffersAreIgnored)
     {
         EXPECT_NO_THROW(processor->processing_function(nullptr));

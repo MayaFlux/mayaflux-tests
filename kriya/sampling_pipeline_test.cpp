@@ -953,6 +953,67 @@ namespace {
         EXPECT_EQ(rig.blocks.size() - before, 1U);
     }
 
+    TEST_F(SamplingPipelineTest, StartPlaysARegionOnAnIdleLoadedVoice)
+    {
+        auto& rig = make_rig();
+        rig.sampler->build();
+        rig.sampler->load(0, rig.sampler->slice_from_range(0, block - 1));
+        rig.sampler->load(1, rig.sampler->slice_from_range(0, block - 1));
+
+        const auto voice = rig.sampler->start(rig.sampler->slice_from_range(2 * block, 3 * block - 1).region);
+        tick(2);
+
+        EXPECT_EQ(voice, 0U);
+        ASSERT_EQ(rig.blocks.size(), 2U);
+        EXPECT_EQ(rig.blocks[0], sampling_pipeline_ramp_blocks(2, 1, block));
+        EXPECT_EQ(rig.blocks[1], silence());
+    }
+
+    TEST_F(SamplingPipelineTest, StartWithNoVoiceLoadedStartsNothing)
+    {
+        auto& rig = make_rig();
+        rig.sampler->build();
+
+        EXPECT_FALSE(rig.sampler->start(rig.sampler->slice_from_range(0, block - 1).region));
+        tick(1);
+
+        ASSERT_EQ(rig.blocks.size(), 1U);
+        EXPECT_EQ(rig.blocks[0], silence());
+    }
+
+    TEST_F(SamplingPipelineTest, StartAtALevelScalesThatReading)
+    {
+        auto& rig = make_rig();
+        rig.sampler->build();
+        rig.sampler->load(0, rig.sampler->slice_from_range(0, block - 1));
+
+        rig.sampler->start(rig.sampler->slice_from_range(block, 2 * block - 1).region, 0, 0.5);
+        tick(1);
+
+        ASSERT_EQ(rig.blocks.size(), 1U);
+        EXPECT_EQ(rig.blocks[0], scaled(sampling_pipeline_ramp_blocks(1, 1, block), 0.5));
+    }
+
+    TEST_F(SamplingPipelineTest, AVoiceTakenWhileItSoundsFadesOverTheSamplersRelease)
+    {
+        auto& rig = make_rig();
+        rig.sampler->build();
+        rig.sampler->load(0, rig.sampler->slice_from_stream().with_looping(true));
+        rig.sampler->set_release(static_cast<uint32_t>(block));
+        rig.sampler->trigger(0);
+        tick(1);
+
+        rig.sampler->start(rig.sampler->slice_from_range(2 * block, 3 * block - 1).region);
+        tick(1);
+
+        ASSERT_EQ(rig.blocks.size(), 2U);
+        std::vector<double> expected = sampling_pipeline_ramp_blocks(2, 1, block);
+        for (uint64_t n = 0; n < block; ++n) {
+            expected[n] += sampling_pipeline_sample(block + n) * (1.0 - static_cast<double>(n) / static_cast<double>(block));
+        }
+        sampling_pipeline_expect_near(rig.blocks[1], expected);
+    }
+
     TEST_F(SamplingPipelineTest, ASamplersOutputReachesItsChannelAndLeavesWithIt)
     {
         auto& rig = make_rig();
