@@ -199,6 +199,31 @@ namespace {
         slice_pattern_expect_near(heard[1], slice_pattern_at(k_slice_pattern_block, { { 0, 0.25 * slice_pattern_sample(10) }, { 2, slice_pattern_sample(20) } }));
     }
 
+    TEST_F(SlicePatternTest, ATupleStartsEachVoiceUnderItsEnvelopeWhichStaysUntilAnotherIsGiven)
+    {
+        const auto left = output(0, 1);
+        const auto right = output(1, 1);
+        const auto envelope_of = [](double gain) {
+            return std::make_shared<const Kinesis::TimeMap>(Kinesis::TimeMap { .fn = [gain](const double&) { return gain; } });
+        };
+        using Shaped = std::tuple<Region, std::vector<double>, std::shared_ptr<const Kinesis::TimeMap>>;
+
+        Kriya::slice_pattern(scheduler, { left, right },
+            std::vector {
+                Shaped { frame(10), std::vector { 1.0, 0.5 }, envelope_of(0.5) },
+                Shaped { frame(20), std::vector { 1.0, 1.0 }, nullptr },
+                Shaped { frame(30), std::vector { 0.0, 1.0 }, envelope_of(0.25) } },
+            std::vector { frames_apart(k_slice_pattern_block) });
+        tick(3);
+
+        const size_t heard_frames = 3 * k_slice_pattern_block;
+        slice_pattern_expect_near(heard[0], slice_pattern_at(heard_frames,
+            { { 0, 0.5 * slice_pattern_sample(10) }, { k_slice_pattern_block, 0.5 * slice_pattern_sample(20) } }));
+        slice_pattern_expect_near(heard[1], slice_pattern_at(heard_frames,
+            { { 0, 0.25 * slice_pattern_sample(10) }, { k_slice_pattern_block, 0.5 * slice_pattern_sample(20) },
+                { 2 * k_slice_pattern_block, 0.25 * slice_pattern_sample(30) } }));
+    }
+
     TEST_F(SlicePatternTest, ARangeEndsTheRoutineAfterItsLastStepAndItsWait)
     {
         const auto out = output(0, 2);
