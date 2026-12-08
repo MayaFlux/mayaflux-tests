@@ -123,6 +123,24 @@ namespace {
         EXPECT_LT(std::ranges::count(quiet, size_t { 2 }), 40);
     }
 
+    TEST(GrainSorterShuffleTest, EveryGrainComesOnceInASeededOrder)
+    {
+        const auto group = grain_group({ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 });
+        auto shuffle = ordered(GrainOrder::SHUFFLE);
+        shuffle.seed = 3;
+        auto other = shuffle;
+        other.seed = 4;
+
+        const auto taken = taken_of(GrainSorter(shuffle).apply_operation(Grains { group }));
+
+        auto sorted = taken;
+        std::ranges::sort(sorted);
+        EXPECT_EQ(sorted, (std::vector<size_t> { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 }));
+        EXPECT_EQ(taken, taken_of(GrainSorter(shuffle).apply_operation(Grains { group })));
+        EXPECT_NE(taken, taken_of(GrainSorter(other).apply_operation(Grains { group })));
+        EXPECT_NE(taken, sorted);
+    }
+
     TEST(GrainSorterLikenessTest, EachNextGrainIsTheNearestNotYetTaken)
     {
         const auto source = grain_sound({ { 64.0, 0.4 }, { 16.0, 0.4 }, { 60.0, 0.4 }, { 18.0, 0.4 } });

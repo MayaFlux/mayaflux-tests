@@ -885,7 +885,17 @@ namespace {
             DeterministicCase { "Sine", [] { return std::make_shared<Sine>(1000.0F, 0.5); } },
             DeterministicCase { "Phasor", [] { return std::make_shared<Phasor>(12000.0F); } },
             DeterministicCase { "Impulse", [] { return std::make_shared<Impulse>(12000.0F); } },
-            DeterministicCase { "Counter", [] { return std::make_shared<Counter>(5U, 1); } }),
+            DeterministicCase { "Counter", [] { return std::make_shared<Counter>(5U, 1); } },
+            DeterministicCase { "RandomNormal", [] {
+                                   auto node = std::make_shared<Random>(Algorithm::NORMAL);
+                                   node->seed(5);
+                                   return node;
+                               } },
+            DeterministicCase { "RandomGendy", [] {
+                                   auto node = std::make_shared<Random>(Algorithm::GENDY);
+                                   node->seed(5);
+                                   return node;
+                               } }),
         [](const ::testing::TestParamInfo<DeterministicCase>& info) { return std::string(info.param.name); });
 
 }
