@@ -14,7 +14,7 @@
 #include "MayaFlux/Yantra/Transformers/SpectralTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/Audio/AudioPlayer.hpp"
-#include "MayaFlux/Yantra/Workflows/Granular/GranularWorkflow.hpp"
+#include "MayaFlux/Yantra/Workflows/Granular/Grains.hpp"
 #include "MayaFlux/Yantra/Workflows/Voiced/VoicedWorkflow.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -298,26 +298,22 @@ namespace {
         EXPECT_DOUBLE_EQ(channel(made).back(), step(0));
     }
 
-    TEST_F(VoicedCodeTest, RegionsPickedInAnyOrderGoThroughAMatrixAndComeBackAsASource)
+    TEST_F(VoicedCodeTest, RegionsPickedInAnyOrderAreOrderedByValuesSetOnThemAndComeBackAsASource)
     {
         namespace Granular = Yantra::Granular;
         const auto take = voiced->add(ramp(), "take");
+        const auto heard_take = channel(take);
+        const Facet<double> first_value {};
         Kakshya::RegionGroup picked("picked");
-        picked.add_region(frames_of(6000, 6100));
-        picked.add_region(frames_of(1000, 1100));
-        picked.add_region(frames_of(3000, 3100));
+        for (const auto& [first, end] : { std::pair<uint64_t, uint64_t> { 6000, 6100 }, { 1000, 1100 }, { 3000, 3100 } }) {
+            auto region = frames_of(first, end);
+            region.set(first_value, heard_take[first]);
+            picked.add_region(region);
+        }
 
-        auto matrix = Granular::make_granular_matrix(Granular::GranularOutput::STREAM);
-        const auto ctx = Granular::make_granular_context(Granular::GranularConfig {},
-            Granular::AttributeExecutor([](std::span<const double> samples, const Yantra::ExecutionContext&) -> double {
-                return samples.front();
-            }));
-        Yantra::apply_context_parameters(matrix->attribute(), ctx);
-        Yantra::apply_context_parameters(matrix->sort(), ctx);
-        const auto sorted = matrix->sort()->apply_operation(
-            matrix->attribute()->apply_operation(Yantra::RegionGroupIO { picked, take->stream }));
-        const auto out = safe_any_cast_or_throw<Yantra::ContainerIO>(
-            Granular::reconstruct_grains_stream(std::any(sorted), ctx));
+        Yantra::RegionKeySorterConfig by_value;
+        by_value.keys = { Yantra::SortKey { .feature = first_value } };
+        const auto out = Granular::Grains(Yantra::RegionGroupIO { picked, take->stream }).sort(by_value).joined().to_stream();
 
         const auto made = voiced->add(out, "ordered");
 
