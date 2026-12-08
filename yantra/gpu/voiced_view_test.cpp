@@ -13,6 +13,7 @@
 #include "MayaFlux/Yantra/Workflows/Common/View/OperationsView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/View/RegionView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/Audio/StackView.hpp"
+#include "MayaFlux/Yantra/Workflows/Granular/ScatterTransformer.hpp"
 #include "MayaFlux/Yantra/Workflows/Voiced/VoicedWorkflow.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -814,6 +815,87 @@ namespace {
         ASSERT_TRUE(voiced->selection());
         EXPECT_NEAR(static_cast<double>(voiced->selection()->first), 12000.0, static_cast<double>(slack));
         EXPECT_NEAR(static_cast<double>(voiced->selection()->second), 36000.0, static_cast<double>(slack)) << "the drag reached where it was let go";
+    }
+
+    TEST_F(VoicedViewTest, PiecesAChainLaidOnAGroupBecomeALaneWithARegionEachSayingWhereItCameFrom)
+    {
+        auto registry = Yantra::make_default_registry();
+        registry.add<Yantra::Granular::ScatterTransformer>();
+        Yantra::Voiced::VoicedOptions options;
+        options.pitch_weights = "data/tensors/none/missing.pt";
+        options.operations = std::make_shared<const Yantra::OperationRegistry>(std::move(registry));
+        voiced.reset();
+        voiced = std::make_unique<VoicedWorkflow>(frames.scheduler, buffer_manager,
+            Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }), options);
+        open();
+
+        const std::vector<std::pair<uint64_t, uint64_t>> marked { { 1000, 5000 }, { 20000, 24000 }, { 30000, 34000 } };
+        for (const auto& [first, end] : marked) {
+            voiced->select(first, end);
+            voiced->mark();
+        }
+        ASSERT_TRUE(take->marked);
+        ASSERT_EQ(take->marked->regions.size(), 3U);
+
+        const auto chain = voiced->open_regions_operations();
+        frames.tick(3);
+        ASSERT_NE(chain, nullptr);
+        ASSERT_TRUE(chain->add("ScatterTransformer"));
+
+        const auto made = voiced->apply_operation(take->marked, false);
+        ASSERT_NE(made, nullptr);
+        constexpr uint64_t gap = 1200;
+        EXPECT_EQ(made->length, 2 * gap + 4000) << "a grain every 25 ms, each 4000 frames";
+
+        const auto lane = std::ranges::find(made->groups, std::string("ScatterTransformer"),
+            [](const auto& group) { return group->name; });
+        ASSERT_NE(lane, made->groups.end()) << "the pieces are a lane of the new source";
+        const auto& pieces = (*lane)->regions;
+        ASSERT_EQ(pieces.size(), 3U);
+        for (size_t i = 0; i < pieces.size(); ++i) {
+            EXPECT_EQ(pieces[i].start_coordinates[0], i * gap) << i;
+            EXPECT_EQ(pieces[i].end_coordinates[0], i * gap + 4000 - 1) << i;
+            const auto* from = pieces[i].get(Yantra::Common::replaces);
+            ASSERT_NE(from, nullptr) << i;
+            EXPECT_EQ(*from, marked[i]) << "each piece says the stretch of the lane it was read from";
+        }
+    }
+
+    TEST_F(VoicedViewTest, WhilePreviewingEachRunReplacesTheStreamTheRunBeforeMade)
+    {
+        open();
+        const auto view = voiced->operations();
+        ASSERT_NE(view, nullptr);
+        ASSERT_TRUE(view->add("TemporalTransformer"));
+        voiced->select(12000, 24000);
+        frames.tick(3);
+        const auto press = [this, &view](std::string_view part) {
+            const auto box = view->area(part);
+            ASSERT_TRUE(box) << part;
+            feed_click(*box);
+            frames.tick(3);
+        };
+
+        press("preview");
+        const auto first = voiced->apply_operation();
+        ASSERT_NE(first, nullptr) << view->problem();
+        arrive({ first });
+        const auto second = voiced->apply_operation();
+        ASSERT_NE(second, nullptr);
+        arrive({ second });
+
+        auto held = voiced->sources();
+        EXPECT_EQ(held.size(), 2U) << "the first preview made way for the second";
+        EXPECT_EQ(std::ranges::find(held, first), held.end());
+        EXPECT_NE(std::ranges::find(held, take), held.end()) << "what the runs were made from is never replaced";
+
+        press("preview");
+        const auto third = voiced->apply_operation();
+        ASSERT_NE(third, nullptr);
+        arrive({ third });
+        held = voiced->sources();
+        EXPECT_EQ(held.size(), 3U);
+        EXPECT_NE(std::ranges::find(held, second), held.end()) << "turned off, the last preview stays";
     }
 
     TEST_F(VoicedViewTest, RenderIsOneToolbarButtonThatOpensAndClosesTheRenderPane)

@@ -107,6 +107,23 @@ namespace {
         EXPECT_EQ(table->start, (std::vector<uint64_t> { 0, 8, 16 }));
     }
 
+    TEST(ScatterTransformerTest, TheAnswerSaysWhereEachRowLiesAndWhatItWasReadFrom)
+    {
+        using Laid = std::vector<std::pair<std::pair<size_t, size_t>, std::pair<size_t, size_t>>>;
+        const auto joined = ScatterTransformer(scatter_plain({ scatter_turns(ScatterQuantity::SPLICED, { 0.0 }) }))
+                                .apply_operation(scatter_grains({ 2, 0, 1 }));
+        const auto* laid = joined.facets.get(Yantra::laid_from());
+        ASSERT_NE(laid, nullptr);
+        EXPECT_EQ(*laid, (Laid { { { 0, 8 }, { 16, 24 } }, { { 8, 16 }, { 0, 8 } }, { { 16, 24 }, { 8, 16 } } }));
+
+        auto trail = scatter_turns(ScatterQuantity::TRAILED, { 0.01 });
+        trail.echoes = 1;
+        const auto echoed = ScatterTransformer(scatter_plain({ trail })).apply_operation(scatter_grains({ 1 }));
+        const auto* again = echoed.facets.get(Yantra::laid_from());
+        ASSERT_NE(again, nullptr);
+        EXPECT_EQ(*again, (Laid { { { 0, 8 }, { 8, 16 } }, { { 10, 18 }, { 8, 16 } } })) << "an echo is read from its row's stretch again";
+    }
+
     TEST(ScatterTransformerTest, OneSpacingIsAFixedHopAndOverlappingRowsSum)
     {
         const auto answer = ScatterTransformer(scatter_plain({ scatter_turns(ScatterQuantity::SPACED, { 0.004 }) }))

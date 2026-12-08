@@ -6,6 +6,7 @@
 #include "MayaFlux/Transitive/Facet/AccessorSources.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/View/ConfigView.hpp"
+#include "MayaFlux/Yantra/Workflows/Granular/ScatterTransformer.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -238,6 +239,34 @@ namespace {
 
         click("action apply");
         EXPECT_EQ(applied, 1);
+    }
+
+    TEST_F(ConfigViewTest, AListOfStructsIsGrownAndCutFromItsOwnRows)
+    {
+        auto scatter = std::make_shared<Yantra::Granular::ScatterTransformer>();
+        const auto steps = [&scatter] { return scatter->config<Yantra::Granular::ScatterTransformerConfig>().steps; };
+        view->clear();
+        view = std::make_shared<ConfigView>(*surface, config(scatter));
+        view->build({ .min = { -0.98F, -0.98F }, .max = { 0.98F, 0.98F } });
+        step();
+
+        const std::string list = "ScatterTransformerConfig/steps";
+        reveal(list);
+        EXPECT_FALSE(view->area("row " + list + "/do add")) << "folded, the list shows nothing of itself";
+        click("row " + list);
+        reveal(list + "/do add");
+        click("row " + list + "/do add");
+        click("row " + list + "/do add");
+        ASSERT_EQ(steps().size(), 2U);
+
+        reveal(list + "/[1]");
+        click("row " + list + "/[1]");
+        reveal(list + "/[1]/do remove");
+        click("row " + list + "/[1]/do remove");
+        EXPECT_EQ(steps().size(), 1U);
+        EXPECT_FALSE(view->area("row " + list + "/[1]")) << "the list is laid out again without it";
+        reveal(list + "/do add");
+        EXPECT_TRUE(view->area("row " + list + "/do add"));
     }
 
     TEST_F(ConfigViewTest, NewActionsReplaceTheOldOnesFromTheNextFollow)

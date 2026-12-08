@@ -364,6 +364,61 @@ TEST(AccessorContainerTest, ASequenceOfStructsOpensAndReportsItsShape)
     EXPECT_TRUE(config->hid.filters.empty());
 }
 
+TEST(AccessorContainerTest, AWritableListOfStructsTakesAFreshElementAndLetsAnyGo)
+{
+    auto extractor = std::make_shared<Yantra::IntervalExtractor<>>();
+    AccessorTree tree = config(extractor);
+    const auto columns_of = [&extractor] { return extractor->config<Yantra::IntervalExtractorConfig>().columns; };
+    const auto named = [](const AccessorTree& in, std::string_view name) -> const AccessorAction* {
+        const auto found = std::ranges::find(in.actions, name, &AccessorAction::name);
+        return found == in.actions.end() ? nullptr : &*found;
+    };
+
+    AccessorTree* columns = tree.subtree(FacetMember<&Yantra::IntervalExtractorConfig::columns>::id());
+    ASSERT_NE(columns, nullptr);
+    const AccessorAction* add = named(*columns, "add");
+    ASSERT_NE(add, nullptr) << "an empty list can still grow";
+    EXPECT_TRUE(add->run());
+    EXPECT_TRUE(add->run());
+    ASSERT_EQ(columns_of().size(), 2U);
+    EXPECT_EQ(columns_of()[1].min_run, Yantra::IntervalScanSettings {}.min_run) << "a fresh element is made by default";
+
+    ASSERT_TRUE(columns->stale());
+    AccessorTree again = columns->remake();
+    ASSERT_EQ(again.trees.size(), 2U);
+    Accessor* second = again.trees[1].find(FacetMember<&Yantra::IntervalScanSettings::min_run>::id());
+    ASSERT_NE(second, nullptr);
+    EXPECT_TRUE(second->parse("7"));
+
+    const AccessorAction* first_goes = named(again.trees[0], "remove");
+    ASSERT_NE(first_goes, nullptr);
+    EXPECT_TRUE(first_goes->run());
+    ASSERT_EQ(columns_of().size(), 1U);
+    EXPECT_EQ(columns_of()[0].min_run, 7U) << "the one after the removed one moves up";
+    EXPECT_TRUE(first_goes->run()) << "a remove reaches by place, so it now takes what moved there";
+    EXPECT_TRUE(columns_of().empty());
+    EXPECT_TRUE(first_goes->run()) << "past the end it changes nothing";
+    EXPECT_TRUE(columns_of().empty());
+
+    extractor.reset();
+    EXPECT_TRUE(add->run()) << "with the operation gone there is nothing to add to";
+}
+
+TEST(AccessorContainerTest, AListThatCannotBeWrittenOffersNoAddOrRemove)
+{
+    Yantra::IntervalExtractorConfig held;
+    held.columns.resize(1);
+    AccessorTree tree = members(Access<Yantra::IntervalExtractorConfig> {
+                                    .read = [held] { return std::optional<Yantra::IntervalExtractorConfig>(held); } },
+        "held");
+
+    AccessorTree* columns = tree.subtree(FacetMember<&Yantra::IntervalExtractorConfig::columns>::id());
+    ASSERT_NE(columns, nullptr);
+    ASSERT_EQ(columns->trees.size(), 1U);
+    EXPECT_TRUE(columns->actions.empty());
+    EXPECT_TRUE(columns->trees[0].actions.empty());
+}
+
 TEST(AccessorContainerTest, TheTreeKeepsNothingAlive)
 {
     auto config = std::make_shared<Core::GlobalInputConfig>();
