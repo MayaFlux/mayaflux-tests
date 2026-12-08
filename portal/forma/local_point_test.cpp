@@ -169,4 +169,77 @@ TEST(MeshToLocalTest, NoMeshAForeignLayoutAndTruncatedVerticesNeverHit)
     }
 }
 
+TEST(PointsToLocalTest, ThePointUnderThePointerIsHitAtItsDistanceAlongTheRay)
+{
+    const glm::vec3 point { 0.4F, -0.3F, 1.F };
+    const auto points = std::make_shared<const std::vector<glm::vec3>>(std::vector<glm::vec3> { point });
+    const auto to_local = Forma::points_to_local(local_point_camera, held(glm::mat4(1.F)), points, 0.05F);
+    const glm::vec2 screen = on_screen(point);
+
+    const auto local = to_local(screen);
+
+    ASSERT_TRUE(local.has_value());
+    EXPECT_NEAR(local->x, screen.x, 1e-6F);
+    EXPECT_NEAR(local->y, screen.y, 1e-6F);
+    const Kinesis::Ray ray = Kinesis::ray_through(screen, local_point_camera());
+    EXPECT_NEAR(local->z, glm::distance(ray.origin, point), 1e-3F);
+}
+
+TEST(PointsToLocalTest, OfTwoPointsOnOneRayTheNearerIsTheDepthGiven)
+{
+    const auto points = std::make_shared<const std::vector<glm::vec3>>(
+        std::vector<glm::vec3> { { 0.F, 0.F, -2.F }, { 0.F, 0.F, 2.F } });
+    const auto local = Forma::points_to_local(local_point_camera, held(glm::mat4(1.F)), points, 0.05F)({ 0.F, 0.F });
+
+    ASSERT_TRUE(local.has_value());
+    const Kinesis::Ray ray = Kinesis::ray_through({ 0.F, 0.F }, local_point_camera());
+    EXPECT_NEAR(local->z, glm::distance(ray.origin, glm::vec3(0.F, 0.F, 2.F)), 1e-3F);
+}
+
+TEST(PointsToLocalTest, MovingThePointsInPlaceAndMovingTheModelAreBothFollowed)
+{
+    auto points = std::make_shared<std::vector<glm::vec3>>(std::vector<glm::vec3> { { 0.F, 0.F, 0.F } });
+    auto model = std::make_shared<glm::mat4>(1.F);
+    const auto to_local = Forma::points_to_local(local_point_camera, [model] { return *model; }, points, 0.05F);
+    const glm::vec2 aside = on_screen({ 1.F, 0.F, 0.F });
+
+    EXPECT_FALSE(to_local(aside));
+
+    (*points)[0] = { 1.F, 0.F, 0.F };
+    EXPECT_TRUE(to_local(aside));
+
+    *model = glm::translate(glm::mat4(1.F), { -1.F, 0.F, 0.F });
+    EXPECT_FALSE(to_local(aside));
+    EXPECT_TRUE(to_local({ 0.F, 0.F }));
+}
+
+TEST(PointsToLocalTest, NoPointsAPointBeyondTheToleranceOrANegativeToleranceNeverHit)
+{
+    const auto one = std::make_shared<const std::vector<glm::vec3>>(std::vector<glm::vec3> { { 0.F, 0.F, 0.F } });
+    const glm::vec2 near_miss = on_screen({ 0.1F, 0.F, 0.F });
+
+    EXPECT_FALSE(Forma::points_to_local(local_point_camera, held(glm::mat4(1.F)), nullptr, 1.F)({ 0.F, 0.F }));
+    EXPECT_FALSE(Forma::points_to_local(local_point_camera, held(glm::mat4(1.F)), one, 0.05F)(near_miss));
+    EXPECT_FALSE(Forma::points_to_local(local_point_camera, held(glm::mat4(1.F)), one, -1.F)({ 0.F, 0.F }));
+}
+
+TEST(PointsToLocalTest, ALayerPicksPointsInFrontOfAPlaneAndThePlaneWherePointsLieBehindIt)
+{
+    const Kinesis::AABB2D everywhere { .min = glm::vec2(-100.F), .max = glm::vec2(100.F) };
+
+    for (const float depth : { 1.F, -1.F }) {
+        Forma::Layer layer;
+        auto plane = Forma::Element {}.with_bounds(everywhere);
+        plane.to_local = Forma::plane_to_local(local_point_camera, held(glm::mat4(1.F)));
+        auto field = Forma::Element {}.with_bounds(everywhere);
+        field.to_local = Forma::points_to_local(local_point_camera, held(glm::mat4(1.F)),
+            std::make_shared<const std::vector<glm::vec3>>(std::vector<glm::vec3> { { 0.F, 0.F, depth } }), 0.05F);
+
+        const uint32_t field_id = layer.add(field);
+        const uint32_t plane_id = layer.add(plane);
+
+        EXPECT_EQ(layer.hit_test({ 0.F, 0.F }), depth > 0.F ? field_id : plane_id) << "points at z " << depth;
+    }
+}
+
 }

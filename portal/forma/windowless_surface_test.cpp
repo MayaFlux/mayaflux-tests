@@ -7,6 +7,7 @@
 #include "MayaFlux/Portal/Forma/LocalPoint.hpp"
 #include "MayaFlux/Portal/Forma/Plot/Plot.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Entry.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 
@@ -962,6 +963,77 @@ TEST_F(FormaWindowlessFixture, AnImageSurfaceShownOnATurnedMeshReceivesThePointe
 
     EXPECT_NEAR(pressed.x, 0.5F, 0.02F);
     EXPECT_NEAR(pressed.y, -0.25F, 0.04F);
+}
+
+// =============================================================================
+// grab_nearest, driven by fed input
+// =============================================================================
+
+namespace {
+
+    using GrabbedPoints = Forma::MappedState<std::vector<glm::vec2>>;
+
+    /** Two points across the middle of whatever bounds they are grabbed in, a quarter in from each side. */
+    std::shared_ptr<GrabbedPoints> grab_pair()
+    {
+        auto state = std::make_shared<GrabbedPoints>();
+        state->write({ { 0.25F, 0.5F }, { 0.75F, 0.5F } });
+        return state;
+    }
+
+}
+
+TEST_F(FormaWindowlessFixture, GrabNearestMovesOnlyThePointThePressReachedAndLetsGoOnRelease)
+{
+    const uint32_t id = whole_offscreen();
+    const auto state = grab_pair();
+    std::vector<std::optional<size_t>> told;
+    Forma::Geometry::grab_nearest(offscreen->full(), 0.2F, [&](std::optional<size_t> index) { told.push_back(index); })(
+        offscreen->ctx(), id, state);
+
+    offscreen->ctx().feed_press(140.0, 50.0, MouseButtons::Left);
+    offscreen->ctx().feed_move(160.0, 50.0);
+
+    ASSERT_EQ(told.size(), 1U);
+    EXPECT_EQ(told.front(), std::optional<size_t>(1));
+    windowless_surface_expect_near(state->value[0], { 0.25F, 0.5F });
+    windowless_surface_expect_near(state->value[1], { 0.8F, 0.5F });
+
+    offscreen->ctx().feed_release(160.0, 50.0, MouseButtons::Left);
+    offscreen->ctx().feed_move(20.0, 50.0);
+
+    windowless_surface_expect_near(state->value[1], { 0.8F, 0.5F });
+}
+
+TEST_F(FormaWindowlessFixture, GrabNearestGrabsNothingBeyondItsRadiusAndSaysSo)
+{
+    const uint32_t id = whole_offscreen();
+    const auto state = grab_pair();
+    std::vector<std::optional<size_t>> told;
+    Forma::Geometry::grab_nearest(offscreen->full(), 0.2F, [&](std::optional<size_t> index) { told.push_back(index); })(
+        offscreen->ctx(), id, state);
+
+    offscreen->ctx().feed_press(100.0, 50.0, MouseButtons::Left);
+    offscreen->ctx().feed_move(180.0, 50.0);
+
+    ASSERT_EQ(told.size(), 1U);
+    EXPECT_FALSE(told.front().has_value());
+    windowless_surface_expect_near(state->value[0], { 0.25F, 0.5F });
+    windowless_surface_expect_near(state->value[1], { 0.75F, 0.5F });
+}
+
+TEST_F(FormaWindowlessFixture, GrabNearestTakesTheEarlierPointOnATieAndClampsTheDragToItsBounds)
+{
+    const uint32_t id = whole_offscreen();
+    const auto state = grab_pair();
+    const Kinesis::AABB2D middle { .min = glm::vec2(-0.5F), .max = glm::vec2(0.5F) };
+    Forma::Geometry::grab_nearest(middle, 0.6F)(offscreen->ctx(), id, state);
+
+    offscreen->ctx().feed_press(100.0, 50.0, MouseButtons::Left);
+    offscreen->ctx().feed_move(190.0, 5.0);
+
+    windowless_surface_expect_near(state->value[0], { 1.F, 1.F });
+    windowless_surface_expect_near(state->value[1], { 0.75F, 0.5F });
 }
 
 } // namespace MayaFlux::Test

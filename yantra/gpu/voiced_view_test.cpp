@@ -7,12 +7,14 @@
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
 #include "MayaFlux/Yantra/Analyzers/PhonemeAnalyzer.hpp"
 #include "MayaFlux/Yantra/Extractors/SpeechSegmenter.hpp"
+#include "MayaFlux/Yantra/Sorters/RegionSelector.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/Audio/AnalysisView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/Audio/AudioPlayer.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/View/OperationsView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/View/RegionView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/Audio/StackView.hpp"
+#include "MayaFlux/Yantra/Workflows/Granular/GrainView.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/ScatterTransformer.hpp"
 #include "MayaFlux/Yantra/Workflows/Voiced/VoicedWorkflow.hpp"
 
@@ -2281,5 +2283,237 @@ namespace {
         EXPECT_TRUE(voiced->view(added.back()));
     }
 
+    /** A list of grains of a lane of @p length frames, one over each span, each marked with its place. */
+    std::shared_ptr<std::vector<Kakshya::RegionSegment>> marked_grains(const std::vector<Stretch>& spans, uint64_t length)
+    {
+        auto out = std::make_shared<std::vector<Kakshya::RegionSegment>>();
+        for (size_t i = 0; i < spans.size(); ++i) {
+            Kakshya::RegionSegment grain(Kakshya::Region::audio_span(0, length - 1, 0, 0),
+                { spans[i].first, 0 }, { spans[i].second - spans[i].first, 0 });
+            grain.set(RunRecord { static_cast<int>(i) });
+            out->push_back(std::move(grain));
+        }
+        return out;
+    }
+
+    Stretch grain_span(const Kakshya::RegionSegment& grain)
+    {
+        const auto covered = grain.covered();
+        return { covered.start_coordinates[0], covered.end_coordinates[0] + 1 };
+    }
+
+    TEST_F(VoicedViewTest, AGrainLaneIsDrawnAfterTheGroupsAndAPressTakesAGrainOrARegionButNotBoth)
+    {
+        open();
+        voiced->select(1000, 2000);
+        voiced->mark();
+        const auto grains = marked_grains({ { 20000, 24000 }, { 30000, 34000 } }, k_frames);
+        take->grains.emplace_back("hand", grains);
+        frames.tick(3);
+
+        drag(at(Lane::Regions, 21000, 0.25F), at(Lane::Regions, 21000, 0.25F), IO::MouseButtons::Left);
+        frames.tick(3);
+
+        ASSERT_TRUE(take->grain_taken);
+        EXPECT_EQ(take->grain_taken->first, grains);
+        EXPECT_EQ(take->grain_taken->second, 0U);
+        EXPECT_FALSE(take->taken);
+        EXPECT_EQ(take->selected, (std::optional<Stretch> { Stretch { 20000, 24000 } }));
+
+        drag(at(Lane::Regions, 1500, 0.75F), at(Lane::Regions, 1500, 0.75F), IO::MouseButtons::Left);
+        frames.tick(3);
+
+        EXPECT_TRUE(take->taken);
+        EXPECT_FALSE(take->grain_taken);
+        EXPECT_EQ(take->selected, (std::optional<Stretch> { Stretch { 1000, 2000 } }));
+    }
+
+    TEST_F(VoicedViewTest, OperationsOnAGrainLaneAnswerAGrainLaneWhoseGrainsKeepTheirValues)
+    {
+        auto registry = std::make_shared<Yantra::OperationRegistry>();
+        registry->add<Yantra::SegmentSelector>();
+        Yantra::Voiced::VoicedOptions options;
+        options.pitch_weights = "data/tensors/none/missing.pt";
+        options.operations = registry;
+        voiced.reset();
+        voiced = std::make_unique<VoicedWorkflow>(frames.scheduler, buffer_manager,
+            Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }), options);
+        open();
+
+        const std::vector<Stretch> spans { { 1000, 5000 }, { 20000, 24000 }, { 30000, 34000 } };
+        const auto grains = marked_grains(spans, take->length);
+        take->grains.emplace_back("hand", grains);
+        const auto chain = voiced->open_regions_operations();
+        frames.tick(3);
+        ASSERT_NE(chain, nullptr);
+        ASSERT_TRUE(chain->add("RegionSelector"));
+
+        EXPECT_EQ(voiced->apply_operation(grains, false), nullptr) << "grains answered are a lane, not a stream";
+
+        ASSERT_EQ(take->grains.size(), 2U) << chain->problem();
+        EXPECT_EQ(take->grains[1].first, "RegionSelector");
+        const auto& answered = *take->grains[1].second;
+        ASSERT_EQ(answered.size(), spans.size());
+        for (const auto& grain : answered) {
+            const auto* record = grain.get<RunRecord>();
+            ASSERT_NE(record, nullptr) << "a grain's own values travel through the operation";
+            ASSERT_LT(static_cast<size_t>(record->run), spans.size());
+            EXPECT_EQ(grain_span(grain), spans[static_cast<size_t>(record->run)]);
+        }
+        EXPECT_EQ(grains->size(), spans.size()) << "the lane run on is left as it was";
+    }
+
+    TEST_F(VoicedViewTest, GrainsReachingPastTheStreamAreLeftOutOfARunAndNoneLeftSaysSo)
+    {
+        auto registry = std::make_shared<Yantra::OperationRegistry>();
+        registry->add<Yantra::SegmentSelector>();
+        Yantra::Voiced::VoicedOptions options;
+        options.pitch_weights = "data/tensors/none/missing.pt";
+        options.operations = registry;
+        voiced.reset();
+        voiced = std::make_unique<VoicedWorkflow>(frames.scheduler, buffer_manager,
+            Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }), options);
+        open();
+
+        const auto past = marked_grains({ { take->length - 100, take->length + 100 } }, take->length + 1000);
+        const auto chain = voiced->open_regions_operations();
+        frames.tick(3);
+        ASSERT_TRUE(chain->add("RegionSelector"));
+
+        EXPECT_EQ(voiced->apply_operation(past, false), nullptr);
+        EXPECT_TRUE(take->grains.empty());
+        EXPECT_FALSE(chain->problem().empty());
+    }
+
+    TEST_F(VoicedViewTest, ANewStreamCarriesItsGrainsWithTheirValuesAndWithoutWhatTheyCached)
+    {
+        open();
+        const auto grains = marked_grains({ { 3000, 4000 } }, k_frames);
+        (*grains)[0].mark_cached(std::vector<Kakshya::DataVariant> { std::vector<double>(1000, 0.5) });
+        take->grains.emplace_back("hand", grains);
+
+        voiced->draw_level(12000, 0.5, 24000, 0.5);
+        const auto made = voiced->apply();
+        ASSERT_TRUE(made);
+        arrive({ made });
+
+        ASSERT_EQ(made->grains.size(), 1U);
+        EXPECT_EQ(made->grains[0].first, "hand");
+        ASSERT_NE(made->grains[0].second, grains);
+        ASSERT_EQ(made->grains[0].second->size(), 1U);
+        const auto& carried = made->grains[0].second->front();
+        EXPECT_EQ(grain_span(carried), (Stretch { 3000, 4000 }));
+        ASSERT_NE(carried.get<RunRecord>(), nullptr);
+        EXPECT_EQ(carried.get<RunRecord>()->run, 0);
+        EXPECT_FALSE(carried.is_cached);
+        EXPECT_TRUE((*grains)[0].is_cached);
+    }
+
+    TEST_F(VoicedViewTest, ARegionViewOfGrainsLaysThemInOneRowAndFindsTheLaterWhereTheyOverlap)
+    {
+        using Yantra::Common::RegionView;
+        auto grains = std::make_shared<std::vector<Kakshya::RegionSegment>>();
+        EXPECT_EQ(RegionView::rows(*grains), 1U);
+        const auto lane = Kakshya::Region::time_span(0, 2999);
+        grains->emplace_back(lane, std::vector<uint64_t> { 0 }, std::vector<uint64_t> { 200 });
+        grains->emplace_back(lane, std::vector<uint64_t> { 300 }, std::vector<uint64_t> { 400 });
+        grains->emplace_back(lane, std::vector<uint64_t> { 500 }, std::vector<uint64_t> { 400 });
+        EXPECT_EQ(RegionView::rows(*grains), 1U) << "grains overlap as a rule, so they are not stacked";
+
+        int tinted = 0;
+        RegionView view(voiced->surface(), grains, [&tinted](uint64_t, uint64_t) {
+            ++tinted;
+            return glm::vec3(0.5F);
+        });
+        EXPECT_EQ(view.group(), nullptr);
+        EXPECT_EQ(view.segments(), grains);
+        view.build(Yantra::Common::View::Metrics::of(voiced->surface()),
+            { .min = { -0.5F, -0.1F }, .max = { 0.5F, 0.1F } });
+        const Stretch shown { 0, 1000 };
+        view.draw(shown, size_t { 1 });
+        EXPECT_EQ(tinted, 2) << "every grain shown is tinted but the one taken";
+
+        const auto under = [&](float frame, float y) { return view.at({ -0.5F + frame / 1000.0F, y }, shown); };
+        EXPECT_EQ(under(100.0F, 0.05F), 0U);
+        EXPECT_EQ(under(400.0F, -0.05F), 1U);
+        EXPECT_EQ(under(600.0F, 0.05F), 2U) << "where two overlap, the later one is found";
+        EXPECT_FALSE(under(250.0F, 0.05F));
+        view.clear();
+    }
+
+    TEST_F(VoicedViewTest, AViewOfferedBesideTheOperationsOpensOnTheActiveSourceAndKeepsWhatItMakes)
+    {
+        Source seen;
+        Yantra::Voiced::VoicedOptions::Keep kept;
+        Yantra::Voiced::VoicedOptions options;
+        options.pitch_weights = "data/tensors/none/missing.pt";
+        options.views.emplace_back("probe", [&seen, &kept](const Source& source, Yantra::Voiced::VoicedOptions::Keep keep) {
+            seen = source;
+            kept = std::move(keep);
+        });
+        voiced.reset();
+        voiced = std::make_unique<VoicedWorkflow>(frames.scheduler, buffer_manager,
+            Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }), options);
+        open();
+        const auto view = voiced->operations();
+        ASSERT_NE(view, nullptr);
+        frames.tick(3);
+
+        const auto box = view->area("probe");
+        ASSERT_TRUE(box) << "the view is offered by its name beside the operations";
+        feed_click(*box);
+        frames.tick(3);
+
+        EXPECT_EQ(seen, take);
+        ASSERT_TRUE(kept);
+        EXPECT_NO_THROW(kept(std::make_shared<Kakshya::DynamicSoundStream>(48000, 1), "nothing"));
+        kept(tone(1), "made");
+        arrive(2);
+        ASSERT_EQ(voiced->sources().size(), 2U) << "an empty stream is said and not held; one with frames is";
+        EXPECT_EQ(voiced->sources().back()->name, "made");
+    }
+
+    TEST_F(VoicedViewTest, AGrainPlayerLaysAScatterLaneAndNoRegionsAndAPlainPlayerHasNone)
+    {
+        open();
+        EXPECT_FALSE(area(take, Lane::Own)) << "only a subclass lays out a lane of its own";
+
+        int voiced_asked = 0;
+        int scatter_asked = 0;
+        using Placed = std::tuple<Stretch, std::vector<double>, bool, glm::vec3, Stretch, size_t>;
+        auto player = std::make_shared<Yantra::Granular::GrainPlayer>(voiced->surface(), take, Yantra::Common::AudioPlayer::Events {},
+            [&voiced_asked]() {
+                ++voiced_asked;
+                return std::vector<std::optional<std::pair<Stretch, uint64_t>>> {
+                    std::pair { Stretch { 1000, 5000 }, uint64_t { 2000 } },
+                    std::nullopt,
+                };
+            },
+            [&scatter_asked]() {
+                ++scatter_asked;
+                return std::tuple { std::vector<Placed> { Placed { Stretch { 0, 4000 }, std::vector { 1.0, 0.0 }, true, glm::vec3(0.5F), Stretch { 100, 4100 }, size_t { 0 } },
+                                        Placed { Stretch { 2000, 6000 }, std::vector { 0.0, 0.5 }, false, glm::vec3(0.8F), Stretch { 900, 4900 }, size_t { 1 } } },
+                    uint64_t { 6000 }, std::optional<uint64_t> { 3000 },
+                    std::make_shared<const std::vector<std::vector<double>>>(std::vector<std::vector<double>>(2, std::vector<double>(6000, 0.25))) };
+            });
+        player->build(0.9F, -0.9F, 0.2F);
+
+        const auto scatter = player->area(Lane::Own);
+        const auto wave = player->area(Lane::Waveform);
+        ASSERT_TRUE(scatter);
+        ASSERT_TRUE(wave);
+        EXPECT_GT(scatter->height(), 0.0F);
+        EXPECT_LE(scatter->max.y, wave->min.y) << "the scatter lies under the waveform";
+        EXPECT_FALSE(player->area(Lane::Regions)) << "the grains player lays no regions lane";
+        EXPECT_GE(scatter_asked, 1) << "building draws the scatter";
+        EXPECT_GE(voiced_asked, 1) << "and the voices on the waveform";
+
+        const int before = scatter_asked;
+        player->draw_grains();
+        EXPECT_EQ(scatter_asked, before + 1);
+        player->clear();
+        player->draw_grains();
+        EXPECT_EQ(scatter_asked, before + 1) << "a cleared player draws nothing and asks for nothing";
+    }
 }
 }

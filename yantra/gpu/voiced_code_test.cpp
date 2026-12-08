@@ -1693,8 +1693,20 @@ namespace {
         const auto group = group_of("g", { { 100, 200 } });
 
         EXPECT_EQ(voiced->apply_operation(group), nullptr);
-        EXPECT_EQ(voiced->apply_operation(nullptr), nullptr);
+        EXPECT_EQ(voiced->apply_operation(std::shared_ptr<Kakshya::RegionGroup> {}), nullptr);
         EXPECT_EQ(voiced->sources().size(), 1U);
+    }
+
+    TEST_F(VoicedCodeTest, PickedOperationsOnGrainsDoNothingWithoutAView)
+    {
+        const auto take = voiced->add(ramp(), "take");
+        const auto grains = std::make_shared<std::vector<Kakshya::RegionSegment>>(std::vector<Kakshya::RegionSegment> {
+            Kakshya::RegionSegment(Kakshya::Region::audio_span(0, 999, 0, 0), { 100, 0 }, { 100, 0 }) });
+
+        EXPECT_EQ(voiced->apply_operation(grains), nullptr);
+        EXPECT_EQ(voiced->apply_operation(std::shared_ptr<std::vector<Kakshya::RegionSegment>> {}), nullptr);
+        EXPECT_EQ(voiced->sources().size(), 1U);
+        EXPECT_TRUE(take->grains.empty());
     }
 
 } // namespace

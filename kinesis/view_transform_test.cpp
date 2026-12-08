@@ -100,4 +100,49 @@ TEST(ViewTransformHelperTest, ScreenToRayPointsDownTheViewAxisAtTheCentreAndSide
     EXPECT_NEAR(glm::length(right.direction), 1.F, 1e-4F);
 }
 
+TEST(FacingPlacementTest, ThePlaneIsSeenFaceOnAndUprightFromAnywhere)
+{
+    for (const glm::vec3 eye : { glm::vec3(3.F, 2.F, 5.F), glm::vec3(-4.F, 6.F, -1.F), glm::vec3(0.F, 0.5F, 7.F) }) {
+        const auto view = Kinesis::look_at(eye, { 0.F, 0.F, 0.F });
+        const glm::vec3 position { 0.5F, -1.F, 2.F };
+        const glm::mat4 seen = view.view * Kinesis::facing_placement(position, view);
+        const glm::mat3 turned(seen);
+
+        for (int c = 0; c < 3; ++c) {
+            for (int r = 0; r < 3; ++r) {
+                EXPECT_NEAR(turned[c][r], c == r ? 1.F : 0.F, 1e-5F) << "eye " << eye.x << " column " << c << " row " << r;
+            }
+        }
+        const glm::vec4 origin = seen * glm::vec4(0.F, 0.F, 0.F, 1.F);
+        const glm::vec4 expected = view.view * glm::vec4(position, 1.F);
+        EXPECT_NEAR(origin.x, expected.x, 1e-5F);
+        EXPECT_NEAR(origin.y, expected.y, 1e-5F);
+        EXPECT_NEAR(origin.z, expected.z, 1e-5F);
+    }
+}
+
+TEST(FacingPlacementTest, ItsFrontFacesBackTowardTheViewer)
+{
+    const glm::vec3 eye { 2.F, 1.F, 6.F };
+    const glm::vec3 position { -1.F, 0.F, 0.F };
+    const glm::mat4 placed = Kinesis::facing_placement(position, Kinesis::look_at(eye, glm::vec3(0.F)));
+
+    EXPECT_GT(glm::dot(glm::vec3(placed[2]), eye - position), 0.F);
+}
+
+TEST(FacingPlacementTest, AScaledViewStillGivesUnitAxesTurnedAsTheUnscaledOne)
+{
+    const auto view = Kinesis::look_at({ 3.F, 2.F, 5.F }, { 0.F, 0.F, 0.F });
+    const Kinesis::ViewTransform scaled { .view = glm::scale(glm::mat4(1.F), glm::vec3(2.F)) * view.view };
+    const glm::mat4 plain = Kinesis::facing_placement(glm::vec3(0.F), view);
+    const glm::mat4 from_scaled = Kinesis::facing_placement(glm::vec3(0.F), scaled);
+
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(glm::length(glm::vec3(from_scaled[c])), 1.F, 1e-5F);
+        for (int r = 0; r < 3; ++r) {
+            EXPECT_NEAR(from_scaled[c][r], plain[c][r], 1e-5F);
+        }
+    }
+}
+
 }

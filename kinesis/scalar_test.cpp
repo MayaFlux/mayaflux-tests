@@ -138,5 +138,85 @@ namespace {
         EXPECT_DOUBLE_EQ(Kinesis::soft_limit(0.2, 0.3, 0.5), 0.2);
     }
 
+    TEST(KinesisScalarCyclicWeightsTest, TheSquaresSumToOneWhereverThePositionLies)
+    {
+        std::array<double, 5> weights {};
+        for (int step = -40; step <= 40; ++step) {
+            const double position = step * 0.0371;
+            Kinesis::cyclic_weights(position, weights);
+            double squares = 0.0;
+            for (const double weight : weights) {
+                EXPECT_GE(weight, 0.0) << "position " << position;
+                squares += weight * weight;
+            }
+            EXPECT_NEAR(squares, 1.0, 1e-12) << "position " << position;
+        }
+    }
+
+    TEST(KinesisScalarCyclicWeightsTest, APositionOnAPointWeighsItAlone)
+    {
+        std::array<double, 4> weights {};
+        for (size_t k = 0; k < weights.size(); ++k) {
+            Kinesis::cyclic_weights(static_cast<double>(k) / 4.0, weights);
+            for (size_t i = 0; i < weights.size(); ++i) {
+                EXPECT_NEAR(weights[i], i == k ? 1.0 : 0.0, 1e-12) << "point " << k;
+            }
+        }
+    }
+
+    TEST(KinesisScalarCyclicWeightsTest, TheCycleClosesSoWholeTurnsAreTheSamePlace)
+    {
+        std::array<double, 3> once {};
+        std::array<double, 3> turned {};
+        std::array<double, 3> back {};
+        Kinesis::cyclic_weights(0.4, once);
+        Kinesis::cyclic_weights(3.4, turned);
+        Kinesis::cyclic_weights(-1.6, back);
+        for (size_t i = 0; i < once.size(); ++i) {
+            EXPECT_NEAR(turned[i], once[i], 1e-9);
+            EXPECT_NEAR(back[i], once[i], 1e-9);
+        }
+
+        Kinesis::cyclic_weights(1.0, once);
+        EXPECT_NEAR(once[0], 1.0, 1e-12);
+    }
+
+    TEST(KinesisScalarCyclicWeightsTest, BetweenTheLastPointAndTheFirstOnlyThoseTwoAreWeighted)
+    {
+        std::array<double, 4> weights {};
+        Kinesis::cyclic_weights(0.875, weights);
+        EXPECT_NEAR(weights[3], std::sqrt(0.5), 1e-12);
+        EXPECT_NEAR(weights[0], std::sqrt(0.5), 1e-12);
+        EXPECT_EQ(weights[1], 0.0);
+        EXPECT_EQ(weights[2], 0.0);
+    }
+
+    TEST(KinesisScalarCyclicWeightsTest, EarlierContentsAreOverwritten)
+    {
+        std::array<double, 3> weights { 7.0, 7.0, 7.0 };
+        Kinesis::cyclic_weights(0.0, weights);
+        EXPECT_EQ(weights[0], 1.0);
+        EXPECT_EQ(weights[1], 0.0);
+        EXPECT_EQ(weights[2], 0.0);
+    }
+
+    TEST(KinesisScalarCyclicWeightsTest, OnePointTakesTheWholeWeightAndNoneIsLeftAlone)
+    {
+        std::array<double, 1> one { 0.0 };
+        Kinesis::cyclic_weights(0.37, one);
+        EXPECT_EQ(one[0], 1.0);
+        Kinesis::cyclic_weights(0.37, std::span<double> {});
+    }
+
+    TEST(KinesisScalarCyclicWeightsTest, ANonFinitePositionPlacesNothing)
+    {
+        std::array<double, 3> weights { 1.0, 1.0, 1.0 };
+        Kinesis::cyclic_weights(std::numeric_limits<double>::quiet_NaN(), weights);
+        EXPECT_EQ(weights, (std::array<double, 3> { 0.0, 0.0, 0.0 }));
+        weights = { 1.0, 1.0, 1.0 };
+        Kinesis::cyclic_weights(std::numeric_limits<double>::infinity(), weights);
+        EXPECT_EQ(weights, (std::array<double, 3> { 0.0, 0.0, 0.0 }));
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

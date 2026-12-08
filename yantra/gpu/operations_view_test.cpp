@@ -602,5 +602,95 @@ namespace {
         EXPECT_LE(found->data.regions.front().start_coordinates[0], 1000U);
     }
 
+    namespace {
+
+        /** A lane of @p samples in a stream of its own, with a grain over each span. */
+        std::pair<std::shared_ptr<Kakshya::SignalSourceContainer>, std::vector<Kakshya::RegionSegment>> grains_over(
+            const Samples& samples, const std::vector<std::pair<uint64_t, uint64_t>>& spans)
+        {
+            auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+            stream->write_frames(std::vector<std::span<const double>> { samples }, 0);
+            std::vector<Kakshya::RegionSegment> grains;
+            for (const auto& [first, end] : spans) {
+                grains.emplace_back(Kakshya::Region::audio_span(0, samples.size() - 1, 0, 0),
+                    std::vector<uint64_t> { first, 0 }, std::vector<uint64_t> { end - first, 0 });
+            }
+            return { stream, std::move(grains) };
+        }
+
+    }
+
+    TEST_F(OperationsViewTest, SegmentsCutFromAStreamKeepItAndAreShownAsSegments)
+    {
+        auto registry = std::make_shared<Yantra::OperationRegistry>();
+        registry->add<Yantra::ContainerSegmentFeatureExtractor>();
+        view->clear();
+        view = std::make_shared<OperationsView>(*surface, registry);
+        view->build({ .min = { -0.98F, -0.98F }, .max = { 0.98F, 0.98F } });
+        step();
+        ASSERT_TRUE(view->add("FeatureExtractor"));
+
+        Samples samples(4000, 0.0);
+        for (size_t i = 1000; i < 2000; ++i) {
+            samples[i] = 0.5 * std::sin(static_cast<double>(i) * 0.1);
+        }
+        auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+        stream->write_frames(std::vector<std::span<const double>> { samples }, 0);
+        const std::shared_ptr<Kakshya::SignalSourceContainer> container = stream;
+
+        const auto answer = view->run(std::any(Yantra::ContainerIO { container, container }));
+
+        const auto* found = std::any_cast<Yantra::SegmentIO>(&answer);
+        ASSERT_NE(found, nullptr) << view->problem();
+        EXPECT_EQ(found->get_container(), container);
+        ASSERT_FALSE(found->data.empty());
+        for (const auto& segment : found->data) {
+            EXPECT_TRUE(segment.lies_inside());
+        }
+        const auto results = view->results(0);
+        EXPECT_NE(std::ranges::find(results.values, std::string("segments"), &Accessor::name), results.values.end());
+    }
+
+    TEST_F(OperationsViewTest, AClassWithNoFormForSegmentsReadsTheSamplesTheyCoverJoined)
+    {
+        ASSERT_TRUE(view->add("MathematicalTransformer"));
+        set_math("MathematicalTransformer", MathematicalOperation::GAIN, 2.0);
+        const Samples samples = ramp_samples(1000);
+        auto [container, grains] = grains_over(samples, { { 100, 300 }, { 500, 600 } });
+
+        const auto heard = channels_of(view->run(std::any(Yantra::SegmentIO { grains, container })));
+
+        ASSERT_EQ(heard.size(), 300U);
+        EXPECT_NEAR(heard[0], 2.0 * samples[100], 1e-9);
+        EXPECT_NEAR(heard[199], 2.0 * samples[299], 1e-9);
+        EXPECT_NEAR(heard[200], 2.0 * samples[500], 1e-9);
+        EXPECT_NEAR(heard[299], 2.0 * samples[599], 1e-9);
+    }
+
+    TEST_F(OperationsViewTest, AClassWithAFormForRegionsOnlyIsGivenTheSpansSegmentsCover)
+    {
+        ASSERT_TRUE(view->add("RegionKeySorter"));
+        auto [container, grains] = grains_over(ramp_samples(1000), { { 100, 300 }, { 500, 600 } });
+
+        const auto answer = view->run(std::any(Yantra::SegmentIO { grains, container }));
+
+        const auto* sorted = std::any_cast<Yantra::RegionGroupIO>(&answer);
+        ASSERT_NE(sorted, nullptr) << view->problem();
+        std::vector<std::pair<uint64_t, uint64_t>> spans;
+        for (const auto& region : sorted->data.regions) {
+            spans.emplace_back(region.start_coordinates[0], region.end_coordinates[0] + 1);
+        }
+        std::ranges::sort(spans);
+        EXPECT_EQ(spans, (std::vector<std::pair<uint64_t, uint64_t>> { { 100, 300 }, { 500, 600 } }));
+    }
+
+    TEST_F(OperationsViewTest, EmptySegmentsAreNotTakenAsSamples)
+    {
+        ASSERT_TRUE(view->add("MathematicalTransformer"));
+        auto [container, grains] = grains_over(ramp_samples(1000), {});
+
+        EXPECT_THROW(static_cast<void>(view->run(std::any(Yantra::SegmentIO { grains, container }))), std::runtime_error);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

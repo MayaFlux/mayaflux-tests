@@ -203,4 +203,91 @@ TEST(NearestSegmentParameterTest, ParallelAndEmptySegmentsHaveNoParameter)
     EXPECT_FALSE(Kinesis::nearest_segment_parameter(down_from(1.F, 0.F), glm::vec3(0.F), glm::vec3(0.F)));
 }
 
+TEST(NearestPointTest, TheNearestWinsWhateverItsPlaceInTheList)
+{
+    const std::vector<glm::vec2> points { { 0.9F, 0.F }, { 0.2F, 0.F }, { -0.4F, 0.F } };
+    EXPECT_EQ(Kinesis::nearest_point(points, glm::vec2(0.F), 1.F), std::optional<size_t>(1));
+}
+
+TEST(NearestPointTest, ATieGoesToTheEarlierPoint)
+{
+    const std::vector<glm::vec2> points { { 0.5F, 0.F }, { -0.5F, 0.F }, { 0.F, 0.5F } };
+    EXPECT_EQ(Kinesis::nearest_point(points, glm::vec2(0.F), 1.F), std::optional<size_t>(0));
+}
+
+TEST(NearestPointTest, TheRadiusIsInclusiveAndNothingBeyondItIsFound)
+{
+    const std::vector<glm::vec2> points { { 0.5F, 0.F } };
+    EXPECT_EQ(Kinesis::nearest_point(points, glm::vec2(0.F), 0.5F), std::optional<size_t>(0));
+    EXPECT_FALSE(Kinesis::nearest_point(points, glm::vec2(0.F), 0.4999F));
+    EXPECT_EQ(Kinesis::nearest_point(points, glm::vec2(0.F), std::numeric_limits<float>::infinity()), std::optional<size_t>(0));
+}
+
+TEST(NearestPointTest, ANegativeRadiusAnEmptySetOrANonFinitePositionFindNothing)
+{
+    const std::vector<glm::vec2> points { { 0.F, 0.F } };
+    EXPECT_FALSE(Kinesis::nearest_point(points, glm::vec2(0.F), -1.F));
+    EXPECT_FALSE(Kinesis::nearest_point(std::span<const glm::vec2> {}, glm::vec2(0.F), 1.F));
+    EXPECT_FALSE(Kinesis::nearest_point(points, glm::vec2(std::numeric_limits<float>::quiet_NaN(), 0.F), 1.F));
+}
+
+TEST(NearestPointTest, ANonFinitePointIsPassedOverAndTheRestStillCompete)
+{
+    const std::vector<glm::vec2> points { { std::numeric_limits<float>::quiet_NaN(), 0.F }, { 0.3F, 0.F } };
+    EXPECT_EQ(Kinesis::nearest_point(points, glm::vec2(0.F), 1.F), std::optional<size_t>(1));
+}
+
+TEST(NearestPointTest, InThreeDimensionsDepthSeparatesPointsThatCoincideOnScreen)
+{
+    const std::vector<glm::vec3> points { { 0.F, 0.F, 2.F }, { 0.F, 0.F, 0.5F } };
+    EXPECT_EQ(Kinesis::nearest_point(points, glm::vec3(0.F), 1.F), std::optional<size_t>(1));
+}
+
+TEST(RayNearestTest, ThePointNearestTheAxisWinsNotTheOneNearestTheOrigin)
+{
+    const std::vector<glm::vec3> points { { 0.3F, 0.F, 2.F }, { 0.1F, 0.F, -2.F } };
+    const auto hit = Kinesis::ray_nearest(points, down_from(0.F, 0.F), 0.5F);
+
+    ASSERT_TRUE(hit.has_value());
+    EXPECT_EQ(hit->id, 1U);
+    EXPECT_NEAR(hit->distance, 0.1F, 1e-5F);
+    EXPECT_NEAR(hit->t, 6.F, 1e-5F);
+}
+
+TEST(RayNearestTest, AtAnEqualDistanceFromTheAxisTheNearerOneWins)
+{
+    const std::vector<glm::vec3> points { { 0.2F, 0.F, -3.F }, { 0.F, 0.2F, 1.F } };
+    const auto hit = Kinesis::ray_nearest(points, down_from(0.F, 0.F), 0.5F);
+
+    ASSERT_TRUE(hit.has_value());
+    EXPECT_EQ(hit->id, 1U);
+}
+
+TEST(RayNearestTest, APointBehindTheOriginIsNotHitEvenOnTheAxis)
+{
+    const std::vector<glm::vec3> points { { 0.F, 0.F, 6.F } };
+    EXPECT_FALSE(Kinesis::ray_nearest(points, down_from(0.F, 0.F), 0.5F));
+}
+
+TEST(RayNearestTest, ANegativeToleranceOrAZeroDirectionFindsNothing)
+{
+    const std::vector<glm::vec3> points { { 0.F, 0.F, 0.F } };
+    EXPECT_FALSE(Kinesis::ray_nearest(points, down_from(0.F, 0.F), -0.5F));
+    EXPECT_FALSE(Kinesis::ray_nearest(points, Ray { .origin = { 0.F, 0.F, 4.F }, .direction = glm::vec3(0.F) }, 0.5F));
+}
+
+TEST(RayNearestTest, AnUnnormalizedDirectionFindsTheSamePointWithItsParameterInThatDirectionsUnits)
+{
+    const std::vector<glm::vec3> points { { 0.4F, 0.F, 0.F }, { 0.1F, 0.F, 1.F } };
+    const Ray doubled { .origin = { 0.F, 0.F, 4.F }, .direction = { 0.F, 0.F, -2.F } };
+    const auto unit = Kinesis::ray_nearest(points, down_from(0.F, 0.F), 0.5F);
+    const auto scaled = Kinesis::ray_nearest(points, doubled, 0.5F);
+
+    ASSERT_TRUE(unit.has_value());
+    ASSERT_TRUE(scaled.has_value());
+    EXPECT_EQ(scaled->id, unit->id);
+    EXPECT_NEAR(scaled->distance, unit->distance, 1e-5F);
+    EXPECT_NEAR(scaled->t, unit->t * 0.5F, 1e-5F);
+}
+
 }

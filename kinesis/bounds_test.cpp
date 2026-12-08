@@ -524,4 +524,112 @@ TEST_F(LayoutPlaceTest, PlacingRepeatedlyBelowBuildsAGaplessStackWhenGapIsZero)
     }
 }
 
+TEST(PointBoundsTest, APressWithinTheRadiusOfAnyPointHitsAndTheEdgeCounts)
+{
+    const std::vector<glm::vec2> points { { -0.5F, 0.F }, { 0.5F, 0.F } };
+    const auto hit = Kinesis::point_bounds(points, 0.1F);
+
+    EXPECT_TRUE(hit({ 0.55F, 0.05F }));
+    EXPECT_TRUE(hit({ -0.5F, 0.1F }));
+    EXPECT_FALSE(hit({ -0.5F, 0.1001F }));
+}
+
+TEST(PointBoundsTest, APressBetweenPointsFartherApartThanTwiceTheRadiusFallsThrough)
+{
+    const std::vector<glm::vec2> points { { -0.5F, 0.F }, { 0.5F, 0.F } };
+    EXPECT_FALSE(Kinesis::point_bounds(points, 0.2F)({ 0.F, 0.F }));
+}
+
+TEST(PointBoundsTest, NoPointsANegativeRadiusOrANonFiniteRadiusHitNothing)
+{
+    const std::vector<glm::vec2> points { { 0.F, 0.F } };
+    EXPECT_FALSE(Kinesis::point_bounds({}, 1.F)({ 0.F, 0.F }));
+    EXPECT_FALSE(Kinesis::point_bounds(points, -0.5F)({ 0.F, 0.F }));
+    EXPECT_FALSE(Kinesis::point_bounds(points, std::numeric_limits<float>::quiet_NaN())({ 0.F, 0.F }));
+}
+
+TEST(PointBoundsTest, ThePointsAreCopiedSoLaterChangesToTheSourceDoNotMoveTheRegion)
+{
+    std::vector<glm::vec2> points { { 0.F, 0.F } };
+    const auto hit = Kinesis::point_bounds(points, 0.1F);
+    points[0] = { 0.9F, 0.9F };
+
+    EXPECT_TRUE(hit({ 0.F, 0.F }));
+    EXPECT_FALSE(hit({ 0.9F, 0.9F }));
+}
+
+namespace {
+
+    Kinesis::ViewTransform footprint_camera()
+    {
+        return Kinesis::look_at_perspective({ 0.F, 0.F, 5.F }, { 0.F, 0.F, 0.F }, 1.5707964F, 1.F, 0.1F, 100.F);
+    }
+
+    bool finite(const AABB2D& box)
+    {
+        return std::isfinite(box.min.x) && std::isfinite(box.min.y) && std::isfinite(box.max.x) && std::isfinite(box.max.y);
+    }
+
+}
+
+TEST(ProjectedBoxTest, AnOrthographicViewGivesTheBoxScaledByTheWindow)
+{
+    const auto footprint = Kinesis::projected_box(
+        AABB3D { .min = { -1.F, -1.F, -1.F }, .max = { 1.F, 0.5F, 1.F } }, Kinesis::ortho(-2.F, 2.F, -2.F, 2.F, -10.F, 10.F));
+
+    ASSERT_TRUE(footprint.has_value());
+    expect_near(*footprint, AABB2D { .min = { -0.5F, -0.5F }, .max = { 0.5F, 0.25F } });
+}
+
+TEST(ProjectedBoxTest, UnderPerspectiveTheSameBoxAtHalfTheDistanceShowsTwiceAsWide)
+{
+    const auto at = [](float z) {
+        return Kinesis::projected_box(
+            AABB3D { .min = { -0.5F, -0.5F, z }, .max = { 0.5F, 0.5F, z } }, footprint_camera());
+    };
+    const auto near_one = at(3.F);
+    const auto far_one = at(1.F);
+
+    ASSERT_TRUE(near_one.has_value());
+    ASSERT_TRUE(far_one.has_value());
+    EXPECT_NEAR(near_one->width(), 0.5F, 1e-4F);
+    EXPECT_NEAR(far_one->width(), 0.25F, 1e-4F);
+}
+
+TEST(ProjectedBoxTest, ABoxWhollyBehindTheEyeOrBeyondTheFarPlaneCoversNothing)
+{
+    EXPECT_FALSE(Kinesis::projected_box(
+        AABB3D { .min = { -1.F, -1.F, 6.F }, .max = { 1.F, 1.F, 8.F } }, footprint_camera()));
+    EXPECT_FALSE(Kinesis::projected_box(
+        AABB3D { .min = { -1.F, -1.F, -200.F }, .max = { 1.F, 1.F, -150.F } }, footprint_camera()));
+}
+
+TEST(ProjectedBoxTest, ABoxAroundTheEyeIsCutAtTheNearPlaneAndReachesFarPastTheUnitSquare)
+{
+    const auto footprint = Kinesis::projected_box(
+        AABB3D { .min = { -1.F, -1.F, 4.F }, .max = { 1.F, 1.F, 6.F } }, footprint_camera());
+
+    ASSERT_TRUE(footprint.has_value());
+    ASSERT_TRUE(finite(*footprint));
+    EXPECT_NEAR(footprint->max.x, 10.F, 1e-2F);
+    EXPECT_NEAR(footprint->min.x, -10.F, 1e-2F);
+}
+
+TEST(ProjectedBoxTest, ABoxReachingPastTheFarPlaneShowsOnlyThePartShortOfIt)
+{
+    const auto footprint = Kinesis::projected_box(
+        AABB3D { .min = { -1.F, -1.F, -200.F }, .max = { 1.F, 1.F, -50.F } }, footprint_camera());
+
+    ASSERT_TRUE(footprint.has_value());
+    ASSERT_TRUE(finite(*footprint));
+    EXPECT_NEAR(footprint->max.x, 1.F / 55.F, 1e-5F);
+    EXPECT_NEAR(footprint->min.x, -1.F / 55.F, 1e-5F);
+}
+
+TEST(ProjectedBoxTest, AViewThatProjectsNothingCoversNothing)
+{
+    const Kinesis::ViewTransform flat { .view = glm::mat4(1.F), .projection = glm::mat4(0.F) };
+    EXPECT_FALSE(Kinesis::projected_box(AABB3D { .min = glm::vec3(-1.F), .max = glm::vec3(1.F) }, flat));
+}
+
 }

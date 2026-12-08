@@ -15,7 +15,7 @@ namespace {
     using Yantra::Granular::GrainOrder;
     using Yantra::Granular::GrainSequence;
     using Yantra::Granular::GrainSorterConfig;
-    using Yantra::Granular::Grains;
+    using GrainChain = Yantra::Granular::Grains;
     using Yantra::Granular::ScatterTransformerConfig;
 
     constexpr uint32_t k_grains_rate = 1000;
@@ -68,13 +68,13 @@ namespace {
     {
         const auto sound = grains_indexed_sound(40);
 
-        EXPECT_THROW(Grains(sound).order(grains_walk(2, 1)), std::logic_error) << "nothing to order before a cut";
-        EXPECT_THROW(Grains(sound).joined(), std::logic_error) << "nothing to sound before a cut";
-        EXPECT_THROW(Grains(sound).windows(10, 10).windows(5, 5), std::logic_error) << "a second cut";
-        EXPECT_THROW(Grains(sound).windows(10, 10).joined().order(grains_walk(2, 1)), std::logic_error)
+        EXPECT_THROW(GrainChain(sound).order(grains_walk(2, 1)), std::logic_error) << "nothing to order before a cut";
+        EXPECT_THROW(GrainChain(sound).joined(), std::logic_error) << "nothing to sound before a cut";
+        EXPECT_THROW(GrainChain(sound).windows(10, 10).windows(5, 5), std::logic_error) << "a second cut";
+        EXPECT_THROW(GrainChain(sound).windows(10, 10).joined().order(grains_walk(2, 1)), std::logic_error)
             << "a stage after the sounding one";
-        EXPECT_THROW(Grains(sound).windows(10, 10).joined().spaced(0.01), std::logic_error) << "a second sounding";
-        EXPECT_THROW(Grains(Yantra::RegionGroupIO { grains_spans({ { 0, 9 } }), sound }).windows(10, 10), std::logic_error)
+        EXPECT_THROW(GrainChain(sound).windows(10, 10).joined().spaced(0.01), std::logic_error) << "a second sounding";
+        EXPECT_THROW(GrainChain(Yantra::RegionGroupIO { grains_spans({ { 0, 9 } }), sound }).windows(10, 10), std::logic_error)
             << "grains already cut are not cut again";
     }
 
@@ -82,29 +82,29 @@ namespace {
     {
         const auto sound = grains_indexed_sound(40);
 
-        EXPECT_THROW(Grains(sound).windows(0, 1), std::invalid_argument);
-        EXPECT_THROW(Grains(sound).windows(10, 0), std::invalid_argument);
-        EXPECT_THROW(Grains(sound).windows(10, 11), std::invalid_argument);
-        EXPECT_THROW(Grains(sound).windows(10, 10).spaced(-0.001), std::invalid_argument);
-        EXPECT_THROW(Grains(sound).windows(10, 10).spaced(std::numeric_limits<double>::quiet_NaN()), std::invalid_argument);
-        EXPECT_THROW(Grains(sound).windows(10, 10).spaced(std::numeric_limits<double>::infinity()), std::invalid_argument);
+        EXPECT_THROW(GrainChain(sound).windows(0, 1), std::invalid_argument);
+        EXPECT_THROW(GrainChain(sound).windows(10, 0), std::invalid_argument);
+        EXPECT_THROW(GrainChain(sound).windows(10, 11), std::invalid_argument);
+        EXPECT_THROW(GrainChain(sound).windows(10, 10).spaced(-0.001), std::invalid_argument);
+        EXPECT_THROW(GrainChain(sound).windows(10, 10).spaced(std::numeric_limits<double>::quiet_NaN()), std::invalid_argument);
+        EXPECT_THROW(GrainChain(sound).windows(10, 10).spaced(std::numeric_limits<double>::infinity()), std::invalid_argument);
 
         auto no_stride = grains_walk(2, 1);
         no_stride.method = GrainOrder::THIN;
         no_stride.stride = 0;
-        EXPECT_THROW(Grains(sound).windows(10, 10).order(no_stride), std::invalid_argument) << "GrainSorter's own refusal, at the call";
+        EXPECT_THROW(GrainChain(sound).windows(10, 10).order(no_stride), std::invalid_argument) << "GrainSorter's own refusal, at the call";
 
         Yantra::RegionSelectorConfig nothing_measured;
         nothing_measured.measures.clear();
-        EXPECT_THROW(Grains(sound).windows(10, 10).select(nothing_measured), std::invalid_argument);
+        EXPECT_THROW(GrainChain(sound).windows(10, 10).select(nothing_measured), std::invalid_argument);
 
-        EXPECT_THROW(Grains(std::shared_ptr<Kakshya::SignalSourceContainer> {}), std::invalid_argument);
+        EXPECT_THROW(GrainChain(std::shared_ptr<Kakshya::SignalSourceContainer> {}), std::invalid_argument);
     }
 
     TEST(GrainsWayInTest, RefusedStagesLeaveTheChainAsItWas)
     {
         const auto sound = grains_indexed_sound(40);
-        Grains chain(sound);
+        GrainChain chain(sound);
         chain.windows(10, 10);
         EXPECT_THROW(chain.spaced(-1.0), std::invalid_argument);
 
@@ -120,10 +120,10 @@ namespace {
         const auto work = std::make_shared<Parallel::AsyncGroup<>>();
         bool called = false;
 
-        EXPECT_THROW((void)Grains(sound).found(), std::logic_error);
-        EXPECT_THROW((void)Grains(sound).windows(10, 10).to_stream(), std::logic_error);
-        EXPECT_THROW((void)Grains(sound).windows(10, 10).to_container(), std::logic_error);
-        EXPECT_THROW(Grains(sound).windows(10, 10).to_stream_async(work,
+        EXPECT_THROW((void)GrainChain(sound).found(), std::logic_error);
+        EXPECT_THROW((void)GrainChain(sound).windows(10, 10).to_stream(), std::logic_error);
+        EXPECT_THROW((void)GrainChain(sound).windows(10, 10).to_container(), std::logic_error);
+        EXPECT_THROW(GrainChain(sound).windows(10, 10).to_stream_async(work,
                          [&called](std::shared_ptr<Kakshya::DynamicSoundStream>) { called = true; }),
             std::logic_error);
         work->drain();
@@ -135,7 +135,7 @@ namespace {
         const auto sound = grains_indexed_sound(1000);
 
         for (const auto& [size, hop] : { std::pair<uint32_t, uint32_t> { 10, 3 }, { 100, 7 }, { 330, 110 }, { 49, 49 }, { 1000, 1 } }) {
-            const auto found = Grains(sound).windows(size, hop).found();
+            const auto found = GrainChain(sound).windows(size, hop).found();
 
             std::vector<uint64_t> wanted;
             for (uint64_t start = 0; start + size <= 1000; start += hop) {
@@ -158,14 +158,14 @@ namespace {
         }
         const auto sound = make_audio_container({ left, right }, k_grains_rate, Kakshya::OrganizationStrategy::INTERLEAVED);
 
-        const auto found = Grains(sound).windows(10, 10).found();
+        const auto found = GrainChain(sound).windows(10, 10).found();
 
         ASSERT_EQ(found.data.regions.size(), 2U) << "20 frames are two windows of 10, not four of 40 interleaved samples";
         EXPECT_EQ(found.data.regions[1].start_coordinates[0], 10U);
         EXPECT_EQ(found.data.regions[1].end_coordinates[0], 19U);
         EXPECT_EQ(found.data.regions[0].end_coordinates[1], 1U) << "each window spans both channels";
 
-        const auto stream = Grains(sound).windows(10, 10).joined().to_stream();
+        const auto stream = GrainChain(sound).windows(10, 10).joined().to_stream();
         const auto heard_left = grains_heard(stream, 0);
         const auto heard_right = grains_heard(stream, 1);
         ASSERT_EQ(heard_left.size(), 20U);
@@ -178,7 +178,7 @@ namespace {
         const auto sound = grains_indexed_sound(40);
         const Yantra::RegionGroupIO given { grains_spans({ { 20, 29 }, { 0, 4 }, { 30, 32 } }), sound };
 
-        const auto heard = grains_heard(Grains(given).joined().to_stream());
+        const auto heard = grains_heard(GrainChain(given).joined().to_stream());
 
         const std::vector<double> wanted { 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 0, 1, 2, 3, 4, 30, 31, 32 };
         EXPECT_EQ(heard, wanted);
@@ -190,7 +190,7 @@ namespace {
         ScatterTransformerConfig flat;
         flat.shape = { 1.0 };
 
-        const auto heard = grains_heard(Grains(sound).windows(10, 10).spaced(0.005, flat).to_stream());
+        const auto heard = grains_heard(GrainChain(sound).windows(10, 10).spaced(0.005, flat).to_stream());
 
         ASSERT_EQ(heard.size(), 20U) << "starts at 0, 5 and 10 frames, the last reaching 20";
         EXPECT_DOUBLE_EQ(heard[0], 1.0);
@@ -202,7 +202,7 @@ namespace {
     TEST(GrainsWayInTest, EveryRunStartsFromTheSameSettingsNotFromTheRunBefore)
     {
         const auto sound = grains_indexed_sound(80);
-        Grains chain(sound);
+        GrainChain chain(sound);
         chain.windows(10, 10).order(grains_walk(12, 7));
 
         const auto first = chain.found();
@@ -222,7 +222,7 @@ namespace {
     TEST(GrainsWayInTest, TheGrammarGivenIsWhatTheEndingsRun)
     {
         const auto sound = grains_indexed_sound(60);
-        Grains chain(sound);
+        GrainChain chain(sound);
         chain.windows(10, 5).order(grains_walk(8, 3)).joined();
 
         const auto grammar = chain.grammar();
@@ -236,7 +236,7 @@ namespace {
         const auto sound = grains_indexed_sound(40);
         const Yantra::RegionGroupIO given { grains_spans({ { 30, 39 }, { 0, 9 } }), sound };
 
-        const auto found = Grains(given).found();
+        const auto found = GrainChain(given).found();
 
         EXPECT_EQ(grains_starts(found), (std::vector<uint64_t> { 30, 0 }));
         EXPECT_EQ(found.get_container(), given.get_container());
@@ -246,13 +246,13 @@ namespace {
     {
         const Yantra::RegionGroupIO bare { grains_spans({ { 0, 9 } }) };
 
-        EXPECT_THROW((void)Grains(bare).joined().to_stream(), std::runtime_error);
+        EXPECT_THROW((void)GrainChain(bare).joined().to_stream(), std::runtime_error);
     }
 
     TEST(GrainsWayInTest, ARunOffTheThreadHandsBackWhatTheSameRunHereGives)
     {
         const auto sound = grains_indexed_sound(60);
-        Grains chain(sound);
+        GrainChain chain(sound);
         chain.windows(10, 10).order(grains_walk(6, 11)).joined();
 
         std::vector<std::exception_ptr> failures;
@@ -263,7 +263,7 @@ namespace {
         chain.to_container_async(work, [&contained](std::shared_ptr<Kakshya::SoundFileContainer> made) { contained = std::move(made); });
 
         bool called = false;
-        Grains(Yantra::RegionGroupIO { grains_spans({ { 0, 9 } }) }).joined().to_stream_async(work,
+        GrainChain(Yantra::RegionGroupIO { grains_spans({ { 0, 9 } }) }).joined().to_stream_async(work,
             [&called](std::shared_ptr<Kakshya::DynamicSoundStream>) { called = true; });
         work->drain();
 
