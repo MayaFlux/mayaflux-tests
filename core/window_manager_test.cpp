@@ -288,6 +288,46 @@ namespace {
         EXPECT_FALSE(manager.process());
     }
 
+    TEST(WindowManagerTest, WindowsOpenedWhilePollingArePolledInTheSamePass)
+    {
+        REQUIRE_COMPOSITOR();
+        Core::WindowManager manager { Core::GlobalGraphicsConfig {} };
+
+        auto first = manager.create_window(window_info("First"));
+        auto second = manager.create_window(window_info("Second"));
+        ASSERT_NE(first, nullptr);
+        ASSERT_NE(second, nullptr);
+
+        // A clipboard read finishes inside the window's poll(), like an event
+        // handler does. Opening windows there grows the processing list while
+        // process() is walking it.
+        int pass = 0;
+        int opened_in = 0;
+        std::vector<std::shared_ptr<Core::Window>> opened;
+        std::vector<int> polled_in;
+
+        first->request_clipboard_text([&](std::optional<std::string>) {
+            opened_in = pass;
+            for (int i = 0; i < 3; ++i) {
+                auto window = manager.create_window(window_info("Opened " + std::to_string(i)));
+                ASSERT_NE(window, nullptr);
+                window->request_clipboard_text([&](std::optional<std::string>) { polled_in.push_back(pass); });
+                opened.push_back(std::move(window));
+            }
+        });
+
+        while (opened_in == 0 && pass < 200) {
+            ++pass;
+            manager.process();
+        }
+
+        ASSERT_NE(opened_in, 0) << "the first window's clipboard read never finished";
+        ASSERT_EQ(opened.size(), 3U);
+        EXPECT_EQ(manager.window_count(), 5U);
+        EXPECT_EQ(manager.get_processing_windows().size(), 5U);
+        EXPECT_EQ(polled_in, std::vector<int>(3, opened_in));
+    }
+
     TEST(WindowManagerTest, ProcessRunsFrameHookEachCallUntilUnregistered)
     {
         Core::WindowManager manager { Core::GlobalGraphicsConfig {} };
