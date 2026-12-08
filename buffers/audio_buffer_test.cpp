@@ -14,7 +14,7 @@ using Buffers::AudioBuffer;
 using Buffers::Buffer;
 using Buffers::BufferProcessingChain;
 using Buffers::BufferProcessor;
-using Buffers::BufferRoutingState;
+using Nodes::RoutingState;
 
 namespace {
 
@@ -405,20 +405,20 @@ TEST(AudioBufferTest, RoutingStateDefaultsToIdleAndDrivesNeedsRouting)
     auto buffer = make_buffer(0, 16);
     const auto& defaults = buffer->get_routing_state();
 
-    EXPECT_EQ(defaults.phase, BufferRoutingState::NONE);
-    EXPECT_EQ(defaults.from_amount, 1.0);
-    EXPECT_EQ(defaults.to_amount, 0.0);
-    EXPECT_EQ(defaults.fade_cycles, 0U);
+    EXPECT_EQ(defaults.phase, RoutingState::NONE);
+    EXPECT_FALSE(defaults.engaged());
     EXPECT_FALSE(buffer->needs_routing());
 
-    buffer->get_routing_state().phase = BufferRoutingState::ACTIVE;
-    EXPECT_TRUE(buffer->needs_routing());
+    for (const auto phase : { RoutingState::ACTIVE, RoutingState::COMPLETED, RoutingState::HELD }) {
+        buffer->get_routing_state().phase = phase;
+        EXPECT_TRUE(buffer->needs_routing()) << static_cast<int>(phase);
+    }
 
-    buffer->get_routing_state().phase = BufferRoutingState::COMPLETED;
-    EXPECT_TRUE(buffer->needs_routing());
-
-    buffer->get_routing_state().phase = BufferRoutingState::NONE;
+    buffer->get_routing_state().phase = RoutingState::NONE;
     EXPECT_FALSE(buffer->needs_routing());
+
+    buffer->get_routing_state().give({ { 1, Kinesis::TimeMap { .fn = [](const double&) { return 1.0; } } } }, 1.0, false, 1U);
+    EXPECT_TRUE(buffer->needs_routing()) << "a route waiting to be taken";
 }
 
 }

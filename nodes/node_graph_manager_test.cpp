@@ -898,8 +898,9 @@ namespace {
         manager.add_to_root(node, ProcessingToken::AUDIO_RATE, 0);
 
         manager.route_node_to_channels(node, { 1 }, GetParam().fade_cycles, ProcessingToken::AUDIO_RATE);
+        manager.update_routing_states_for_cycle(ProcessingToken::AUDIO_RATE);
 
-        EXPECT_EQ(std::as_const(*node).get_routing_state().fade_cycles, GetParam().expected_blocks);
+        EXPECT_NEAR(std::as_const(*node).get_routing_state().seconds * 48000.0 / 512.0, GetParam().expected_blocks, 1e-9);
     }
 
     TEST_P(NodeGraphManagerFadeTest, NetworksUseTheSameRounding)
@@ -908,8 +909,9 @@ namespace {
         manager.add_network(network, ProcessingToken::AUDIO_RATE);
 
         manager.route_network_to_channels(network, { 1 }, GetParam().fade_cycles, ProcessingToken::AUDIO_RATE);
+        manager.update_routing_states_for_cycle(ProcessingToken::AUDIO_RATE);
 
-        EXPECT_EQ(network->get_routing_state().fade_cycles, GetParam().expected_blocks);
+        EXPECT_NEAR(network->get_routing_state().seconds * 48000.0 / 512.0, GetParam().expected_blocks, 1e-9);
     }
 
     INSTANTIATE_TEST_SUITE_P(
@@ -931,13 +933,19 @@ namespace {
 
         manager.route_node_to_channels(node, { 0, 1 }, 1024, ProcessingToken::AUDIO_RATE);
 
-        const auto& state = std::as_const(*node).get_routing_state();
-        EXPECT_EQ(state.phase, RoutingState::ACTIVE);
-        EXPECT_EQ(state.from_channels, 0b01U);
-        EXPECT_EQ(state.to_channels, 0b11U);
-        EXPECT_DOUBLE_EQ(state.amount[0], 1.0);
-        EXPECT_DOUBLE_EQ(state.amount[1], 0.0);
+        const auto& given = std::as_const(*node).get_routing_state();
+        EXPECT_TRUE(given.engaged()) << "a route waits to be taken at the next block";
+        EXPECT_DOUBLE_EQ(given.amount[0], 1.0) << "until then the channel it was on stays whole";
+        EXPECT_DOUBLE_EQ(given.amount[1], 0.0) << "and the channel it joins stays silent";
         EXPECT_EQ(node->get_channel_mask().load(), 0b11U);
+
+        manager.update_routing_states_for_cycle(ProcessingToken::AUDIO_RATE);
+
+        const auto& taken = std::as_const(*node).get_routing_state();
+        EXPECT_EQ(taken.phase, RoutingState::ACTIVE);
+        EXPECT_DOUBLE_EQ(taken.amount[0], 1.0);
+        EXPECT_DOUBLE_EQ(taken.amount[1], 0.0);
+        EXPECT_NEAR(taken.held[1], 0.5, 1e-12) << "half way through a two block fade at the first block's end";
     }
 
     struct StepCase {
@@ -946,25 +954,30 @@ namespace {
         uint32_t to;
         uint32_t fade;
         int steps;
-        std::array<double, 3> amounts;
+        std::array<double, 3> held;
         uint8_t phase;
     };
 
     class NodeGraphManagerRoutingStepTest : public ::testing::TestWithParam<StepCase> {
     protected:
-        NodeGraphManager manager;
+        NodeGraphManager manager { 48000, 512, 60 };
     };
 
     TEST_P(NodeGraphManagerRoutingStepTest, EachCycleAdvancesTheFadeTowardTheTargetChannels)
     {
         auto node = node_graph_manager_constant(1.0);
-        manager.add_to_root(node, ProcessingToken::AUDIO_RATE, 0);
-        RoutingState state {};
-        state.from_channels = GetParam().from;
-        state.to_channels = GetParam().to;
-        state.fade_cycles = GetParam().fade;
-        state.phase = RoutingState::ACTIVE;
-        node->get_routing_state() = state;
+        for (uint32_t ch = 0; ch < 3; ++ch) {
+            if ((GetParam().from >> ch) & 1U) {
+                manager.add_to_root(node, ProcessingToken::AUDIO_RATE, ch);
+            }
+        }
+        std::vector<uint32_t> targets;
+        for (uint32_t ch = 0; ch < 3; ++ch) {
+            if ((GetParam().to >> ch) & 1U) {
+                targets.push_back(ch);
+            }
+        }
+        manager.route_node_to_channels(node, targets, GetParam().fade * 512, ProcessingToken::AUDIO_RATE);
 
         for (int i = 0; i < GetParam().steps; ++i) {
             manager.update_routing_states_for_cycle(ProcessingToken::AUDIO_RATE);
@@ -972,7 +985,7 @@ namespace {
 
         const auto& after = std::as_const(*node).get_routing_state();
         for (size_t ch = 0; ch < 3; ++ch) {
-            EXPECT_NEAR(after.amount[ch], GetParam().amounts[ch], 1e-12) << "channel " << ch;
+            EXPECT_NEAR(after.held[ch], GetParam().held[ch], 1e-12) << "channel " << ch;
         }
         EXPECT_EQ(static_cast<uint8_t>(after.phase), GetParam().phase);
     }
@@ -987,7 +1000,7 @@ namespace {
             StepCase { "StaysCompleteAfterwards", 0b001, 0b010, 4, 6, { 0.0, 1.0, 0.0 }, RoutingState::COMPLETED },
             StepCase { "KeptChannelStaysFull", 0b011, 0b001, 2, 1, { 1.0, 0.5, 0.0 }, RoutingState::ACTIVE },
             StepCase { "FadeFromNothing", 0b000, 0b100, 2, 1, { 0.0, 0.0, 0.5 }, RoutingState::ACTIVE },
-            StepCase { "ZeroFadeSnapsAndClears", 0b001, 0b110, 0, 1, { 0.0, 1.0, 1.0 }, RoutingState::NONE }),
+            StepCase { "ZeroFadeTakesOneBlock", 0b001, 0b110, 0, 1, { 0.0, 1.0, 1.0 }, RoutingState::COMPLETED }),
         [](const ::testing::TestParamInfo<StepCase>& info) { return std::string(info.param.name); });
 
     TEST_F(NodeGraphManagerTest, NodesWithoutARoutingPhaseAreNotUpdated)
@@ -997,7 +1010,9 @@ namespace {
 
         manager.update_routing_states_for_cycle(ProcessingToken::AUDIO_RATE);
 
-        EXPECT_EQ(std::as_const(*node).get_routing_state().cycles_elapsed, 0U);
+        const auto& state = std::as_const(*node).get_routing_state();
+        EXPECT_FALSE(state.engaged());
+        EXPECT_EQ(state.block, 0U);
     }
 
     TEST_F(NodeGraphManagerTest, CompletedRoutingRemovesTheNodeFromTheChannelsItLeft)
@@ -1080,12 +1095,14 @@ namespace {
 
         manager.route_network_to_channels(network, { 1 }, 1024, ProcessingToken::AUDIO_RATE);
 
+        manager.update_routing_states_for_cycle(ProcessingToken::AUDIO_RATE);
+
         const auto& state = network->get_routing_state();
         EXPECT_EQ(state.phase, RoutingState::ACTIVE);
-        EXPECT_EQ(state.from_channels, 0b01U);
-        EXPECT_EQ(state.to_channels, 0b10U);
         EXPECT_DOUBLE_EQ(state.amount[0], 1.0);
         EXPECT_DOUBLE_EQ(state.amount[1], 0.0);
+        EXPECT_NEAR(state.held[0], 0.5, 1e-12);
+        EXPECT_NEAR(state.held[1], 0.5, 1e-12);
     }
 
     TEST_F(NodeGraphManagerTest, UpdatesAdvanceOnlyTheNetworksOfTheGivenToken)
@@ -1095,10 +1112,11 @@ namespace {
         manager.route_network_to_channels(network, { 1 }, 1024, ProcessingToken::AUDIO_RATE);
 
         manager.update_routing_states_for_cycle(ProcessingToken::VISUAL_RATE);
-        EXPECT_EQ(network->get_routing_state().cycles_elapsed, 0U);
+        EXPECT_EQ(network->get_routing_state().phase, RoutingState::NONE);
 
         manager.update_routing_states_for_cycle(ProcessingToken::AUDIO_RATE);
-        EXPECT_EQ(network->get_routing_state().cycles_elapsed, 1U);
+        EXPECT_EQ(network->get_routing_state().phase, RoutingState::ACTIVE);
+        EXPECT_EQ(network->get_routing_state().block, 512U);
     }
 
     TEST_F(NodeGraphManagerTest, CompletedNetworkRoutingNarrowsTheMaskToTheTargets)

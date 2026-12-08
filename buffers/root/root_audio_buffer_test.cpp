@@ -11,7 +11,7 @@ namespace MayaFlux::Test {
 
 using Buffers::AudioBuffer;
 using Buffers::BufferProcessor;
-using Buffers::BufferRoutingState;
+using Nodes::RoutingState;
 using Buffers::ChannelProcessor;
 using Buffers::FinalLimiterProcessor;
 using Buffers::RootAudioBuffer;
@@ -154,34 +154,31 @@ TEST_F(RootAudioBufferTest, AChildMarkedForRemovalIsNotSummedAndLeavesAfterTwoCy
     EXPECT_EQ(root->get_num_children(), 0U);
 }
 
-TEST_F(RootAudioBufferTest, ARoutedChildLeavingThisChannelIsScaledByItsFromAmount)
+TEST_F(RootAudioBufferTest, ARoutedChildIsScaledByItsGainOnThisChannel)
 {
     const auto child = make_child(1.0);
     auto& state = child->get_routing_state();
-    state.phase = BufferRoutingState::ACTIVE;
-    state.from_channel = root->get_channel_id();
-    state.to_channel = 1;
-    state.from_amount = 0.5;
-    state.fade_cycles = 4;
+    state.phase = RoutingState::ACTIVE;
+    state.amount[root->get_channel_id()] = 0.5;
 
     root->process_default();
 
     EXPECT_DOUBLE_EQ(root->get_data().front(), 0.5);
+    EXPECT_DOUBLE_EQ(root->get_data().back(), 0.5);
 }
 
-TEST_F(RootAudioBufferTest, ARoutedChildFromAnotherChannelIsNotScaled)
+TEST_F(RootAudioBufferTest, ARoutedChildRampsAcrossTheBlockOnThisChannel)
 {
     const auto child = make_child(1.0);
     auto& state = child->get_routing_state();
-    state.phase = BufferRoutingState::ACTIVE;
-    state.from_channel = root->get_channel_id() + 3;
-    state.to_channel = 1;
-    state.from_amount = 0.5;
-    state.fade_cycles = 4;
+    state.phase = RoutingState::ACTIVE;
+    state.amount[root->get_channel_id()] = 0.0;
+    state.step[root->get_channel_id()] = 1.0 / static_cast<double>(size);
 
     root->process_default();
 
-    EXPECT_DOUBLE_EQ(root->get_data().front(), 1.0);
+    EXPECT_DOUBLE_EQ(root->get_data().front(), 0.0);
+    EXPECT_NEAR(root->get_data().back(), static_cast<double>(size - 1) / static_cast<double>(size), 1e-12);
 }
 
 TEST_F(RootAudioBufferTest, TheNodeOutputIsAddedBeforeTheChildren)
