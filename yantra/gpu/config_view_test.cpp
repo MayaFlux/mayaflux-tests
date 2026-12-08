@@ -240,5 +240,27 @@ namespace {
         EXPECT_EQ(applied, 1);
     }
 
+    TEST_F(ConfigViewTest, NewActionsReplaceTheOldOnesFromTheNextFollow)
+    {
+        int stopped = 0;
+        view->set_actions({ { .name = "stop", .run = [&stopped] { ++stopped; } },
+            { .name = "lanes", .run = [] { } } });
+        step();
+
+        EXPECT_FALSE(view->area("action apply")) << "the old button is gone";
+        ASSERT_TRUE(view->area("action stop"));
+        ASSERT_TRUE(view->area("action lanes"));
+        EXPECT_LT(view->area("action stop")->max.x, view->area("action lanes")->min.x) << "in the order given";
+        click("action stop");
+        EXPECT_EQ(stopped, 1);
+        EXPECT_EQ(applied, 0);
+
+        view->set_actions({});
+        step();
+        EXPECT_FALSE(view->area("action stop"));
+        reveal("use_cubic");
+        EXPECT_TRUE(view->area("row use_cubic")) << "the list is laid out again with them";
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

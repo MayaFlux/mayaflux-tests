@@ -5,6 +5,7 @@
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kinesis/Tendency/TimeMap.hpp"
+#include "MayaFlux/Kriya/PipelineHelpers/TapSetting.hpp"
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
 #include "MayaFlux/Vruta/ChronUtils.hpp"
 
@@ -1012,6 +1013,23 @@ namespace {
             expected[n] += sampling_pipeline_sample(block + n) * (1.0 - static_cast<double>(n) / static_cast<double>(block));
         }
         sampling_pipeline_expect_near(rig.blocks[1], expected);
+    }
+
+    TEST_F(SamplingPipelineTest, ALoopingTapReadsBackFromTheStartOfItsStretchPastItsEnd)
+    {
+        auto& rig = make_rig();
+        const auto slice = Kriya::tap_slice(stream, { .start_frame = block, .end_frame = 3 * block }, static_cast<uint32_t>(block));
+        ASSERT_TRUE(slice);
+
+        rig.sampler->play(0, *slice);
+        tick(5);
+
+        ASSERT_EQ(rig.blocks.size(), 5U);
+        sampling_pipeline_expect_near(rig.blocks[0], sampling_pipeline_ramp_blocks(1, 1, block));
+        sampling_pipeline_expect_near(rig.blocks[1], sampling_pipeline_ramp_blocks(2, 1, block));
+        sampling_pipeline_expect_near(rig.blocks[2], sampling_pipeline_ramp_blocks(1, 1, block));
+        sampling_pipeline_expect_near(rig.blocks[3], sampling_pipeline_ramp_blocks(2, 1, block));
+        EXPECT_TRUE(rig.sampler->slice(0).active);
     }
 
     TEST_F(SamplingPipelineTest, ASamplersOutputReachesItsChannelAndLeavesWithIt)

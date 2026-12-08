@@ -578,13 +578,17 @@ namespace {
             frames.tick(3);
         };
 
-        EXPECT_TRUE(voiced->toolbar_area("Mark"));
+        EXPECT_FALSE(voiced->toolbar_area("Mark")) << "nothing is selected to mark";
         EXPECT_FALSE(voiced->toolbar_area("Unmark"));
         EXPECT_FALSE(voiced->toolbar_area("Delete Mark"));
-        press("Mark");
-        EXPECT_TRUE(marks_of(take).empty()) << "nothing is selected to mark";
+        voiced->select_band(40, 60);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->toolbar_area("Mark")) << "a band alone is no stretch of time to mark";
+        voiced->select_band(40, 40);
 
         voiced->select(12000, 24000);
+        frames.tick(3);
+        ASSERT_TRUE(voiced->toolbar_area("Mark"));
         press("Mark");
         ASSERT_EQ(marks_of(take).size(), 1U);
         EXPECT_TRUE(take->taken) << "a mark just made is the one taken";
@@ -598,6 +602,7 @@ namespace {
         EXPECT_FALSE(voiced->toolbar_area("Unmark"));
 
         voiced->select(12000, 24000);
+        frames.tick(3);
         press("Mark");
         voiced->select(30000, 40000);
         frames.tick(3);
@@ -671,6 +676,8 @@ namespace {
             frames.tick(3);
         };
 
+        voiced->select(12000, 24000);
+        frames.tick(3);
         press("Actions");
         for (const char* row : { "Stack", "Apply", "Revert" }) {
             EXPECT_TRUE(voiced->toolbar_area(row)) << row;
@@ -703,6 +710,131 @@ namespace {
         press("Actions");
         press("Apply");
         EXPECT_EQ(voiced->sources().size(), 2U) << "nothing left to apply";
+    }
+
+    TEST_F(VoicedViewTest, ActionsIsOnTheToolbarWhileSomethingIsSelectedDrawnOrMarked)
+    {
+        open();
+        const auto press = [this](std::string_view part) {
+            const auto box = voiced->toolbar_area(part).value();
+            const std::pair<double, double> middle {
+                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+            };
+            drag(middle, middle, IO::MouseButtons::Left);
+            frames.tick(3);
+        };
+
+        EXPECT_FALSE(voiced->toolbar_area("Actions")) << "nothing to act on";
+        EXPECT_TRUE(voiced->toolbar_area("Plots")) << "the rest of the editor's toolbar is there";
+
+        voiced->select(12000, 24000);
+        frames.tick(3);
+        ASSERT_TRUE(voiced->toolbar_area("Actions")) << "a selection";
+        press("Actions");
+        EXPECT_TRUE(voiced->toolbar_area("Stack"));
+
+        voiced->select(500, 400);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->toolbar_area("Actions")) << "the selection went";
+        EXPECT_FALSE(voiced->toolbar_area("Stack")) << "and the open menu closed with it";
+
+        voiced->draw_level(0, 0.5, k_frames, 0.5);
+        frames.tick(3);
+        EXPECT_TRUE(voiced->toolbar_area("Actions")) << "a drawn curve";
+
+        voiced->revert();
+        frames.tick(3);
+        EXPECT_FALSE(voiced->toolbar_area("Actions")) << "the curve was dropped";
+
+        voiced->select(12000, 24000);
+        voiced->select_band(40, 60);
+        ASSERT_TRUE(voiced->edit(0.2, 1.0));
+        voiced->select_band(40, 40);
+        voiced->select(500, 400);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->stack().empty());
+        EXPECT_FALSE(voiced->toolbar_area("Actions")) << "an edit waiting in the stack is not a selection, a curve or a mark";
+        voiced->revert();
+
+        auto found = std::make_shared<Kakshya::RegionGroup>("found");
+        found->add_region(Kakshya::Region::audio_span(1000, 2000, 0, 0));
+        take->groups.push_back(found);
+        frames.tick(3);
+        EXPECT_FALSE(voiced->toolbar_area("Actions")) << "a group an operation found is not a mark";
+
+        voiced->select(12000, 24000);
+        voiced->mark();
+        voiced->select(500, 400);
+        frames.tick(3);
+        EXPECT_TRUE(voiced->toolbar_area("Actions")) << "a marked region";
+    }
+
+    TEST_F(VoicedViewTest, FocusIsOnTheToolbarWhileTheLaneIsZoomedInTime)
+    {
+        open();
+        EXPECT_FALSE(voiced->toolbar_area("Focus")) << "the whole lane is shown";
+
+        voiced->select(12000, 14000);
+        voiced->zoom_to_selection();
+        frames.tick(3);
+        EXPECT_TRUE(voiced->toolbar_area("Focus")) << "zoomed to the selection";
+
+        voiced->select(500, 400);
+        frames.tick(3);
+        EXPECT_TRUE(voiced->toolbar_area("Focus")) << "the zoom stays when the selection goes";
+
+        voiced->show_all();
+        frames.tick(3);
+        EXPECT_FALSE(voiced->toolbar_area("Focus")) << "the whole lane again";
+    }
+
+    TEST_F(VoicedViewTest, ARightDragKeepsGoingWhileTheToolbarChangesUnderIt)
+    {
+        open();
+        auto& ctx = voiced->surface().ctx();
+        const auto view = voiced->view(take);
+        ASSERT_TRUE(view);
+        const uint64_t slack = 2 * k_frames / k_wide;
+        const auto from = at(Lane::Waveform, 12000);
+        const auto first = at(Lane::Waveform, 20000);
+        const auto last = at(Lane::Waveform, 36000);
+
+        ctx.feed_press(from.first, from.second, IO::MouseButtons::Right);
+        ctx.feed_move(first.first, first.second);
+        frames.tick(2);
+        ASSERT_TRUE(voiced->toolbar_area("Edit")) << "the selection made so far brings Edit";
+        ASSERT_TRUE(voiced->toolbar_area("Actions"));
+
+        ctx.feed_move(last.first, last.second);
+        frames.tick(1);
+        EXPECT_EQ(view->pointer(), Yantra::Common::AudioPointer::Selecting) << "the drag is still held";
+        ctx.feed_release(last.first, last.second, IO::MouseButtons::Right);
+        frames.tick(2);
+
+        ASSERT_TRUE(voiced->selection());
+        EXPECT_NEAR(static_cast<double>(voiced->selection()->first), 12000.0, static_cast<double>(slack));
+        EXPECT_NEAR(static_cast<double>(voiced->selection()->second), 36000.0, static_cast<double>(slack)) << "the drag reached where it was let go";
+    }
+
+    TEST_F(VoicedViewTest, RenderIsOneToolbarButtonThatOpensAndClosesTheRenderPane)
+    {
+        open();
+        const auto press = [this](std::string_view part) {
+            const auto box = voiced->toolbar_area(part).value();
+            const std::pair<double, double> middle {
+                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+            };
+            drag(middle, middle, IO::MouseButtons::Left);
+            frames.tick(3);
+        };
+
+        ASSERT_TRUE(voiced->toolbar_area("Render"));
+        press("Render");
+        EXPECT_TRUE(voiced->render_shown());
+        EXPECT_FALSE(voiced->recording()) << "opening the pane records nothing";
+        press("Render");
+        EXPECT_FALSE(voiced->render_shown());
+        EXPECT_FALSE(voiced->recording());
     }
 
     TEST_F(VoicedViewTest, APressInAViewClosesAnOpenMenuWithoutAnythingElseHappening)
@@ -882,7 +1014,7 @@ namespace {
         EXPECT_FALSE(voiced->analysis_shown());
     }
 
-    TEST_F(VoicedViewTest, EditIsOnTheToolbarOnlyWhileATimeAndABandAreSelected)
+    TEST_F(VoicedViewTest, EditIsOnTheToolbarWhileATimeOrABandIsSelected)
     {
         open();
         const auto press = [this](std::string_view part) {
@@ -895,11 +1027,11 @@ namespace {
         };
 
         EXPECT_FALSE(voiced->toolbar_area("Edit")) << "nothing is selected";
-        EXPECT_TRUE(voiced->toolbar_area("Focus")) << "the rest of the toolbar is there";
+        EXPECT_TRUE(voiced->toolbar_area("Plots")) << "the rest of the toolbar is there";
 
         voiced->select(12000, 24000);
         frames.tick(3);
-        EXPECT_FALSE(voiced->toolbar_area("Edit")) << "a time alone is not an edit";
+        EXPECT_TRUE(voiced->toolbar_area("Edit")) << "a time alone is an edit over every frequency";
 
         voiced->select_band(40, 60);
         frames.tick(3);
@@ -907,17 +1039,25 @@ namespace {
 
         voiced->select_band(40, 40);
         frames.tick(3);
-        EXPECT_FALSE(voiced->toolbar_area("Edit")) << "a band that is not one is no band";
+        EXPECT_FALSE(voiced->band()) << "a band that is not one is no band";
+        EXPECT_TRUE(voiced->toolbar_area("Edit")) << "the time is still selected";
 
-        voiced->select_band(40, 60);
         voiced->select(500, 400);
         frames.tick(3);
-        EXPECT_FALSE(voiced->toolbar_area("Edit")) << "no time, though a band is held";
+        EXPECT_FALSE(voiced->toolbar_area("Edit")) << "neither a time nor a band";
 
+        voiced->select_band(40, 60);
+        frames.tick(3);
+        EXPECT_TRUE(voiced->toolbar_area("Edit")) << "a band alone is an edit over the whole time";
+
+        const auto clear = at(Lane::Spectrogram, 30000, 0.9F);
+        drag(clear, clear, IO::MouseButtons::Right);
+        frames.tick(3);
         drag(at(Lane::Waveform, 12000, 0.3F), at(Lane::Waveform, 24000, 0.7F), IO::MouseButtons::Right);
         frames.tick(3);
         ASSERT_TRUE(voiced->selection());
-        EXPECT_FALSE(voiced->toolbar_area("Edit")) << "a drag on the waveform selects time only";
+        EXPECT_FALSE(voiced->band()) << "a drag on the waveform selects time only";
+        EXPECT_TRUE(voiced->toolbar_area("Edit"));
 
         drag(at(Lane::Spectrogram, 12000, 0.25F), at(Lane::Spectrogram, 24000, 0.5F), IO::MouseButtons::Right);
         frames.tick(3);
@@ -1024,7 +1164,7 @@ namespace {
         frames.tick(3);
         EXPECT_FALSE(voiced->render_shown());
 
-        EXPECT_TRUE(voiced->toolbar_area("Record")) << "the record button is in the toolbar";
+        EXPECT_FALSE(voiced->toolbar_area("Record")) << "recording starts in the render pane, not the toolbar";
     }
 
     TEST_F(VoicedViewTest, ThePointerShowsWhatIsUnderItAndWhatAHeldShiftWouldDo)
