@@ -404,6 +404,75 @@ namespace {
         EXPECT_TRUE(D::spans_between(std::vector<size_t> { 5 }, 0).empty());
     }
 
+    void discrete_extract_expect_near(const std::vector<double>& actual, const std::vector<double>& expected)
+    {
+        ASSERT_EQ(actual.size(), expected.size());
+        for (size_t i = 0; i < actual.size(); ++i) {
+            EXPECT_NEAR(actual[i], expected[i], 1e-12) << i;
+        }
+    }
+
+    TEST(KinesisOverlapAddTest, PiecesLaidApartKeepTheirSamplesAndTheGapStaysSilent)
+    {
+        const auto data = discrete_extract_one_to_ten();
+        const std::vector<size_t> starts { 4, 0 };
+
+        EXPECT_EQ(D::overlap_add_intervals(data, Intervals { { 0, 3 }, { 5, 7 } }, starts),
+            (std::vector<double> { 6.0, 7.0, 0.0, 0.0, 1.0, 2.0, 3.0 }));
+    }
+
+    TEST(KinesisOverlapAddTest, OverlappingAndRepeatedPiecesAreSummed)
+    {
+        const auto data = discrete_extract_one_to_ten();
+        const std::vector<size_t> starts { 0, 2, 2 };
+
+        EXPECT_EQ(D::overlap_add_intervals(data, Intervals { { 0, 4 }, { 0, 4 }, { 0, 1 } }, starts),
+            (std::vector<double> { 1.0, 2.0, 5.0, 6.0, 3.0, 4.0 }));
+    }
+
+    TEST(KinesisOverlapAddTest, TheShapeRunsFromEachPiecesFirstSampleToItsLast)
+    {
+        const std::vector<double> ones(10, 1.0);
+        const std::vector<size_t> starts { 0, 3 };
+        const std::vector<double> rise { 0.0, 1.0 };
+
+        discrete_extract_expect_near(D::overlap_add_intervals(ones, Intervals { { 0, 3 }, { 2, 7 } }, starts, rise),
+            { 0.0, 0.5, 1.0, 0.0, 0.25, 0.5, 0.75, 1.0 });
+    }
+
+    TEST(KinesisOverlapAddTest, AShapeIsReadLinearlyBetweenItsGains)
+    {
+        const std::vector<double> ones(10, 1.0);
+        const std::vector<size_t> starts { 0 };
+        const std::vector<double> tent { 0.0, 1.0, 0.0 };
+
+        discrete_extract_expect_near(D::overlap_add_intervals(ones, Intervals { { 0, 5 } }, starts, tent),
+            { 0.0, 0.5, 1.0, 0.5, 0.0 });
+    }
+
+    TEST(KinesisOverlapAddTest, OneGainScalesAndAOneSamplePieceTakesTheFirstGain)
+    {
+        const auto data = discrete_extract_one_to_ten();
+        const std::vector<size_t> starts { 0, 3 };
+        const std::vector<double> half { 0.5 };
+        const std::vector<double> rise { 0.25, 1.0 };
+
+        discrete_extract_expect_near(D::overlap_add_intervals(data, Intervals { { 0, 2 }, { 4, 5 } }, starts, half),
+            { 0.5, 1.0, 0.0, 2.5 });
+        discrete_extract_expect_near(D::overlap_add_intervals(data, Intervals { { 4, 5 } }, std::vector<size_t> { 1 }, rise),
+            { 0.0, 1.25 });
+    }
+
+    TEST(KinesisOverlapAddTest, EmptyReversedOutOfRangeAndStartlessPiecesAreSkipped)
+    {
+        const auto data = discrete_extract_one_to_ten();
+        const std::vector<size_t> starts { 0, 0, 0 };
+
+        EXPECT_TRUE(D::overlap_add_intervals(data, Intervals { { 8, 12 }, { 3, 3 }, { 5, 4 }, { 0, 2 } }, starts).empty());
+        EXPECT_TRUE(D::overlap_add_intervals({}, Intervals { { 0, 1 } }, starts).empty());
+        EXPECT_TRUE(D::overlap_add_intervals(data, {}, starts).empty());
+    }
+
     TEST(KinesisGatherTest, IntervalsInTheirOrderAreLaidEndToEnd)
     {
         const std::vector<size_t> positions { 0, 10, 20, 30, 40, 50 };
