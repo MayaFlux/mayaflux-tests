@@ -68,6 +68,26 @@ namespace {
 
     // ---- extract_region_data over one span -----------------------------------------------
 
+    TEST(RegionExtractionSingleSpanTest, ARegionInvertedOnAnyAxisGivesNothing)
+    {
+        const auto data = interleaved_stereo();
+        const Region inverted({ 3, 0 }, { 1, 1 });
+
+        EXPECT_EQ(inverted.get_span(0), 0U);
+        EXPECT_EQ(inverted.get_volume(), 0U);
+        EXPECT_TRUE(Kakshya::extract_region_data<double>(span_of(data), inverted, stereo_dimensions()).empty());
+    }
+
+    TEST(RegionExtractionSingleSpanTest, CoordinatesPastTheDatasDimensionsAreNotRead)
+    {
+        const Samples mono { 0, 1, 2, 3, 4 };
+        const std::vector<DataDimension> time_only { DataDimension::time(5) };
+
+        const auto out = Kakshya::extract_region_data<double>(span_of(mono), Region::audio_span(1, 3, 0, 0), time_only);
+
+        EXPECT_EQ(out, (Samples { 1, 2, 3 })) << "a one channel span's channel coordinate addresses nothing in time only data";
+    }
+
     TEST(RegionExtractionSingleSpanTest, InclusiveEndsReturnEveryFrameInTheRange)
     {
         const auto data = interleaved_stereo();
@@ -218,6 +238,15 @@ namespace {
         EXPECT_EQ(Kakshya::remove_channel_dimension(region, time_only), region);
     }
 
+    TEST(RegionExtractionDimensionTest, ATimeSpanOfAMultichannelContainerKeepsItsOneCoordinate)
+    {
+        const auto region = Region::time_span(1, 3);
+
+        const auto without = Kakshya::remove_channel_dimension(region, stereo_dimensions());
+
+        EXPECT_EQ(without, region) << "the channel axis lies past the span's only coordinate";
+    }
+
     TEST(RegionExtractionDimensionTest, NonChannelDimensionsDropOnlyTheChannel)
     {
         const auto kept = Kakshya::get_non_channel_dimensions(stereo_dimensions());
@@ -294,6 +323,40 @@ namespace {
         ASSERT_EQ(out.size(), 2U);
         EXPECT_EQ(out[0], (Samples { 10, 30 }));
         EXPECT_EQ(out[1], (Samples { 11, 31 }));
+    }
+
+    TEST(RegionExtractionSegmentTest, ASegmentGivesOnlyTheSpanItCoversOfItsRegion)
+    {
+        const auto planar = planar_stereo();
+        const auto interleaved = interleaved_stereo();
+        const RegionSegment inner(Region::audio_span(1, 4, 0, 1), { 1 }, { 2 });
+
+        const auto from_planar = Kakshya::extract_segments_data<double>(
+            { inner }, spans_of(planar), stereo_dimensions(), OrganizationStrategy::PLANAR);
+        const auto from_interleaved = Kakshya::extract_segments_data<double>(
+            { inner }, { span_of(interleaved) }, stereo_dimensions(), OrganizationStrategy::INTERLEAVED);
+
+        ASSERT_EQ(from_planar.size(), 2U);
+        EXPECT_EQ(from_planar[0], (Samples { 20, 30 }));
+        EXPECT_EQ(from_planar[1], (Samples { 21, 31 }));
+        ASSERT_EQ(from_interleaved.size(), 1U);
+        EXPECT_EQ(from_interleaved[0], (Samples { 20, 21, 30, 31 }));
+    }
+
+    TEST(RegionExtractionSegmentTest, ASegmentReachingPastItsRegionIsSkippedAndTheRestStillJoin)
+    {
+        const auto data = planar_stereo();
+        const std::vector<RegionSegment> segments {
+            RegionSegment(Region::audio_span(1, 2, 0, 1), { 1 }, { 2 }),
+            RegionSegment(Region::audio_span(3, 4, 0, 1), { 1 }, { 1 }),
+        };
+
+        const auto out = Kakshya::extract_segments_data<double>(
+            segments, spans_of(data), stereo_dimensions(), OrganizationStrategy::PLANAR);
+
+        ASSERT_EQ(out.size(), 2U);
+        EXPECT_EQ(out[0], (Samples { 40 }));
+        EXPECT_EQ(out[1], (Samples { 41 }));
     }
 
     TEST(RegionExtractionSegmentTest, ACachedInterleavedSegmentIsUsedInsteadOfTheSource)
@@ -424,6 +487,15 @@ namespace {
         EXPECT_EQ(Kakshya::find_region_for_position({ 12 }, regions), std::optional<size_t> { 1 });
         EXPECT_EQ(Kakshya::find_region_for_position({ 9 }, regions), std::optional<size_t> { 0 });
         EXPECT_FALSE(Kakshya::find_region_for_position({ 20 }, regions).has_value());
+    }
+
+    TEST(RegionExtractionPositionTest, TimeSpansIntersectOnTimeAlone)
+    {
+        EXPECT_TRUE(Kakshya::regions_intersect(Region::time_span(0, 10), Region::time_span(10, 20)));
+        EXPECT_FALSE(Kakshya::regions_intersect(Region::time_span(0, 9), Region::time_span(10, 20)));
+        EXPECT_TRUE(Kakshya::regions_intersect(Region::time_span(5, 6), Region::audio_span(0, 9, 0, 1)))
+            << "only the shared axis is compared";
+        EXPECT_FALSE(Kakshya::regions_intersect(Region {}, Region::time_span(0, 9)));
     }
 
     TEST(RegionExtractionPositionTest, RectanglesIntersectOnTheirInclusiveEdges)

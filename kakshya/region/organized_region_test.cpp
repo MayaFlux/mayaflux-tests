@@ -21,7 +21,7 @@ namespace {
 
     OrganizedRegion windowed()
     {
-        OrganizedRegion organized("windows", 3);
+        OrganizedRegion organized(3);
         const Region source = Region::time_span(0, 999);
         organized.segments.emplace_back(source, Coordinates { 100 }, Coordinates { 50 });
         organized.segments.emplace_back(source, Coordinates { 200 }, Coordinates { 50 });
@@ -30,20 +30,18 @@ namespace {
 
     TEST(OrganizedRegionTest, ConstructionRecordsItsPlaceInTheGroup)
     {
-        const OrganizedRegion organized("chapters", 4);
+        const OrganizedRegion organized(4);
 
-        EXPECT_EQ(organized.group_name, "chapters");
         EXPECT_EQ(organized.region_index, 4U);
     }
 
-    TEST(OrganizedRegionTest, DefaultsAreIdleSequentialAndImmediate)
+    TEST(OrganizedRegionTest, DefaultsAreIdleAndImmediate)
     {
-        const OrganizedRegion organized("chapters", 0);
+        const OrganizedRegion organized(0);
 
         EXPECT_TRUE(organized.segments.empty());
         EXPECT_EQ(organized.state, RegionState::IDLE);
         EXPECT_EQ(organized.transition_type, RegionTransition::IMMEDIATE);
-        EXPECT_EQ(organized.selection_pattern, RegionSelectionPattern::SEQUENTIAL);
         EXPECT_DOUBLE_EQ(organized.transition_duration_ms, 0.0);
         EXPECT_EQ(organized.active_segment_index, 0U);
         EXPECT_FALSE(organized.looping_enabled);
@@ -68,7 +66,7 @@ namespace {
     TEST_P(OrganizedRegionVolumeTest, TotalVolumeSumsTheSegments)
     {
         const auto& c = GetParam();
-        OrganizedRegion organized("volume", 0);
+        OrganizedRegion organized(0);
         for (const auto& region : c.regions) {
             organized.segments.emplace_back(region);
         }
@@ -145,9 +143,24 @@ namespace {
         }
     }
 
+    TEST(OrganizedRegionTest, PositionsAreInTheContainersCoordinatesWhereverTheRegionStarts)
+    {
+        OrganizedRegion organized(0);
+        const Region late = Region::time_span(1000, 1999);
+        organized.segments.emplace_back(late, Coordinates { 100 }, Coordinates { 50 });
+        organized.segments.emplace_back(late, Coordinates { 200 }, Coordinates { 50 });
+
+        EXPECT_EQ(organized.find_segment_for_position({ 1120 }), std::optional<size_t> { 0 });
+        EXPECT_EQ(organized.find_segment_for_position({ 1249 }), std::optional<size_t> { 1 });
+        EXPECT_EQ(organized.find_segment_for_position({ 120 }), std::nullopt) << "an offset is not a position";
+        EXPECT_EQ(organized.find_segment_for_position({ 1150 }), std::nullopt);
+        EXPECT_TRUE(organized.contains_position({ 1100 }));
+        EXPECT_FALSE(organized.contains_position({ 1099 }));
+    }
+
     TEST(OrganizedRegionTest, AnEmptyRegionHasNoActiveSegment)
     {
-        const OrganizedRegion organized("empty", 0);
+        const OrganizedRegion organized(0);
 
         EXPECT_EQ(organized.get_active_segment(), nullptr);
     }
@@ -178,7 +191,7 @@ namespace {
         Region region(Coordinates { 10 });
         region.set(region_only, 3);
         region.set(shared, 4);
-        OrganizedRegion organized("chapters", 0);
+        OrganizedRegion organized(0);
 
         if (c.group_first) {
             organized.merge(group);
@@ -201,21 +214,20 @@ namespace {
         const Facet<int> shared;
         RegionGroup group("chapters");
         group.set(shared, 2);
-        OrganizedRegion organized("kept", 6);
+        OrganizedRegion organized(6);
 
         organized.merge(group);
         organized.set(shared, 9);
 
         ASSERT_NE(group.get(shared), nullptr);
         EXPECT_EQ(*group.get(shared), 2);
-        EXPECT_EQ(organized.group_name, "kept");
         EXPECT_EQ(organized.region_index, 6U);
     }
 
     TEST(OrganizedRegionTest, MergingAnEmptySourceChangesNothing)
     {
         const Facet<int> key;
-        OrganizedRegion organized("chapters", 0);
+        OrganizedRegion organized(0);
         organized.set(key, 5);
 
         organized.merge(RegionGroup("empty"));

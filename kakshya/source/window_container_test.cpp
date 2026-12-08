@@ -657,7 +657,6 @@ namespace {
         const auto crops = rig.container->region_crops("crops");
 
         ASSERT_EQ(crops.size(), 2U);
-        EXPECT_EQ(crops[0].group_name, "crops");
         EXPECT_EQ(crops[0].region_index, 0U);
         EXPECT_EQ(crops[0].segments.front().source_region.label, std::optional<std::string> { "late" });
         EXPECT_TRUE(crops[0].segments.front().is_cached);

@@ -361,6 +361,33 @@ namespace {
         EXPECT_EQ(name_at(copies.front(), 1), "r4");
     }
 
+    TEST_F(CompositeContainerTest, ACachedSegmentIsServedFromItsCacheNotFromTheContainer)
+    {
+        auto container = populated_container();
+        RegionSegment segment(span(0, 1), std::vector<uint64_t> { 0 }, std::vector<uint64_t> { 2 });
+        segment.mark_cached(Kakshya::composite_cache(),
+            std::make_shared<const CompositeArray>(named_rows(container.get_data().layout(), { "held" })));
+        container.set_region_data(span(0, 0), { named_rows(container.get_data().layout(), { "X" }) });
+
+        const auto copies = container.get_segments_data({ segment });
+
+        ASSERT_EQ(copies.size(), 1U);
+        ASSERT_EQ(copies.front().size(), 1U);
+        EXPECT_EQ(name_at(copies.front(), 0), "held");
+    }
+
+    TEST_F(CompositeContainerTest, ACacheOfAnotherElementTypeIsNotTakenForTheArray)
+    {
+        const auto container = populated_container();
+        RegionSegment segment(span(0, 1), std::vector<uint64_t> { 1 }, std::vector<uint64_t> { 1 });
+        segment.mark_cached(std::vector<Kakshya::DataVariant> { Kakshya::DataVariant(std::vector<double> { 1.0 }) });
+
+        const auto copies = container.get_segments_data({ segment });
+
+        ASSERT_EQ(copies.size(), 1U);
+        EXPECT_EQ(name_at(copies.front(), 0), "r1");
+    }
+
     TEST_F(CompositeContainerTest, MalformedSegmentsAreSkipped)
     {
         const auto container = populated_container();

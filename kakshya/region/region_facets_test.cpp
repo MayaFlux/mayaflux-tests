@@ -38,7 +38,7 @@ namespace {
     template <>
     OrganizedRegion make_carrier<OrganizedRegion>()
     {
-        return OrganizedRegion("group", 0);
+        return OrganizedRegion(0);
     }
 
     struct CarrierNames {
@@ -208,7 +208,7 @@ namespace {
 
     TEST(RegionRecordsTest, AnOrganizedRegionHoldsSeveralStructsByType)
     {
-        expect_records_side_by_side(OrganizedRegion("group", 0));
+        expect_records_side_by_side(OrganizedRegion(0));
     }
 
     TEST(RegionRecordsTest, ASegmentHoldsSeveralStructsByType)

@@ -12,7 +12,6 @@ namespace {
     using Kakshya::Region;
     using Kakshya::RegionCache;
     using Kakshya::RegionSegment;
-    using Kakshya::RegionState;
 
     using Coordinates = std::vector<uint64_t>;
 
@@ -45,16 +44,15 @@ namespace {
         EXPECT_EQ(segment.get_total_elements(), c.total);
     }
 
-    TEST_P(RegionSegmentFullTest, StartsIdleUncachedAndAtTheOrigin)
+    TEST_P(RegionSegmentFullTest, StartsUncachedCoveringItsWholeRegion)
     {
         const auto& c = GetParam();
 
         const RegionSegment segment(c.region);
 
         EXPECT_FALSE(segment.is_cached);
-        EXPECT_FALSE(segment.is_active);
-        EXPECT_EQ(segment.state, RegionState::IDLE);
-        EXPECT_EQ(segment.current_position, Coordinates(c.size.size(), 0));
+        EXPECT_EQ(segment.covered(), c.region);
+        EXPECT_TRUE(segment.lies_inside());
     }
 
     struct WindowCase {
@@ -94,19 +92,6 @@ namespace {
         EXPECT_EQ(segment.get_total_elements(), 1000U);
     }
 
-    TEST(RegionSegmentTest, MarkActiveAndInactiveMoveTheState)
-    {
-        RegionSegment segment(Region::time_span(0, 10));
-
-        segment.mark_active();
-        EXPECT_TRUE(segment.is_active);
-        EXPECT_EQ(segment.state, RegionState::ACTIVE);
-
-        segment.mark_inactive();
-        EXPECT_FALSE(segment.is_active);
-        EXPECT_EQ(segment.state, RegionState::IDLE);
-    }
-
     TEST(RegionSegmentTest, AnUncachedSegmentReportsNoCacheAge)
     {
         const RegionSegment segment(Region::time_span(0, 10));
@@ -114,14 +99,13 @@ namespace {
         EXPECT_DOUBLE_EQ(segment.get_cache_age_seconds(), -1.0);
     }
 
-    TEST(RegionSegmentTest, MarkCachedStoresTheDataAndBecomesReady)
+    TEST(RegionSegmentTest, MarkCachedStoresTheData)
     {
         RegionSegment segment(Region::time_span(0, 2));
 
         segment.mark_cached({ DataVariant { std::vector<double> { 1.0, 2.0, 3.0 } } });
 
         EXPECT_TRUE(segment.is_cached);
-        EXPECT_EQ(segment.state, RegionState::READY);
         EXPECT_FALSE(segment.cache.is_dirty);
         EXPECT_GE(segment.get_cache_age_seconds(), 0.0);
         const auto* held = segment.cache.get(Kakshya::variant_cache());
@@ -138,7 +122,6 @@ namespace {
         segment.mark_cached(ints, { 1, 2, 3 });
 
         EXPECT_TRUE(segment.is_cached);
-        EXPECT_EQ(segment.state, RegionState::READY);
         ASSERT_NE(segment.cache.get(ints), nullptr);
         EXPECT_EQ(*segment.cache.get(ints), (std::vector<int> { 1, 2, 3 }));
         EXPECT_EQ(segment.cache.get(Kakshya::variant_cache()), nullptr);
@@ -159,7 +142,7 @@ namespace {
         EXPECT_EQ(segment.cache.get(Kakshya::variant_cache()), nullptr);
     }
 
-    TEST(RegionSegmentTest, ClearCacheReturnsAReadySegmentToIdle)
+    TEST(RegionSegmentTest, ClearCacheLeavesTheSegmentUncached)
     {
         RegionSegment segment(Region::time_span(0, 2));
         segment.mark_cached({ DataVariant { std::vector<double> { 1.0 } } });
@@ -167,85 +150,8 @@ namespace {
         segment.clear_cache();
 
         EXPECT_FALSE(segment.is_cached);
-        EXPECT_EQ(segment.state, RegionState::IDLE);
         EXPECT_TRUE(segment.cache.empty());
         EXPECT_DOUBLE_EQ(segment.get_cache_age_seconds(), -1.0);
-    }
-
-    TEST(RegionSegmentTest, ClearCacheLeavesAnActiveStateAlone)
-    {
-        RegionSegment segment(Region::time_span(0, 2));
-        segment.mark_cached({ DataVariant { std::vector<double> { 1.0 } } });
-        segment.mark_active();
-
-        segment.clear_cache();
-
-        EXPECT_EQ(segment.state, RegionState::ACTIVE);
-    }
-
-    struct AdvanceCase {
-        std::string_view name;
-        Coordinates from;
-        uint64_t steps;
-        uint32_t dimension;
-        bool more;
-        Coordinates to;
-    };
-
-    class RegionSegmentAdvanceTest : public ::testing::TestWithParam<AdvanceCase> { };
-
-    INSTANTIATE_TEST_SUITE_P(Advance, RegionSegmentAdvanceTest,
-        ::testing::Values(
-            AdvanceCase { "WithinTheFirstDimension", { 0, 0 }, 10, 0, true, { 10, 0 } },
-            AdvanceCase { "WrapsIntoTheNextDimension", { 1000, 0 }, 1, 0, true, { 0, 1 } },
-            AdvanceCase { "RunsOffTheEnd", { 0, 1 }, 1001, 0, false, { 0, 2 } },
-            AdvanceCase { "NoSuchDimension", { 0, 0 }, 1, 10, false, { 0, 0 } }),
-        [](const ::testing::TestParamInfo<AdvanceCase>& info) { return std::string(info.param.name); });
-
-    TEST_P(RegionSegmentAdvanceTest, StepsThroughTheSegmentLikeACounter)
-    {
-        const auto& c = GetParam();
-        RegionSegment segment(Region::audio_span(0, 1000, 0, 1));
-        segment.current_position = c.from;
-
-        const bool more = segment.advance_position(c.steps, c.dimension);
-
-        EXPECT_EQ(more, c.more);
-        EXPECT_EQ(segment.current_position, c.to);
-    }
-
-    struct EndCase {
-        std::string_view name;
-        Coordinates position;
-        bool at_end;
-    };
-
-    class RegionSegmentEndTest : public ::testing::TestWithParam<EndCase> { };
-
-    INSTANTIATE_TEST_SUITE_P(End, RegionSegmentEndTest,
-        ::testing::Values(
-            EndCase { "AtTheOrigin", { 0, 0 }, false },
-            EndCase { "OnTheLastRow", { 5, 1 }, false },
-            EndCase { "PastTheLastRow", { 0, 2 }, true }),
-        [](const ::testing::TestParamInfo<EndCase>& info) { return std::string(info.param.name); });
-
-    TEST_P(RegionSegmentEndTest, EndIsDecidedByTheLastDimension)
-    {
-        const auto& c = GetParam();
-        RegionSegment segment(Region::audio_span(0, 1000, 0, 1));
-        segment.current_position = c.position;
-
-        EXPECT_EQ(segment.is_at_end(), c.at_end);
-    }
-
-    TEST(RegionSegmentTest, ResetPositionReturnsToTheOrigin)
-    {
-        RegionSegment segment(Region::audio_span(0, 1000, 0, 1));
-        segment.current_position = { 50, 1 };
-
-        segment.reset_position();
-
-        EXPECT_EQ(segment.current_position, (Coordinates { 0, 0 }));
     }
 
     TEST(RegionSegmentTest, TypedValuesReplaceOnSet)
@@ -316,6 +222,71 @@ namespace {
 
         EXPECT_GE(age.count(), 2.0);
         EXPECT_LT(age.count(), 60.0);
+    }
+
+    TEST(RegionSegmentSpanTest, AWholeRegionSegmentCoversExactlyItsRegion)
+    {
+        const Region region = Region::audio_span(40, 90, 0, 1);
+        const RegionSegment whole(region);
+
+        EXPECT_EQ(whole.covered(), region);
+        EXPECT_TRUE(whole.lies_inside());
+    }
+
+    TEST(RegionSegmentSpanTest, TheSpanStartsAtTheRegionsStartPlusTheOffset)
+    {
+        const RegionSegment inner(Region::audio_span(40, 90, 0, 1), Coordinates { 10 }, Coordinates { 5 });
+
+        const Region span = inner.covered();
+
+        EXPECT_EQ(span.start_coordinates, (Coordinates { 50, 0 }));
+        EXPECT_EQ(span.end_coordinates, (Coordinates { 54, 1 })) << "an axis without an offset or size keeps the region's extent";
+        EXPECT_TRUE(inner.lies_inside());
+    }
+
+    TEST(RegionSegmentSpanTest, ASizeOfZeroRunsToTheEndOfTheRegion)
+    {
+        const RegionSegment tail(Region::time_span(0, 99), Coordinates { 30 }, Coordinates { 0 });
+
+        EXPECT_EQ(tail.covered().start_coordinates, (Coordinates { 30 }));
+        EXPECT_EQ(tail.covered().end_coordinates, (Coordinates { 99 }));
+        EXPECT_TRUE(tail.lies_inside());
+    }
+
+    TEST(RegionSegmentSpanTest, ASpanReachingPastItsRegionDoesNotLieInside)
+    {
+        EXPECT_FALSE(RegionSegment(Region::time_span(0, 9), Coordinates { 5 }, Coordinates { 6 }).lies_inside());
+        EXPECT_FALSE(RegionSegment(Region::time_span(0, 9), Coordinates { 10 }, Coordinates { 0 }).lies_inside())
+            << "an offset past the end leaves nothing to cover";
+        EXPECT_TRUE(RegionSegment(Region::time_span(0, 9), Coordinates { 5 }, Coordinates { 5 }).lies_inside());
+    }
+
+    TEST(RegionSegmentSpanTest, APositionOfAnotherRankIsNeverContained)
+    {
+        const RegionSegment inner(Region::time_span(100, 199), Coordinates { 10 }, Coordinates { 5 });
+
+        EXPECT_TRUE(inner.contains_position({ 110 }));
+        EXPECT_FALSE(inner.contains_position({ 10 }));
+        EXPECT_FALSE(inner.contains_position({ 110, 0 }));
+        EXPECT_FALSE(inner.contains_position({}));
+    }
+
+    TEST(RegionSegmentSpanTest, ClearingTheCacheLeavesTheSegmentsOwnValues)
+    {
+        const Facet<int> own;
+        RegionSegment segment(Region::time_span(0, 9));
+        segment.set(own, 4);
+        segment.mark_cached(std::vector<Kakshya::DataVariant> { Kakshya::DataVariant(std::vector<double> { 1.0 }) });
+        ASSERT_TRUE(segment.is_cached);
+        ASSERT_GE(segment.get_cache_age_seconds(), 0.0);
+
+        segment.clear_cache();
+
+        EXPECT_FALSE(segment.is_cached);
+        EXPECT_TRUE(segment.cache.empty());
+        EXPECT_LT(segment.get_cache_age_seconds(), 0.0);
+        ASSERT_NE(segment.get(own), nullptr);
+        EXPECT_EQ(*segment.get(own), 4);
     }
 
 } // namespace

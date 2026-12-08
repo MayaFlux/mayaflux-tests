@@ -217,11 +217,9 @@ namespace {
 
         const auto& records = sequencer.regions();
         ASSERT_EQ(records.size(), 2U);
-        EXPECT_EQ(records[1].group_name, "walk");
         EXPECT_EQ(records[1].region_index, 1U);
         EXPECT_EQ(records[1].transition_type, RegionTransition::GATED);
         EXPECT_DOUBLE_EQ(records[1].transition_duration_ms, 12.5);
-        EXPECT_EQ(records[1].selection_pattern, RegionSelectionPattern::SEQUENTIAL);
         EXPECT_EQ(records[1].current_position, group.regions[1].start_coordinates);
         ASSERT_NE(records[1].get(from_group), nullptr);
         EXPECT_EQ(*records[1].get(from_group), 7);
