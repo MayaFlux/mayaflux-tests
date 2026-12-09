@@ -11,7 +11,7 @@ MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta:
 namespace MayaFlux::Test {
 namespace {
 
-    using Nodes::ChannelGains;
+    using Nodes::ChannelWeights;
     using Nodes::Constant;
     using Nodes::NodeGraphManager;
     using Nodes::ProcessingToken;
@@ -85,7 +85,7 @@ namespace {
 
     TEST_F(RoutingMapsNodeTest, EachSampleRampsTowardTheMapAtTheBlocksEndWithNoStep)
     {
-        manager.route_node_to_channels(node, ChannelGains { { 0, Kinesis::TimeMaps::linear(1.0, 0.0, blocks(4)) } }, blocks(4),
+        manager.route_node_to_channels(node, ChannelWeights { { 0, Kinesis::TimeMaps::linear(1.0, 0.0, blocks(4)) } }, blocks(4),
             false, k_audio);
 
         const auto first = play_block(0);
@@ -102,7 +102,7 @@ namespace {
     TEST_F(RoutingMapsNodeTest, EverySampleReadsTheMapAtEachSampleExactly)
     {
         const Kinesis::TimeMap wobble { .fn = [](const double& t) { return 0.5 + 0.5 * std::sin(2.0 * std::numbers::pi * 300.0 * t); } };
-        manager.route_node_to_channels(node, ChannelGains { { 0, wobble } }, std::numeric_limits<double>::infinity(), true, k_audio);
+        manager.route_node_to_channels(node, ChannelWeights { { 0, wobble } }, std::numeric_limits<double>::infinity(), true, k_audio);
 
         const auto first = play_block(0);
         const auto second = play_block(0);
@@ -115,7 +115,7 @@ namespace {
 
     TEST_F(RoutingMapsNodeTest, ChannelsARouteDoesNotNameKeepTheirGain)
     {
-        manager.route_node_to_channels(node, ChannelGains { { 1, Kinesis::TimeMaps::linear(0.0, 0.5, blocks(2)) } }, blocks(2),
+        manager.route_node_to_channels(node, ChannelWeights { { 1, Kinesis::TimeMaps::linear(0.0, 0.5, blocks(2)) } }, blocks(2),
             false, k_audio);
 
         const auto played = play_blocks({ 0, 1 });
@@ -143,7 +143,7 @@ namespace {
     TEST_F(RoutingMapsNodeTest, GainsAreHeldWhereTheRouteEndedAndAChannelAtZeroIsLeft)
     {
         manager.route_node_to_channels(node,
-            ChannelGains { { 0, Kinesis::TimeMaps::linear(1.0, 0.3, blocks(1)) }, { 1, Kinesis::TimeMaps::linear(0.0, 0.0, blocks(1)) } },
+            ChannelWeights { { 0, Kinesis::TimeMaps::linear(1.0, 0.3, blocks(1)) }, { 1, Kinesis::TimeMaps::linear(0.0, 0.0, blocks(1)) } },
             blocks(1), false, k_audio);
         play_blocks({ 0, 1 });
         manager.get_root_node(k_audio, 1).process_sample();
@@ -169,7 +169,7 @@ namespace {
     TEST_F(RoutingMapsNodeTest, AMapThatGivesNoNumberKeepsTheLastGain)
     {
         manager.route_node_to_channels(node,
-            ChannelGains { { 0, Kinesis::TimeMap { .fn = [](const double& t) { return t < 1e-9 ? 0.4 : std::numeric_limits<double>::quiet_NaN(); } } } },
+            ChannelWeights { { 0, Kinesis::TimeMap { .fn = [](const double& t) { return t < 1e-9 ? 0.4 : std::numeric_limits<double>::quiet_NaN(); } } } },
             std::numeric_limits<double>::infinity(), false, k_audio);
 
         const auto played = play_block(0);
@@ -179,7 +179,7 @@ namespace {
 
     TEST_F(RoutingMapsNodeTest, ChannelsBeyondTheRouteReachAreLeftOut)
     {
-        manager.route_node_to_channels(node, ChannelGains { { 40, Kinesis::TimeMaps::linear(0.0, 1.0, 1.0) } }, 1.0, false, k_audio);
+        manager.route_node_to_channels(node, ChannelWeights { { 40, Kinesis::TimeMaps::linear(0.0, 1.0, 1.0) } }, 1.0, false, k_audio);
         play_block(0);
 
         EXPECT_EQ(node->get_channel_mask().load(), 0b1U);
@@ -192,7 +192,7 @@ namespace {
         network->add_channel_usage(0);
         manager.add_network(network, k_audio);
         manager.route_network_to_channels(network,
-            ChannelGains { { 0, Kinesis::TimeMaps::linear(0.0, 1.0, blocks(2)) }, { 1, Kinesis::TimeMaps::linear(0.0, 0.0, blocks(2)) } },
+            ChannelWeights { { 0, Kinesis::TimeMaps::linear(0.0, 1.0, blocks(2)) }, { 1, Kinesis::TimeMaps::linear(0.0, 0.0, blocks(2)) } },
             blocks(2), false, k_audio);
 
         manager.update_routing_states_for_cycle(k_audio);

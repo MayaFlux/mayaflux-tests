@@ -33,23 +33,23 @@ namespace {
         return static_cast<double>(changes) / static_cast<double>(end - first - 1);
     }
 
-    /** Index-weighted mean of a series under gains. */
-    double mean_index(const std::vector<double>& series, const std::vector<double>& gains)
+    /** Index-weighted mean of a series under factors. */
+    double mean_index(const std::vector<double>& series, const std::vector<double>& factors)
     {
         double total = 0.0;
         double moment = 0.0;
         for (size_t k = 0; k < series.size(); ++k) {
-            total += series[k] * gains[k];
-            moment += static_cast<double>(k) * series[k] * gains[k];
+            total += series[k] * factors[k];
+            moment += static_cast<double>(k) * series[k] * factors[k];
         }
         return moment / total;
     }
 
-    double sum_under(const std::vector<double>& series, const std::vector<double>& gains)
+    double sum_under(const std::vector<double>& series, const std::vector<double>& factors)
     {
         double total = 0.0;
         for (size_t k = 0; k < series.size(); ++k) {
-            total += series[k] * gains[k];
+            total += series[k] * factors[k];
         }
         return total;
     }
@@ -82,11 +82,11 @@ namespace {
         const auto series = uneven_series(65);
         const auto [rows, targets] = centroid_rows(series, 44.0);
 
-        const auto gains = D::exponential_tilt(series, rows, targets, 8.0);
+        const auto factors = D::exponential_tilt(series, rows, targets, 8.0);
 
-        ASSERT_EQ(gains.size(), series.size());
-        EXPECT_NEAR(mean_index(series, gains), 44.0, 1e-6);
-        EXPECT_NEAR(sum_under(series, gains), targets[0], 1e-6 * targets[0]);
+        ASSERT_EQ(factors.size(), series.size());
+        EXPECT_NEAR(mean_index(series, factors), 44.0, 1e-6);
+        EXPECT_NEAR(sum_under(series, factors), targets[0], 1e-6 * targets[0]);
     }
 
     TEST(KinesisExponentialTiltTest, TargetsAlreadyMetLeaveEveryGainAtOne)
@@ -94,21 +94,21 @@ namespace {
         const auto series = uneven_series(33);
         const auto [rows, targets] = centroid_rows(series, mean_index(series, std::vector<double>(series.size(), 1.0)));
 
-        const auto gains = D::exponential_tilt(series, rows, targets, 8.0);
+        const auto factors = D::exponential_tilt(series, rows, targets, 8.0);
 
-        for (const double g : gains) {
+        for (const double g : factors) {
             EXPECT_NEAR(g, 1.0, 1e-9);
         }
     }
 
-    /** Relative entropy in nats of the series under gains from the series, both over the series' total. */
-    double change_of(const std::vector<double>& series, const std::vector<double>& gains)
+    /** Relative entropy in nats of the series under factors from the series, both over the series' total. */
+    double change_of(const std::vector<double>& series, const std::vector<double>& factors)
     {
         const double total = sum_under(series, std::vector<double>(series.size(), 1.0));
         double entropy = 1.0;
         for (size_t k = 0; k < series.size(); ++k) {
-            const double q = series[k] * gains[k] / total;
-            entropy += q * std::log(gains[k]) - q;
+            const double q = series[k] * factors[k] / total;
+            entropy += q * std::log(factors[k]) - q;
         }
         return entropy;
     }
@@ -119,13 +119,13 @@ namespace {
         const double before = mean_index(series, std::vector<double>(series.size(), 1.0));
         const auto [rows, targets] = centroid_rows(series, 40.0);
 
-        const auto gains = D::exponential_tilt(series, rows, targets, 2.0);
+        const auto factors = D::exponential_tilt(series, rows, targets, 2.0);
 
-        for (const double g : gains) {
+        for (const double g : factors) {
             ASSERT_TRUE(std::isfinite(g));
         }
-        EXPECT_GT(mean_index(series, gains), before);
-        EXPECT_LE(change_of(series, gains), 2.0 + 1e-9);
+        EXPECT_GT(mean_index(series, factors), before);
+        EXPECT_LE(change_of(series, factors), 2.0 + 1e-9);
     }
 
     TEST(KinesisExponentialTiltTest, RowsThatSumToAnotherAndRowsOverNearEmptyValuesAreMet)
@@ -144,10 +144,10 @@ namespace {
         const double total = sum_under(series, std::vector<double>(n, 1.0));
         const std::vector<double> targets { total, 10.0 * total, 0.6 * total, 0.4 * total };
 
-        const auto gains = D::exponential_tilt(series, rows, targets, 8.0);
+        const auto factors = D::exponential_tilt(series, rows, targets, 8.0);
 
-        EXPECT_NEAR(sum_under(series, gains), total, 1e-6 * total);
-        EXPECT_NEAR(mean_index(series, gains), 10.0, 1e-6);
+        EXPECT_NEAR(sum_under(series, factors), total, 1e-6 * total);
+        EXPECT_NEAR(mean_index(series, factors), 10.0, 1e-6);
     }
 
     TEST(KinesisExponentialTiltTest, RepeatedRowsAreSolvedTogether)
@@ -158,9 +158,9 @@ namespace {
         rows.insert(rows.end(), centroid_row.begin(), centroid_row.end());
         targets.push_back(0.0);
 
-        const auto gains = D::exponential_tilt(series, rows, targets, 8.0);
+        const auto factors = D::exponential_tilt(series, rows, targets, 8.0);
 
-        EXPECT_NEAR(mean_index(series, gains), 11.0, 1e-6);
+        EXPECT_NEAR(mean_index(series, factors), 11.0, 1e-6);
     }
 
     TEST(KinesisExponentialTiltTest, NothingToWeightOrMismatchedRowsGiveGainsOfOne)

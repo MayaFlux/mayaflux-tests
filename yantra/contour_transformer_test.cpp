@@ -406,9 +406,9 @@ namespace {
         hopless.hop_size = 0;
         EXPECT_THROW(ContourTransformer { with_steps({ hopless }) }, std::invalid_argument);
 
-        ContourStep gainless;
-        gainless.most_gain = 0.0;
-        EXPECT_THROW(ContourTransformer { with_steps({ gainless }) }, std::invalid_argument);
+        ContourStep factorless;
+        factorless.most_factor = 0.0;
+        EXPECT_THROW(ContourTransformer { with_steps({ factorless }) }, std::invalid_argument);
 
         ContourStep unmeasured;
         unmeasured.measures.clear();

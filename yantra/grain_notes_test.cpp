@@ -88,7 +88,7 @@ namespace {
         auto scatter_tree = members(scatter);
         Yantra::Granular::explain(scatter_tree);
         for (const void* key : { FacetMember<&Yantra::Granular::GrainScatter::grain>::id(), FacetMember<&Yantra::Granular::GrainScatter::start>::id(),
-                 FacetMember<&Yantra::Granular::GrainScatter::gain>::id(), FacetMember<&Yantra::Granular::GrainScatter::levels>::id(),
+                 FacetMember<&Yantra::Granular::GrainScatter::weight>::id(), FacetMember<&Yantra::Granular::GrainScatter::levels>::id(),
                  FacetMember<&Yantra::Granular::GrainScatter::shape>::id() }) {
             EXPECT_FALSE(note_of(scatter_tree, key).empty());
         }

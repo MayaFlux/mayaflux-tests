@@ -353,9 +353,9 @@ namespace {
 
         ASSERT_EQ(out.size(), 1U);
         ASSERT_EQ(out[0].size(), 2U * k_slice_pattern_block);
-        const std::vector<double> gains { 1.0, 0.75, 0.5, 0.25, 0.0, 0.0, 0.0, 0.0 };
+        const std::vector<double> weights { 1.0, 0.75, 0.5, 0.25, 0.0, 0.0, 0.0, 0.0 };
         for (uint64_t n = 0; n < k_slice_pattern_block; ++n) {
-            const double expected = slice_pattern_sample(32 + n) + gains[n] * slice_pattern_sample(k_slice_pattern_block + n);
+            const double expected = slice_pattern_sample(32 + n) + weights[n] * slice_pattern_sample(k_slice_pattern_block + n);
             EXPECT_NEAR(out[0][k_slice_pattern_block + n], expected, 1e-9) << n;
         }
     }

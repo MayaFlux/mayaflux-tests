@@ -187,7 +187,7 @@ namespace {
         ASSERT_NE(table, nullptr);
         EXPECT_EQ(table->grain, (std::vector<size_t> { 0, 0, 0 }));
         EXPECT_EQ(table->start, (std::vector<uint64_t> { 0, 10, 20 }));
-        scatter_expect_near(table->gain, { 1.0, 0.5, 0.25 });
+        scatter_expect_near(table->weight, { 1.0, 0.5, 0.25 });
         scatter_expect_near(scatter_channel(answer, 0), scatter_filled({ { 8, 1.0 }, { 2, 0.0 }, { 8, 0.5 }, { 2, 0.0 }, { 8, 0.25 } }));
     }
 
