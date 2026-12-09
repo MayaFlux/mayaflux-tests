@@ -588,6 +588,33 @@ namespace {
         EXPECT_EQ(view->walk(0, 5)->size(), 1U) << "a grain with no connection is a walk of one";
     }
 
+    TEST_F(GrainViewTest, ARectangleAcrossTheWholeWindowSelectsEveryGrainAndOneAroundNoneSelectsNone)
+    {
+        ASSERT_TRUE(measured());
+        const size_t grains = view->grains()->size();
+
+        view->select_within({ -1.0F, -1.0F }, { 1.0F, 1.0F });
+        EXPECT_EQ(view->selected().size(), grains);
+
+        view->select_within({ 0.99F, 0.99F }, { 1.0F, 1.0F });
+        EXPECT_TRUE(view->selected().empty()) << "a rectangle that holds no point replaces the selection with nothing";
+    }
+
+    TEST_F(GrainViewTest, ARectangleAddsToTheSelectionWhenAskedAndReplacesItWhenNot)
+    {
+        ASSERT_TRUE(measured());
+        view->select({ 8 });
+
+        view->select_within({ 0.999F, 0.999F }, { 1.0F, 1.0F }, true);
+        EXPECT_EQ(view->selected(), (std::vector<size_t> { 8 })) << "adding nothing keeps what was selected";
+
+        view->select_within({ -1.0F, -1.0F }, { 1.0F, 1.0F }, true);
+        EXPECT_EQ(view->selected().size(), view->grains()->size());
+
+        view->select_within({ 0.999F, 0.999F }, { 1.0F, 1.0F });
+        EXPECT_TRUE(view->selected().empty());
+    }
+
     TEST_F(GrainViewTest, LettingGoOfAViewOnASurfaceOfYoursLeavesTheSurfaceOpenAndItsElementsGone)
     {
         const size_t before = surface->layer().size();
