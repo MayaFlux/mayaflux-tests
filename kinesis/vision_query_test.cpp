@@ -13,10 +13,12 @@ namespace MayaFlux::Test {
 
 using Kinesis::Vision::BoundingBox;
 using Kinesis::Vision::CannyParams;
+using Kinesis::Vision::ClassifyParams;
 using Kinesis::Vision::ChannelMask;
 using Kinesis::Vision::ConnectedComponentsParams;
 using Kinesis::Vision::DetectEdgesParams;
 using Kinesis::Vision::DetectFeaturesParams;
+using Kinesis::Vision::EmbedParams;
 using Kinesis::Vision::EstimateMotionParams;
 using Kinesis::Vision::ExtractPeaksParams;
 using Kinesis::Vision::FindContoursParams;
@@ -405,6 +407,86 @@ TEST(VisionQuerySharingTest, SeededChainsFollowUnseededChains)
     EXPECT_EQ(ops_of(resolved[2].sequence),
         (std::vector<VisionOp> { VisionOp::RgbaToGray, VisionOp::ThresholdOtsu,
             VisionOp::ConnectedComponents, VisionOp::FindContours }));
+}
+
+// ---------------------------------------------------------------------------
+// The learned model lane
+// ---------------------------------------------------------------------------
+
+TEST(VisionQueryModelLaneTest, ClassifyAndEmbedMakeOneLaneThatRunsLast)
+{
+    VisionQuery query;
+    query.intents = VisionIntent::TrackObjects | VisionIntent::DetectEdges | VisionIntent::Classify | VisionIntent::Embed;
+    query.track_objects = TrackObjectsParams {};
+    query.detect_edges = DetectEdgesParams {};
+    query.classify = ClassifyParams { .top_k = 3 };
+    query.embed = EmbedParams { .keep_patches = false };
+
+    const auto resolved = Kinesis::Vision::resolve(query);
+    ASSERT_EQ(resolved.size(), 3U);
+    EXPECT_FALSE(resolved[0].model.has_value());
+    EXPECT_FALSE(resolved[1].model.has_value());
+    ASSERT_TRUE(resolved[2].model.has_value());
+    EXPECT_TRUE(resolved[2].sequence.steps.empty());
+    EXPECT_EQ(resolved[2].seed_field, nullptr);
+    ASSERT_TRUE(resolved[2].model->classify.has_value());
+    ASSERT_TRUE(resolved[2].model->embed.has_value());
+    EXPECT_EQ(resolved[2].model->classify->top_k, 3U);
+    EXPECT_FALSE(resolved[2].model->embed->keep_patches);
+}
+
+TEST(VisionQueryModelLaneTest, TheModelLaneAloneIsTheFirstLane)
+{
+    VisionQuery query;
+    query.intents = VisionIntent::Embed;
+    query.embed = EmbedParams {};
+
+    const auto resolved = Kinesis::Vision::resolve(query);
+    ASSERT_EQ(resolved.size(), 1U);
+    ASSERT_TRUE(resolved[0].model.has_value());
+    EXPECT_FALSE(resolved[0].model->classify.has_value());
+    EXPECT_TRUE(resolved[0].model->embed.has_value());
+}
+
+TEST(VisionQueryModelLaneTest, AnIntentWithoutItsParamsOrParamsWithoutTheirIntentAddNoLane)
+{
+    VisionQuery missing_params;
+    missing_params.intents = VisionIntent::Classify | VisionIntent::Embed;
+    EXPECT_TRUE(Kinesis::Vision::resolve(missing_params).empty());
+
+    VisionQuery missing_intent;
+    missing_intent.classify = ClassifyParams {};
+    missing_intent.embed = EmbedParams {};
+    EXPECT_TRUE(Kinesis::Vision::resolve(missing_intent).empty());
+
+    VisionQuery one_of_two;
+    one_of_two.intents = VisionIntent::Embed;
+    one_of_two.classify = ClassifyParams {};
+    one_of_two.embed = EmbedParams {};
+    const auto resolved = Kinesis::Vision::resolve(one_of_two);
+    ASSERT_EQ(resolved.size(), 1U);
+    EXPECT_FALSE(resolved[0].model->classify.has_value());
+}
+
+TEST(VisionQueryModelLaneTest, AModelLaneDoesNotMoveTheSharingOfTheLanesBeforeIt)
+{
+    VisionQuery with_model;
+    with_model.intents = VisionIntent::TrackObjects | VisionIntent::DetectFeatures | VisionIntent::Classify;
+    with_model.track_objects = TrackObjectsParams {};
+    with_model.detect_features = DetectFeaturesParams {};
+    with_model.classify = ClassifyParams {};
+
+    VisionQuery without_model = with_model;
+    without_model.intents = VisionIntent::TrackObjects | VisionIntent::DetectFeatures;
+
+    const auto with = Kinesis::Vision::resolve(with_model);
+    const auto without = Kinesis::Vision::resolve(without_model);
+    ASSERT_EQ(with.size(), without.size() + 1);
+    for (size_t lane = 0; lane < without.size(); ++lane) {
+        EXPECT_EQ(ops_of(with[lane].sequence), ops_of(without[lane].sequence)) << lane;
+        EXPECT_EQ(with[lane].seed_lane, without[lane].seed_lane) << lane;
+        EXPECT_EQ(with[lane].seed_field == nullptr, without[lane].seed_field == nullptr) << lane;
+    }
 }
 
 } // namespace MayaFlux::Test

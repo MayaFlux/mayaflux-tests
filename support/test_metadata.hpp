@@ -40,7 +40,8 @@ enum class Capability : std::uint8_t {
     process_exec,
     homebrew_paths,
     pseudo_terminal,
-    swiftf0_weights
+    swiftf0_weights,
+    dinov2_weights
 };
 
 template <Capability... Values>

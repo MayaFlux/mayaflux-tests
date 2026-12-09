@@ -1,0 +1,292 @@
+#include "gtest/gtest.h"
+#include "../../support/test_metadata.hpp"
+
+#include <filesystem>
+#include <fstream>
+
+#include "../../support/gpu_dispatch_test_support.hpp"
+
+#include "MayaFlux/IO/Tensor/SafetensorsFormat.hpp"
+#include "MayaFlux/IO/Tensor/TorchFormat.hpp"
+#include "MayaFlux/Yantra/Executors/Vision/DinoV2Model.hpp"
+
+MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+
+namespace MayaFlux::Test {
+namespace {
+
+    namespace fs = std::filesystem;
+
+    using namespace GpuDispatch;
+    using IO::SafetensorsReader;
+    using IO::TorchCheckpointReader;
+    using Kakshya::TensorSet;
+    using Kinesis::Vision::label_count;
+    using Kinesis::Vision::LabelVocabulary;
+    using Yantra::DinoV2Model;
+
+    const fs::path k_asset_directory = "data/tensors/dinov2_vits14";
+    const fs::path k_fixture_directory = "tests/models/dinov2";
+    constexpr uint32_t k_image_height = 112;
+    constexpr uint32_t k_image_width = 168;
+    constexpr uint32_t k_width = 384;
+    constexpr float k_absolute_tolerance = 5.0e-3F;
+    constexpr float k_relative_tolerance = 2.0e-3F;
+
+    template <typename Reader>
+    std::optional<TensorSet> read_set(const fs::path& path)
+    {
+        if (!fs::exists(path)) {
+            return std::nullopt;
+        }
+        Reader reader;
+        if (!reader.open(path.string())) {
+            return std::nullopt;
+        }
+        return reader.read_tensors();
+    }
+
+    const std::optional<TensorSet>& dinov2_backbone()
+    {
+        static const std::optional<TensorSet> weights = read_set<SafetensorsReader>(k_asset_directory / "dinov2_vits14.safetensors");
+        return weights;
+    }
+
+    const std::optional<TensorSet>& dinov2_head(LabelVocabulary vocabulary)
+    {
+        static const std::array<std::optional<TensorSet>, 3> heads {
+            read_set<TorchCheckpointReader>(k_asset_directory / "dinov2_vits14_linear_head.pth"),
+            read_set<TorchCheckpointReader>(k_asset_directory / "dinov2_vits14_ade20k_linear_head.pth"),
+            read_set<TorchCheckpointReader>(k_asset_directory / "dinov2_vits14_voc2012_linear_head.pth"),
+        };
+        return heads[static_cast<size_t>(vocabulary)];
+    }
+
+    std::vector<float> dinov2_floats(const std::string& name)
+    {
+        std::ifstream file(k_fixture_directory / name, std::ios::binary | std::ios::ate);
+        if (!file) {
+            return {};
+        }
+        std::vector<float> out(static_cast<size_t>(file.tellg()) / sizeof(float));
+        file.seekg(0);
+        file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size() * sizeof(float)));
+        return out;
+    }
+
+    bool dinov2_ready()
+    {
+        return dinov2_backbone() && dinov2_head(LabelVocabulary::ImageNet1k) && dinov2_head(LabelVocabulary::Ade20k)
+            && dinov2_head(LabelVocabulary::Voc2012);
+    }
+
+    void attach_all(DinoV2Model& model)
+    {
+        for (const auto vocabulary : { LabelVocabulary::ImageNet1k, LabelVocabulary::Ade20k, LabelVocabulary::Voc2012 }) {
+            model.attach_head(vocabulary, *dinov2_head(vocabulary));
+        }
+    }
+
+    void expect_close(const std::vector<float>& got, const std::vector<float>& want, std::string_view what)
+    {
+        ASSERT_EQ(got.size(), want.size()) << what;
+        for (size_t n = 0; n < want.size(); ++n) {
+            ASSERT_NEAR(got[n], want[n], k_absolute_tolerance + k_relative_tolerance * std::abs(want[n])) << what << " at " << n;
+        }
+    }
+
+    std::vector<float> top_left_crop(const std::vector<float>& planar, uint32_t height, uint32_t width)
+    {
+        std::vector<float> out;
+        out.reserve(3ULL * height * width);
+        for (uint32_t plane = 0; plane < 3; ++plane) {
+            for (uint32_t y = 0; y < height; ++y) {
+                const float* row = planar.data() + (static_cast<size_t>(plane) * k_image_height + y) * k_image_width;
+                out.insert(out.end(), row, row + width);
+            }
+        }
+        return out;
+    }
+
+    template <typename Fixture>
+    class DinoV2ModelGpuTest : public Fixture { };
+
+    using HardwareOptions = ::testing::Types<GpuDispatchFixture<true>, GpuDispatchFixture<false>>;
+    TYPED_TEST_SUITE(DinoV2ModelGpuTest, HardwareOptions);
+
+    MAYAFLUX_TEST_WITH(TEST, DinoV2ModelHostTest, TokensAcceptOnlyWholePatchesWithinTheTokenLimit, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+    {
+        EXPECT_EQ(DinoV2Model::tokens(k_image_width, k_image_height), 97U);
+        EXPECT_EQ(DinoV2Model::tokens(14, 14), 2U);
+        EXPECT_EQ(DinoV2Model::tokens(k_image_width + 1, k_image_height), 0U);
+        EXPECT_EQ(DinoV2Model::tokens(k_image_width, k_image_height - 1), 0U);
+        EXPECT_EQ(DinoV2Model::tokens(0, 14), 0U);
+        EXPECT_EQ(DinoV2Model::tokens(14, 0), 0U);
+        EXPECT_EQ(DinoV2Model::tokens(14 * 49, 14 * 50), 2451U);
+        EXPECT_EQ(DinoV2Model::tokens(14 * 50, 14 * 50), 0U);
+        EXPECT_EQ(DinoV2Model::tokens(std::numeric_limits<uint32_t>::max() - 13, 14), 0U);
+        EXPECT_EQ(DinoV2Model::grid_extent(15), 0U);
+        EXPECT_EQ(DinoV2Model::grid_extent(28), 2U);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, DinoV2ModelHostTest, DiagnoseNamesWhatIsMissingOrWrongInTheBackbone, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets>() }))
+    {
+        const auto& weights = dinov2_backbone();
+        if (!weights) {
+            GTEST_SKIP() << "the DINOv2 weights are not present";
+        }
+        EXPECT_TRUE(DinoV2Model::diagnose(*weights).empty());
+
+        for (const std::string_view dropped : { "embeddings.cls_token", "encoder.layer.11.layer_scale2.lambda1", "encoder.layer.5.mlp.fc1.weight", "layernorm.bias" }) {
+            TensorSet damaged = *weights;
+            std::erase_if(damaged.tensors, [&](const Kakshya::TensorData& tensor) { return tensor.spec().name == dropped; });
+            ASSERT_EQ(damaged.tensors.size() + 1, weights->tensors.size()) << dropped;
+            EXPECT_NE(DinoV2Model::diagnose(damaged).find(std::string(dropped)), std::string::npos) << dropped;
+        }
+
+        EXPECT_FALSE(DinoV2Model::diagnose(TensorSet {}).empty());
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, DinoV2ModelHostTest, DiagnoseHeadRefusesAnotherWidthAndAnotherVocabulary, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets>() }))
+    {
+        if (!dinov2_ready()) {
+            GTEST_SKIP() << "the DINOv2 weights are not present";
+        }
+        for (const auto vocabulary : { LabelVocabulary::ImageNet1k, LabelVocabulary::Ade20k, LabelVocabulary::Voc2012 }) {
+            EXPECT_TRUE(DinoV2Model::diagnose_head(vocabulary, k_width, *dinov2_head(vocabulary)).empty()) << static_cast<int>(vocabulary);
+            EXPECT_FALSE(DinoV2Model::diagnose_head(vocabulary, 768, *dinov2_head(vocabulary)).empty()) << static_cast<int>(vocabulary);
+        }
+        EXPECT_FALSE(DinoV2Model::diagnose_head(LabelVocabulary::Ade20k, k_width, *dinov2_head(LabelVocabulary::Voc2012)).empty());
+        EXPECT_FALSE(DinoV2Model::diagnose_head(LabelVocabulary::Voc2012, k_width, *dinov2_head(LabelVocabulary::ImageNet1k)).empty());
+        EXPECT_FALSE(DinoV2Model::diagnose_head(LabelVocabulary::ImageNet1k, k_width, *dinov2_head(LabelVocabulary::Ade20k)).empty());
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, TokensAndHeadScoresMatchTheOriginalReadingOnTheReferenceImage, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        const auto tokens = dinov2_floats("dinov2_reference_tokens.f32");
+        if (!dinov2_ready() || image.empty() || tokens.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        DinoV2Model model(*dinov2_backbone());
+        attach_all(model);
+        ASSERT_EQ(model.width(), k_width);
+
+        const auto got = model.process(image, k_image_width, k_image_height);
+
+        expect_close(got, tokens, "tokens");
+        EXPECT_EQ(model.grid_width(), k_image_width / DinoV2Model::patch_size);
+        EXPECT_EQ(model.grid_height(), k_image_height / DinoV2Model::patch_size);
+        expect_close(model.class_scores(), dinov2_floats("dinov2_reference_imagenet.f32"), "imagenet");
+        expect_close(model.patch_scores(LabelVocabulary::Ade20k), dinov2_floats("dinov2_reference_ade20k.f32"), "ade20k");
+        expect_close(model.patch_scores(LabelVocabulary::Voc2012), dinov2_floats("dinov2_reference_voc2012.f32"), "voc2012");
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, AnImageOfAnotherSizeBetweenTwoRunsLeavesTheSecondUnchanged, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        if (!dinov2_ready() || image.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        DinoV2Model model(*dinov2_backbone());
+
+        const auto first = model.process(image, k_image_width, k_image_height);
+        const auto smaller = model.process(top_left_crop(image, 56, 84), 84, 56);
+        const auto taller = model.process(top_left_crop(image, 112, 56), 56, 112);
+        const auto again = model.process(image, k_image_width, k_image_height);
+
+        EXPECT_EQ(smaller.size(), static_cast<size_t>(DinoV2Model::tokens(84, 56)) * k_width);
+        EXPECT_EQ(taller.size(), static_cast<size_t>(DinoV2Model::tokens(56, 112)) * k_width);
+        ASSERT_EQ(again.size(), first.size());
+        for (size_t n = 0; n < first.size(); ++n) {
+            ASSERT_NEAR(again[n], first[n], 1.0e-5F) << n;
+        }
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, ASquareGridOtherThanTheLearnedOneStillResamplesThePositions, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        const auto want = dinov2_floats("dinov2_reference_square_tokens.f32");
+        if (!dinov2_ready() || image.empty() || want.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        DinoV2Model model(*dinov2_backbone());
+
+        expect_close(model.process(top_left_crop(image, 112, 112), 112, 112), want, "square tokens");
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, AnImageThatIsNotWholePatchesOrHasTheWrongValueCountIsRefusedAndTheModelStillRuns, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        const auto tokens = dinov2_floats("dinov2_reference_tokens.f32");
+        if (!dinov2_ready() || image.empty() || tokens.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        DinoV2Model model(*dinov2_backbone());
+
+        EXPECT_THROW(static_cast<void>(model.process(image, k_image_width + 1, k_image_height)), std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(model.process(std::span<const float>(image).first(image.size() - 1), k_image_width, k_image_height)), std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(model.process({}, 0, 0)), std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(model.input_buffer(14 * 50, 14 * 50)), std::invalid_argument);
+        expect_close(model.process(image, k_image_width, k_image_height), tokens, "tokens after refusals");
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, ASecondSubmitIsRefusedWhileOneIsOutstandingAndCollectGivesWhatProcessGives, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        const auto tokens = dinov2_floats("dinov2_reference_tokens.f32");
+        if (!dinov2_ready() || image.empty() || tokens.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        DinoV2Model model(*dinov2_backbone());
+
+        EXPECT_FALSE(model.collect().has_value());
+        ASSERT_TRUE(model.submit(image, k_image_width, k_image_height));
+        EXPECT_FALSE(model.submit(image, k_image_width, k_image_height));
+        EXPECT_THROW(static_cast<void>(model.process(image, k_image_width, k_image_height)), std::logic_error);
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!model.ready() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        const auto got = model.collect();
+        ASSERT_TRUE(got.has_value());
+        expect_close(*got, tokens, "collected tokens");
+        EXPECT_FALSE(model.collect().has_value());
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, AHeadAttachedAfterARunScoresTheNextRunAndReplacingItChangesNothing, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        if (!dinov2_ready() || image.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        DinoV2Model model(*dinov2_backbone());
+        EXPECT_FALSE(model.has_head(LabelVocabulary::Ade20k));
+        EXPECT_THROW(static_cast<void>(model.class_scores()), std::logic_error);
+        EXPECT_THROW(static_cast<void>(model.patch_scores(LabelVocabulary::Ade20k)), std::logic_error);
+        EXPECT_THROW(static_cast<void>(model.patch_scores(LabelVocabulary::ImageNet1k)), std::invalid_argument);
+
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+        EXPECT_THROW(static_cast<void>(model.patch_scores(LabelVocabulary::Ade20k)), std::logic_error);
+
+        model.attach_head(LabelVocabulary::Ade20k, *dinov2_head(LabelVocabulary::Ade20k));
+        ASSERT_TRUE(model.has_head(LabelVocabulary::Ade20k));
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+        const auto first = model.patch_scores(LabelVocabulary::Ade20k);
+        ASSERT_EQ(first.size(), static_cast<size_t>(label_count(LabelVocabulary::Ade20k)) * (DinoV2Model::tokens(k_image_width, k_image_height) - 1));
+
+        model.attach_head(LabelVocabulary::Ade20k, *dinov2_head(LabelVocabulary::Ade20k));
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+        const auto second = model.patch_scores(LabelVocabulary::Ade20k);
+        ASSERT_EQ(second.size(), first.size());
+        for (size_t n = 0; n < first.size(); ++n) {
+            ASSERT_NEAR(second[n], first[n], 1.0e-5F) << n;
+        }
+
+        EXPECT_THROW(model.attach_head(LabelVocabulary::Voc2012, *dinov2_head(LabelVocabulary::Ade20k)), std::invalid_argument);
+        EXPECT_FALSE(model.has_head(LabelVocabulary::Voc2012));
+    }
+
+} // namespace
+} // namespace MayaFlux::Test
