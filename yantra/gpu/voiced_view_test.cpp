@@ -2472,48 +2472,5 @@ namespace {
         ASSERT_EQ(voiced->sources().size(), 2U) << "an empty stream is said and not held; one with frames is";
         EXPECT_EQ(voiced->sources().back()->name, "made");
     }
-
-    TEST_F(VoicedViewTest, AGrainPlayerLaysAScatterLaneAndNoRegionsAndAPlainPlayerHasNone)
-    {
-        open();
-        EXPECT_FALSE(area(take, Lane::Own)) << "only a subclass lays out a lane of its own";
-
-        int voiced_asked = 0;
-        int scatter_asked = 0;
-        using Placed = std::tuple<Stretch, std::vector<double>, bool, glm::vec3, Stretch, size_t>;
-        auto player = std::make_shared<Yantra::Granular::GrainPlayer>(voiced->surface(), take, Yantra::Common::AudioPlayer::Events {},
-            [&voiced_asked]() {
-                ++voiced_asked;
-                return std::vector<std::optional<std::pair<Stretch, uint64_t>>> {
-                    std::pair { Stretch { 1000, 5000 }, uint64_t { 2000 } },
-                    std::nullopt,
-                };
-            },
-            [&scatter_asked]() {
-                ++scatter_asked;
-                return std::tuple { std::vector<Placed> { Placed { Stretch { 0, 4000 }, std::vector { 1.0, 0.0 }, true, glm::vec3(0.5F), Stretch { 100, 4100 }, size_t { 0 } },
-                                        Placed { Stretch { 2000, 6000 }, std::vector { 0.0, 0.5 }, false, glm::vec3(0.8F), Stretch { 900, 4900 }, size_t { 1 } } },
-                    uint64_t { 6000 }, std::optional<uint64_t> { 3000 },
-                    std::make_shared<const std::vector<std::vector<double>>>(std::vector<std::vector<double>>(2, std::vector<double>(6000, 0.25))) };
-            });
-        player->build(0.9F, -0.9F, 0.2F);
-
-        const auto scatter = player->area(Lane::Own);
-        const auto wave = player->area(Lane::Waveform);
-        ASSERT_TRUE(scatter);
-        ASSERT_TRUE(wave);
-        EXPECT_GT(scatter->height(), 0.0F);
-        EXPECT_LE(scatter->max.y, wave->min.y) << "the scatter lies under the waveform";
-        EXPECT_FALSE(player->area(Lane::Regions)) << "the grains player lays no regions lane";
-        EXPECT_GE(scatter_asked, 1) << "building draws the scatter";
-        EXPECT_GE(voiced_asked, 1) << "and the voices on the waveform";
-
-        const int before = scatter_asked;
-        player->draw_grains();
-        EXPECT_EQ(scatter_asked, before + 1);
-        player->clear();
-        player->draw_grains();
-        EXPECT_EQ(scatter_asked, before + 1) << "a cleared player draws nothing and asks for nothing";
-    }
 }
 }

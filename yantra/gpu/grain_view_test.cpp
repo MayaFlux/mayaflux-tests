@@ -173,6 +173,82 @@ namespace {
         EXPECT_FALSE(label_starting("Length of each"));
     }
 
+    TEST_F(GrainViewTest, KeepMakesAListOfTheGrainsSelectedAndUsesItAndDropMakesAListOfTheRest)
+    {
+        const auto made = named("grains");
+        ASSERT_GT(made->size(), 3U);
+
+        view->select({ 2, 0 });
+        EXPECT_EQ(view->selected(), (std::vector<size_t> { 0, 2 }));
+        const auto kept = view->keep(true);
+        ASSERT_NE(kept, nullptr);
+        ASSERT_EQ(kept->size(), 2U);
+        EXPECT_EQ((*kept)[0].covered().start_coordinates[0], (*made)[0].covered().start_coordinates[0]);
+        EXPECT_EQ((*kept)[1].covered().start_coordinates[0], (*made)[2].covered().start_coordinates[0]);
+        EXPECT_EQ(named("selection"), kept) << "the source holds it by name, so Voiced shows it as a lane";
+        EXPECT_EQ(view->grains(), kept);
+        EXPECT_TRUE(view->selected().empty());
+
+        view->use(made);
+        view->select({ 1 });
+        const auto rest = view->keep(false);
+        ASSERT_NE(rest, nullptr);
+        EXPECT_EQ(rest->size(), made->size() - 1);
+        EXPECT_EQ(named("remaining"), rest);
+        EXPECT_EQ(view->grains(), rest);
+    }
+
+    TEST_F(GrainViewTest, KeepMakesNothingWhereItWouldBeEmptyAndAListIsMadeAgainInPlaceOfTheOneOfItsName)
+    {
+        const auto made = named("grains");
+        EXPECT_EQ(view->keep(true), nullptr) << "nothing selected";
+
+        std::vector<size_t> all(made->size());
+        std::iota(all.begin(), all.end(), size_t { 0 });
+        view->select(all);
+        EXPECT_EQ(view->keep(false), nullptr) << "everything selected leaves no rest";
+        EXPECT_EQ(named("remaining"), nullptr);
+
+        view->select({ 0 });
+        const auto first = view->keep(true);
+        view->use(made);
+        view->select({ 1 });
+        const auto second = view->keep(true);
+        EXPECT_EQ(std::ranges::count(source->grains, "selection", &std::pair<std::string, std::shared_ptr<GrainList>>::first), 1);
+        EXPECT_EQ(named("selection"), second);
+        EXPECT_NE(first, second);
+    }
+
+    TEST_F(GrainViewTest, SelectingGrainsLaysOutAPaneForThemAndClearingTakesItAway)
+    {
+        tick(3);
+        EXPECT_FALSE(label_starting("follow here"));
+
+        view->select({ 0 });
+        tick(3);
+        EXPECT_TRUE(label_starting("follow here")) << "the buttons of the selection pane";
+        EXPECT_TRUE(label_starting("hear")) << "hear is of the arrangement and of the selection";
+
+        view->select({});
+        tick(3);
+        EXPECT_FALSE(label_starting("follow here"));
+        EXPECT_TRUE(view->selected().empty());
+    }
+
+    TEST_F(GrainViewTest, WhatColourSaysIsChosenAndEveryChoiceDrawsWithAndWithoutGrains)
+    {
+        EXPECT_EQ(view->tinted_by(), Yantra::Granular::TintedBy::PLACE);
+        for (const auto by : { Yantra::Granular::TintedBy::SPECTRUM, Yantra::Granular::TintedBy::USES,
+                 Yantra::Granular::TintedBy::FIRST_MEASURE, Yantra::Granular::TintedBy::SECOND_MEASURE, Yantra::Granular::TintedBy::PLACE }) {
+            view->tint_by(by);
+            EXPECT_EQ(view->tinted_by(), by);
+            tick(4);
+        }
+        source->grains.clear();
+        view->tint_by(Yantra::Granular::TintedBy::USES);
+        EXPECT_NO_THROW(tick(3));
+    }
+
     TEST_F(GrainViewTest, LettingGoOfAViewOnASurfaceOfYoursLeavesTheSurfaceOpenAndItsElementsGone)
     {
         const size_t before = surface->layer().size();
@@ -181,6 +257,377 @@ namespace {
         EXPECT_TRUE(surface->is_open());
         EXPECT_LT(surface->layer().size(), before);
         EXPECT_FALSE(label_starting("grain s"));
+    }
+
+    class GrainStageTest : public FormaRigTest {
+    protected:
+        using Stage = Yantra::Granular::GrainStage;
+        using Placed = Stage::Placed;
+
+        void SetUp() override
+        {
+            FormaRigTest::SetUp();
+            if (IsSkipped())
+                return;
+            window = std::make_shared<ScriptedWindow>(1800U, 880U);
+            surface.emplace(make_surface("grain_stage"));
+
+            auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+            std::vector<double> samples(48000);
+            for (size_t i = 0; i < samples.size(); ++i) {
+                samples[i] = 0.4 * std::sin(0.02 * static_cast<double>(i));
+            }
+            stream->write_frames(std::vector<std::span<const double>> { std::span<const double>(samples) }, 0);
+            source = std::make_shared<AudioSource>();
+            source->stream = stream;
+            source->length = samples.size();
+            source->rate = 48000.0;
+
+            cuts = { { 1000, 5000 }, { 30000, 34000 }, { 20000, 24000 } };
+            cut_colours = { glm::vec3(0.2F, 0.3F, 0.9F), glm::vec3(0.8F, 0.3F, 0.7F), glm::vec3(0.6F) };
+            laid = {
+                Placed { { 0, 4000 }, { 1.0, 0.0 }, false, glm::vec3(0.9F, 0.4F, 0.3F), { 1000, 5000 }, 0 },
+                Placed { { 2000, 6000 }, { 0.0, 0.5 }, false, glm::vec3(0.3F, 0.8F, 0.4F), { 30000, 34000 }, 1 },
+                Placed { { 8000, 12000 }, { 0.5, 0.5 }, true, glm::vec3(0.9F, 0.4F, 0.3F), { 1000, 5000 }, 0 },
+                Placed { { 11800, 12000 }, { 1.0, 1.0 }, false, glm::vec3(0.3F, 0.5F, 0.9F), { 20000, 20200 }, 2 },
+            };
+            sound = std::make_shared<const std::vector<std::vector<double>>>(std::vector<std::vector<double>>(2, std::vector<double>(12000, 0.25)));
+
+            stage = std::make_shared<Stage>(*surface, source,
+                [this] {
+                    ++voices_asked;
+                    return std::vector<std::optional<std::pair<Yantra::Common::Stretch, uint64_t>>> {};
+                },
+                [this] {
+                    ++laid_asked;
+                    return std::tuple { laid, uint64_t { 12000 }, std::optional<uint64_t> {}, sound };
+                },
+                [this] {
+                    ++cut_asked;
+                    return std::pair { cuts, cut_colours };
+                },
+                [] { return std::optional<uint64_t> {}; });
+            stage->sought = [this](uint64_t frame) { sought.push_back(frame); };
+            stage->taken = [this](size_t number) { taken.push_back(number); };
+            stage->selected = [this] { ++selections; };
+            stage->build({ .min = { -0.95F, -0.95F }, .max = { 0.55F, 0.95F } });
+            tick();
+        }
+
+        void TearDown() override
+        {
+            if (stage)
+                stage->clear();
+            stage.reset();
+            source.reset();
+            surface.reset();
+            FormaRigTest::TearDown();
+        }
+
+        void tick() { frames.tick(2); }
+
+        [[nodiscard]] Kinesis::AABB2D part(Stage::Part which) const { return stage->area(which).value(); }
+
+        /** A point across a part by a share of what frames of its own the stage shows, and up it by a share. */
+        [[nodiscard]] glm::vec2 at(Stage::Part which, double frame, double of, float up) const
+        {
+            const auto box = part(which);
+            return { box.min.x + box.width() * static_cast<float>(frame / of), box.min.y + box.height() * up };
+        }
+
+        void press_at(glm::vec2 ndc, IO::Modifiers mods = IO::Modifiers::None)
+        {
+            window->move_to_ndc(ndc);
+            window->press(IO::MouseButtons::Left, mods);
+            window->release(IO::MouseButtons::Left, mods);
+            tick();
+        }
+
+        std::optional<Portal::Forma::Surface> surface;
+        std::shared_ptr<AudioSource> source;
+        std::shared_ptr<Stage> stage;
+        std::vector<Yantra::Common::Stretch> cuts;
+        std::vector<glm::vec3> cut_colours;
+        std::vector<Placed> laid;
+        std::shared_ptr<const std::vector<std::vector<double>>> sound;
+        std::vector<uint64_t> sought;
+        std::vector<size_t> taken;
+        int voices_asked {};
+        int laid_asked {};
+        int cut_asked {};
+        int selections {};
+    };
+
+    TEST(GrainRampTest, TheRampRunsFromDeepBlueToPalePinkSmoothlyAndOutsideItIsTheNearerEnd)
+    {
+        using Yantra::Granular::grain_ramp;
+        EXPECT_NE(grain_ramp(0.0F), grain_ramp(1.0F));
+        EXPECT_EQ(grain_ramp(-3.0F), grain_ramp(0.0F));
+        EXPECT_EQ(grain_ramp(5.0F), grain_ramp(1.0F));
+        EXPECT_GT(grain_ramp(0.0F).b, grain_ramp(0.0F).r) << "it begins blue";
+        EXPECT_GT(grain_ramp(1.0F).r, 0.9F) << "and ends pale";
+        for (float t = 0.0F; t < 0.99F; t += 0.01F) {
+            EXPECT_LT(glm::distance(grain_ramp(t), grain_ramp(t + 0.01F)), 0.1F) << t;
+        }
+    }
+
+    TEST_F(GrainStageTest, ThePartsLieTopToBottomInsideTheBoxAndAcrossTheSameWidth)
+    {
+        const auto wave = part(Stage::Part::Waveform);
+        const auto cut = part(Stage::Part::Cuts);
+        const auto ribbons = part(Stage::Part::Ribbons);
+        const auto placed = part(Stage::Part::Laid);
+        const auto outputs = part(Stage::Part::Outputs);
+
+        EXPECT_GE(wave.min.y, cut.max.y - 1e-5F);
+        EXPECT_GE(cut.min.y, ribbons.max.y - 1e-5F);
+        EXPECT_GE(ribbons.min.y, placed.max.y - 1e-5F);
+        EXPECT_GE(placed.min.y, outputs.max.y - 1e-5F);
+        EXPECT_GE(outputs.min.y, -0.95F - 1e-5F);
+        EXPECT_LE(wave.max.y, 0.95F + 1e-5F);
+        for (const auto& one : { wave, cut, ribbons, placed, outputs }) {
+            EXPECT_NEAR(one.min.x, wave.min.x, 1e-5F);
+            EXPECT_NEAR(one.max.x, wave.max.x, 1e-5F);
+            EXPECT_GT(one.height(), 0.0F);
+        }
+        EXPECT_GT(ribbons.height(), 0.0F) << "the ribbons have room to run from one strip to the other";
+    }
+
+    TEST_F(GrainStageTest, EveryDrawAsksForTheVoicesTheScatterAndTheCutAndAClearedStageAsksForNothing)
+    {
+        const int voices = voices_asked;
+        const int scatters = laid_asked;
+        const int cut = cut_asked;
+        stage->draw();
+        EXPECT_EQ(voices_asked, voices + 1);
+        EXPECT_EQ(laid_asked, scatters + 1);
+        EXPECT_EQ(cut_asked, cut + 1);
+
+        const size_t before = surface->layer().size();
+        stage->clear();
+        EXPECT_FALSE(stage->area(Stage::Part::Waveform));
+        EXPECT_LT(surface->layer().size(), before);
+        stage->draw();
+        EXPECT_EQ(laid_asked, scatters + 1) << "a cleared stage draws nothing";
+    }
+
+    TEST_F(GrainStageTest, ALeftPressOnTheWaveformGivesTheFrameUnderItAndOnTheCutsOrAnOutputGivesNone)
+    {
+        press_at(at(Stage::Part::Waveform, 24000.0, 48000.0, 0.5F));
+        ASSERT_EQ(sought.size(), 1U);
+        EXPECT_NEAR(static_cast<double>(sought.front()), 24000.0, 600.0);
+
+        press_at(at(Stage::Part::Cuts, 24000.0, 48000.0, 0.5F));
+        press_at(at(Stage::Part::Outputs, 3000.0, 12000.0, 0.5F));
+        EXPECT_EQ(sought.size(), 1U);
+    }
+
+    TEST_F(GrainStageTest, APressOnALaidGrainGivesItsNumberWhicheverRowItStandsInAndNoneWhereNothingLies)
+    {
+        press_at(at(Stage::Part::Laid, 3000.0, 12000.0, 0.8F));
+        press_at(at(Stage::Part::Laid, 3000.0, 12000.0, 0.2F));
+        press_at(at(Stage::Part::Laid, 10000.0, 12000.0, 0.8F));
+        press_at(at(Stage::Part::Laid, 7000.0, 12000.0, 0.8F));
+
+        ASSERT_EQ(taken.size(), 3U) << "two overlapping grains are in two rows, and the gap holds none";
+        EXPECT_EQ(taken[0], 0U);
+        EXPECT_EQ(taken[1], 1U);
+        EXPECT_EQ(taken[2], 0U) << "a grain laid twice gives the number of the grain it was cut from";
+    }
+
+    TEST_F(GrainStageTest, TheWheelZoomsTheWaveformAndAMiddleDragMovesAlongItWithoutLeavingTheSource)
+    {
+        const auto whole = stage->shown_of_source();
+        EXPECT_EQ(whole.first, 0U);
+        EXPECT_EQ(whole.second, 48000U);
+
+        window->move_to_ndc(at(Stage::Part::Waveform, 24000.0, 48000.0, 0.5F));
+        window->scroll(0.0, 3.0);
+        tick();
+        if (stage->shown_of_source() == whole) {
+            window->scroll(0.0, -6.0);
+            tick();
+        }
+        const auto zoomed = stage->shown_of_source();
+        EXPECT_LT(zoomed.second - zoomed.first, whole.second - whole.first);
+        EXPECT_LE(zoomed.second, 48000U);
+        EXPECT_EQ(stage->shown_of_laid(), (Yantra::Common::Stretch { 0, 12000 })) << "the other part is not zoomed with it";
+
+        const auto box = part(Stage::Part::Waveform);
+        window->press(IO::MouseButtons::Middle);
+        window->move_to_ndc({ box.center().x - box.width() * 0.4F, box.center().y });
+        window->release(IO::MouseButtons::Middle);
+        tick();
+        const auto moved = stage->shown_of_source();
+        EXPECT_EQ(moved.second - moved.first, zoomed.second - zoomed.first) << "a drag moves the view and keeps its width";
+        EXPECT_LE(moved.second, 48000U);
+    }
+
+    TEST_F(GrainStageTest, ASourceWithNothingCutAndNothingLaidStillDrawsItsWaveform)
+    {
+        cuts.clear();
+        laid.clear();
+        sound.reset();
+        stage->draw();
+        tick();
+        EXPECT_TRUE(stage->area(Stage::Part::Waveform));
+        press_at(at(Stage::Part::Laid, 3000.0, 12000.0, 0.5F));
+        EXPECT_TRUE(taken.empty());
+    }
+
+    TEST_F(GrainStageTest, PointingAtAGrainStandsACardBetweenTheStripsAndLeavingItTakesTheCardDown)
+    {
+        EXPECT_FALSE(stage->card());
+
+        window->move_to_ndc(at(Stage::Part::Laid, 3000.0, 12000.0, 0.8F));
+        tick();
+        const auto card = stage->card();
+        ASSERT_TRUE(card) << "a laid grain";
+        EXPECT_LE(card->max.y, part(Stage::Part::Cuts).min.y + 1e-4F);
+        EXPECT_GE(card->min.y, part(Stage::Part::Laid).max.y - 1e-4F);
+
+        window->move_to_ndc(at(Stage::Part::Laid, 7000.0, 12000.0, 0.8F));
+        tick();
+        EXPECT_FALSE(stage->card()) << "the gap between grains has none";
+
+        window->move_to_ndc(at(Stage::Part::Cuts, 2000.0, 48000.0, 0.8F));
+        tick();
+        EXPECT_TRUE(stage->card()) << "a cut grain has one too";
+
+        window->move_to_ndc(at(Stage::Part::Waveform, 24000.0, 48000.0, 0.5F));
+        tick();
+        EXPECT_FALSE(stage->card());
+    }
+
+    TEST_F(GrainStageTest, ACardStaysInsideTheStageEvenForAGrainAtItsEdge)
+    {
+        window->move_to_ndc(at(Stage::Part::Laid, 11900.0, 12000.0, 0.2F));
+        tick();
+        const auto card = stage->card();
+        ASSERT_TRUE(card);
+        const auto box = part(Stage::Part::Laid);
+        EXPECT_LE(card->max.x, box.max.x + 1e-4F);
+        EXPECT_GE(card->min.x, box.min.x - 1e-4F);
+    }
+
+    TEST_F(GrainStageTest, APressKeepsTheCardOfALaidGrainUntilAPressWhereNoneLies)
+    {
+        press_at(at(Stage::Part::Laid, 3000.0, 12000.0, 0.8F));
+        window->move_to_ndc(at(Stage::Part::Waveform, 24000.0, 48000.0, 0.5F));
+        tick();
+        EXPECT_TRUE(stage->card()) << "the card of the grain pressed stays while the pointer is elsewhere";
+
+        press_at(at(Stage::Part::Laid, 7000.0, 12000.0, 0.8F));
+        window->move_to_ndc(at(Stage::Part::Waveform, 24000.0, 48000.0, 0.5F));
+        tick();
+        EXPECT_FALSE(stage->card());
+    }
+
+    TEST_F(GrainStageTest, ASelectedGrainKeepsItsCardAsACutOnceNoGrainIsLaidFromItAndAZoomedInGrainStillTakesPresses)
+    {
+        press_at(at(Stage::Part::Laid, 3000.0, 12000.0, 0.8F));
+        ASSERT_EQ(taken.size(), 1U);
+        window->move_to_ndc(at(Stage::Part::Waveform, 24000.0, 48000.0, 0.5F));
+        std::erase_if(laid, [](const Placed& grain) { return std::get<5>(grain) == 0; });
+        stage->draw();
+        EXPECT_TRUE(stage->card()) << "the grain is still cut from the source, so its card stands";
+        EXPECT_EQ(stage->selection(), (std::vector<size_t> { 0 }));
+
+        laid.insert(laid.begin(), Placed { { 0, 4000 }, { 1.0, 0.0 }, false, glm::vec3(0.9F, 0.4F, 0.3F), { 1000, 5000 }, 0 });
+        window->move_to_ndc(at(Stage::Part::Laid, 1000.0, 12000.0, 0.8F));
+        window->scroll(0.0, 6.0);
+        tick();
+        if (stage->shown_of_laid().second - stage->shown_of_laid().first >= 12000) {
+            window->scroll(0.0, -12.0);
+            tick();
+        }
+        const auto shown = stage->shown_of_laid();
+        ASSERT_LT(shown.second - shown.first, 12000U);
+        const size_t before = taken.size();
+        const auto box = part(Stage::Part::Laid);
+        const double across = (1000.0 - static_cast<double>(shown.first)) / static_cast<double>(shown.second - shown.first);
+        press_at({ box.min.x + box.width() * static_cast<float>(across), box.min.y + box.height() * 0.8F });
+        ASSERT_EQ(taken.size(), before + 1) << "zoomed in, a press on a grain wide enough to be drawn as its window is still taken";
+        EXPECT_EQ(taken.back(), 0U);
+    }
+
+    TEST_F(GrainStageTest, APressSelectsAGrainInEitherStripAndOneWhereNoneLiesClearsTheSelection)
+    {
+        press_at(at(Stage::Part::Laid, 3000.0, 12000.0, 0.8F));
+        EXPECT_EQ(stage->selection(), (std::vector<size_t> { 0 }));
+        EXPECT_EQ(selections, 1);
+
+        press_at(at(Stage::Part::Cuts, 31000.0, 48000.0, 0.5F));
+        EXPECT_EQ(stage->selection(), (std::vector<size_t> { 1 })) << "a cut grain is selected in place of the one before";
+
+        press_at(at(Stage::Part::Cuts, 10000.0, 48000.0, 0.5F));
+        EXPECT_TRUE(stage->selection().empty());
+        EXPECT_EQ(selections, 3);
+
+        press_at(at(Stage::Part::Laid, 7000.0, 12000.0, 0.8F));
+        EXPECT_EQ(selections, 3) << "clearing nothing is no change";
+    }
+
+    TEST_F(GrainStageTest, AHeldShiftAddsAGrainToTheSelectionAndTakesOneAwayThatIsThere)
+    {
+        press_at(at(Stage::Part::Laid, 3000.0, 12000.0, 0.8F));
+        press_at(at(Stage::Part::Cuts, 31000.0, 48000.0, 0.5F), IO::Modifiers::Shift);
+        EXPECT_EQ(stage->selection(), (std::vector<size_t> { 0, 1 }));
+        EXPECT_EQ(taken.size(), 1U) << "only a plain press on a laid grain sounds it";
+
+        press_at(at(Stage::Part::Cuts, 2000.0, 48000.0, 0.5F), IO::Modifiers::Shift);
+        EXPECT_EQ(stage->selection(), (std::vector<size_t> { 1 }));
+
+        press_at(at(Stage::Part::Cuts, 10000.0, 48000.0, 0.5F), IO::Modifiers::Shift);
+        EXPECT_EQ(stage->selection(), (std::vector<size_t> { 1 })) << "a shift press where none lies keeps the selection";
+    }
+
+    TEST_F(GrainStageTest, ADragAlongAStripSelectsEveryGrainItCrossesWhicheverStripItIsIn)
+    {
+        window->move_to_ndc(at(Stage::Part::Laid, 500.0, 12000.0, 0.8F));
+        window->press(IO::MouseButtons::Left);
+        window->move_to_ndc(at(Stage::Part::Laid, 9000.0, 12000.0, 0.8F));
+        window->release(IO::MouseButtons::Left);
+        tick();
+        EXPECT_EQ(stage->selection(), (std::vector<size_t> { 0, 1 })) << "three grains are crossed, two of them cut from the same one";
+
+        window->move_to_ndc(at(Stage::Part::Cuts, 19000.0, 48000.0, 0.5F));
+        window->press(IO::MouseButtons::Left);
+        window->move_to_ndc(at(Stage::Part::Cuts, 40000.0, 48000.0, 0.5F));
+        window->release(IO::MouseButtons::Left);
+        tick();
+        EXPECT_EQ(stage->selection(), (std::vector<size_t> { 1, 2 }));
+
+        window->move_to_ndc(at(Stage::Part::Cuts, 19000.0, 48000.0, 0.5F));
+        window->press(IO::MouseButtons::Left);
+        window->move_to_ndc(at(Stage::Part::Cuts, 19000.0 + 20.0, 48000.0, 0.5F));
+        window->release(IO::MouseButtons::Left);
+        tick();
+        EXPECT_TRUE(stage->selection().empty()) << "a drag of a few pixels is a press where none lies";
+    }
+
+    TEST_F(GrainStageTest, SelectingFromCodeIsHeardAboutAndNumbersPastTheCutAreDropped)
+    {
+        stage->select({ 2, 0 });
+        EXPECT_EQ(stage->selection(), (std::vector<size_t> { 0, 2 }));
+        EXPECT_EQ(selections, 1);
+        EXPECT_TRUE(stage->card()) << "the card of the one selected last stands";
+
+        stage->select({ 9 });
+        stage->draw();
+        EXPECT_TRUE(stage->selection().empty());
+        EXPECT_FALSE(stage->card());
+
+        stage->select({});
+        EXPECT_FALSE(stage->card());
+    }
+
+    TEST_F(GrainStageTest, TheSelectionSurvivesBeingLaidOutAgain)
+    {
+        stage->select({ 1 });
+        stage->build({ .min = { -0.9F, -0.9F }, .max = { 0.4F, 0.9F } });
+        EXPECT_EQ(stage->selection(), (std::vector<size_t> { 1 }));
+        EXPECT_TRUE(stage->card());
     }
 
 } // namespace
