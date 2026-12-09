@@ -39,7 +39,7 @@ public:
     {
         const auto target = m_root / relative;
         std::filesystem::create_directories(target.parent_path());
-        std::ofstream(target) << content;
+        std::ofstream(target, std::ios::binary) << content;
     }
 
 private:

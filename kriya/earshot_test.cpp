@@ -96,7 +96,7 @@ namespace {
         bool submit(const input_type& input)
         {
             taken.push_back(std::get<std::vector<double>>(input.data.front()));
-            const auto* heard = input.facets.get(Kriya::heard_regions);
+            const auto* heard = input.facets.get(Kriya::heard_regions());
             carried.push_back(heard ? spans_of(*heard) : Stretches {});
             return true;
         }
@@ -137,7 +137,7 @@ namespace {
         bool submit(const input_type& input)
         {
             streams.push_back(std::dynamic_pointer_cast<Kakshya::DynamicSoundStream>(input.data));
-            records.push_back(input.facets.get(Kriya::heard_from));
+            records.push_back(input.facets.get(Kriya::heard_from()));
             return true;
         }
         [[nodiscard]] bool ready() const { return true; }
@@ -608,7 +608,7 @@ namespace {
         std::vector<Stretches> ruled;
         const auto note = [](std::vector<Stretches>& into) {
             return [&into](const Input& result) {
-                const auto* heard = result.facets.get(Kriya::heard_regions);
+                const auto* heard = result.facets.get(Kriya::heard_regions());
                 into.push_back(heard ? spans_of(*heard) : Stretches {});
             };
         };

@@ -111,7 +111,7 @@ namespace {
     {
         StagedFileSet set(out_dir());
 
-        EXPECT_EQ(set.directory(), out_dir());
+        EXPECT_EQ(std::filesystem::path(set.directory()), std::filesystem::path(out_dir()));
         EXPECT_EQ(std::filesystem::path(set.staging_directory()).parent_path(), std::filesystem::path(out_dir()));
     }
 

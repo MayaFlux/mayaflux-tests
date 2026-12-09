@@ -105,7 +105,7 @@ namespace {
         const auto sink = Kriya::volume_sink(volume);
         const glm::mat4 placement = glm::translate(glm::mat4(1.0F), glm::vec3(3.0F, 0.0F, 0.0F));
         auto placed = frame(2.0F);
-        placed.facets.set(Kakshya::volume_placement, placement);
+        placed.facets.set(Kakshya::volume_placement(), placement);
 
         sink(shared(std::move(placed)), FrameContext {});
 
@@ -122,19 +122,19 @@ namespace {
         const auto volume = attach(IO::volume_field_decls(frame(1.0F)));
         const glm::mat4 placement = glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 2.0F, 0.0F));
         auto data = frame(2.0F);
-        data.facets.set(Kakshya::volume_placement, placement);
+        data.facets.set(Kakshya::volume_placement(), placement);
 
         ASSERT_TRUE(IO::upload_volume(data, volume));
         const auto down = IO::download_volume(volume);
 
         ASSERT_TRUE(down.has_value());
-        const auto* held = down->facets.get(Kakshya::volume_placement);
+        const auto* held = down->facets.get(Kakshya::volume_placement());
         ASSERT_NE(held, nullptr);
         EXPECT_EQ(*held, placement);
 
         ASSERT_TRUE(IO::upload_volume(frame(3.0F), volume));
 
-        EXPECT_EQ(IO::download_volume(volume)->facets.get(Kakshya::volume_placement), nullptr);
+        EXPECT_EQ(IO::download_volume(volume)->facets.get(Kakshya::volume_placement()), nullptr);
     }
 
     TEST_F(VolumeReflowDeviceTest, ARendererDrawsThePlacementInsideItsOwnTransform)

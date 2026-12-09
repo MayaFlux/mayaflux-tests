@@ -976,9 +976,9 @@ namespace {
         EXPECT_EQ(answer.data.regions[0].end_coordinates[0], 99U);
         EXPECT_EQ(answer.data.regions[1].start_coordinates[0], 100U);
         EXPECT_EQ(answer.data.regions[1].end_coordinates[0], 129U);
-        ASSERT_NE(answer.data.regions[0].get(Yantra::Voiced::replaces), nullptr);
-        EXPECT_EQ(*answer.data.regions[0].get(Yantra::Voiced::replaces), (VoicedWorkflow::Stretch { 100, 200 }));
-        EXPECT_EQ(*answer.data.regions[1].get(Yantra::Voiced::replaces), (VoicedWorkflow::Stretch { 1000, 1050 }));
+        ASSERT_NE(answer.data.regions[0].get(Yantra::Voiced::replaces()), nullptr);
+        EXPECT_EQ(*answer.data.regions[0].get(Yantra::Voiced::replaces()), (VoicedWorkflow::Stretch { 100, 200 }));
+        EXPECT_EQ(*answer.data.regions[1].get(Yantra::Voiced::replaces()), (VoicedWorkflow::Stretch { 1000, 1050 }));
         const auto stream = std::dynamic_pointer_cast<Kakshya::DynamicSoundStream>(answer.get_container());
         ASSERT_NE(stream, nullptr);
         const auto heard = frames_of_stream(*stream, 130);
@@ -998,13 +998,13 @@ namespace {
 
         const auto fits = voiced->answered(take, group, { channels_answer({ std::vector<double>(150, 0.5) }) }, false, "out");
         ASSERT_EQ(fits.data.regions.size(), 2U);
-        EXPECT_EQ(*fits.data.regions[1].get(Yantra::Voiced::replaces), (VoicedWorkflow::Stretch { 1000, 1050 }));
+        EXPECT_EQ(*fits.data.regions[1].get(Yantra::Voiced::replaces()), (VoicedWorkflow::Stretch { 1000, 1050 }));
         EXPECT_EQ(fits.data.regions[1].start_coordinates[0], 100U);
 
         const auto other = voiced->answered(take, group, { channels_answer({ std::vector<double>(80, 0.5) }) }, false, "out");
         ASSERT_EQ(other.data.regions.size(), 1U);
         EXPECT_EQ(other.data.regions[0].end_coordinates[0], 79U);
-        EXPECT_EQ(other.data.regions[0].get(Yantra::Voiced::replaces), nullptr);
+        EXPECT_EQ(other.data.regions[0].get(Yantra::Voiced::replaces()), nullptr);
     }
 
     TEST_F(VoicedCodeTest, PiecesWrittenInPlaceReplaceOnlyTheirStretchesWhateverOrderTheGroupIsIn)
@@ -1139,7 +1139,7 @@ namespace {
         EXPECT_EQ(voiced->place(take, unknown, true, 0, "u"), nullptr) << "a region that does not say what it replaces";
 
         auto past = voiced->answered(take, apart, stereo({ 100, 50 }), true, "p");
-        past.data.regions[1].set(Yantra::Voiced::replaces, VoicedWorkflow::Stretch { k_length - 10, k_length + 10 });
+        past.data.regions[1].set(Yantra::Voiced::replaces(), VoicedWorkflow::Stretch { k_length - 10, k_length + 10 });
         EXPECT_EQ(voiced->place(take, past, true, 0, "p"), nullptr);
         EXPECT_EQ(voiced->sources().size(), 1U);
 
@@ -1260,9 +1260,9 @@ namespace {
     TEST(RenderNameTest, TheNameIsTheStemThenWhatItIsForThenTheExtensionAndStaysInItsDirectory)
     {
         using Yantra::Common::render_name;
-        EXPECT_EQ(render_name("dir/take.wav", "region 1", 0), "dir/take region 1.wav");
+        EXPECT_EQ(std::filesystem::path(render_name("dir/take.wav", "region 1", 0)), std::filesystem::path("dir/take region 1.wav"));
         EXPECT_EQ(render_name("a.flac", "", 2), "a 3.flac") << "with nothing to say what it is for, its place counting from 1";
-        EXPECT_EQ(render_name("dir/take.wav", "a/b", 0), "dir/take a/b.wav") << "the writer's to resolve, not corrected here";
+        EXPECT_EQ(std::filesystem::path(render_name("dir/take.wav", "a/b", 0)), std::filesystem::path("dir/take a/b.wav")) << "the writer's to resolve, not corrected here";
         EXPECT_EQ(render_name("take", "x", 0), "take x");
     }
 

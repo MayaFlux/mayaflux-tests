@@ -38,7 +38,7 @@ namespace {
     {
         const auto path = root() / "output" / "notes.txt";
 
-        EXPECT_EQ(IO::resolve_write_path(path.string()), path.string());
+        EXPECT_EQ(std::filesystem::path(IO::resolve_write_path(path.string())), path);
     }
 
     struct SequenceCase {

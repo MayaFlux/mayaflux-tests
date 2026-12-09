@@ -878,7 +878,7 @@ namespace {
         for (size_t i = 0; i < pieces.size(); ++i) {
             EXPECT_EQ(pieces[i].start_coordinates[0], i * gap) << i;
             EXPECT_EQ(pieces[i].end_coordinates[0], i * gap + 4000 - 1) << i;
-            const auto* from = pieces[i].get(Yantra::Common::replaces);
+            const auto* from = pieces[i].get(Yantra::Common::replaces());
             ASSERT_NE(from, nullptr) << i;
             EXPECT_EQ(*from, marked[i]) << "each piece says the stretch of the lane it was read from";
         }

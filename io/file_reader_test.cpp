@@ -44,7 +44,7 @@ namespace {
         const auto path = root() / "sample.wav";
         write("sample.wav");
 
-        EXPECT_EQ(IO::FileReader::resolve_path(path.string()), path.string());
+        EXPECT_EQ(std::filesystem::path(IO::FileReader::resolve_path(path.string())), path);
     }
 
     TEST(FileMetadataTest, TagsStayWholeAndInFileOrder)
