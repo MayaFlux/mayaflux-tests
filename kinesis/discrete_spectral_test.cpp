@@ -497,5 +497,66 @@ namespace {
         }
     }
 
+    namespace {
+
+        std::vector<double> spectral_frames_laid(const std::vector<double>& signal, uint32_t window, uint32_t hop, double weight, size_t copies = 1)
+        {
+            std::vector<double> out(signal.size(), 0.0);
+            std::vector<double> norm(signal.size(), 0.0);
+            const auto frames = D::spectral_frames(signal, window, hop);
+            for (size_t copy = 0; copy < copies; ++copy) {
+                for (size_t f = 0; f < frames.size(); ++f) {
+                    D::accumulate_spectrum(out, norm, frames[f], f * hop, weight, window);
+                }
+            }
+            D::normalise_overlap(out, norm);
+            return out;
+        }
+
+    }
+
+    TEST(KinesisSpectralFramesTest, FramesBeginAtEveryHopWhileASampleLiesThereAndHoldTheTailAndAShortSignalIsOne)
+    {
+        EXPECT_EQ(D::spectral_frames(discrete_spectral_sine(1000, 440.0), 256, 64).size(), 16U);
+        EXPECT_EQ(D::spectral_frames(discrete_spectral_sine(1000, 440.0), 256, 64).front().size(), 129U);
+        EXPECT_EQ(D::spectral_frames(discrete_spectral_sine(10, 440.0), 256, 64).size(), 1U);
+        EXPECT_TRUE(D::spectral_frames(std::vector<double> {}, 256, 64).empty());
+    }
+
+    TEST(KinesisSpectralFramesTest, FramesLaidWhereTheyWereTakenGiveTheSignalBackAwayFromItsEnds)
+    {
+        const auto signal = discrete_spectral_sine(4096, 700.0);
+        const auto back = spectral_frames_laid(signal, 256, 64, 1.0);
+        for (size_t i = 256; i + 256 < signal.size(); ++i) {
+            EXPECT_NEAR(back[i], signal[i], 1e-9) << i;
+        }
+    }
+
+    TEST(KinesisSpectralFramesTest, AWeightScalesTheSamplesAndFramesLaidTwiceOverAreAveragedNotSummed)
+    {
+        const auto signal = discrete_spectral_sine(4096, 700.0);
+        const auto half = spectral_frames_laid(signal, 256, 64, 0.5);
+        const auto twice = spectral_frames_laid(signal, 256, 64, 1.0, 2);
+        for (size_t i = 256; i + 256 < signal.size(); i += 7) {
+            EXPECT_NEAR(half[i], 0.5 * signal[i], 1e-9) << i;
+            EXPECT_NEAR(twice[i], signal[i], 1e-9) << i;
+        }
+    }
+
+    TEST(KinesisSpectralFramesTest, WhatLiesPastTheEndIsLeftOutAndAWrongSizeOrWindowIsRefused)
+    {
+        std::vector<double> out(100, 0.0);
+        std::vector<double> norm(100, 0.0);
+        const auto frame = D::spectral_frames(discrete_spectral_sine(256, 440.0), 256, 64).front();
+
+        EXPECT_NO_THROW(D::accumulate_spectrum(out, norm, frame, 1000, 1.0, 256));
+        EXPECT_NO_THROW(D::accumulate_spectrum(out, norm, frame, 90, 1.0, 256));
+        EXPECT_THROW(D::accumulate_spectrum(out, norm, std::span<const std::complex<double>>(frame).first(10), 0, 1.0, 256), std::invalid_argument);
+        std::vector<double> short_norm(50, 0.0);
+        EXPECT_THROW(D::accumulate_spectrum(out, short_norm, frame, 0, 1.0, 256), std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(D::spectral_frames(discrete_spectral_sine(256, 440.0), 100, 64)), std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(D::spectral_frames(discrete_spectral_sine(256, 440.0), 256, 0)), std::invalid_argument);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

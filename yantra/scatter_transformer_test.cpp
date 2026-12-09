@@ -618,6 +618,95 @@ namespace {
         EXPECT_GT(table->start.at(1), table->start.at(0)) << "the echo lies where grain 1 lies in the sound, not where grain 0 does";
     }
 
+    constexpr size_t k_scatter_long = 512;
+
+    Grains scatter_long_grains(const std::vector<size_t>& indices)
+    {
+        std::vector<double> data;
+        for (size_t g = 0; g < 4; ++g) {
+            data.insert(data.end(), k_scatter_long, static_cast<double>(g + 1));
+        }
+        Kakshya::RegionGroup group("grains");
+        for (const size_t index : indices) {
+            group.add_region(Kakshya::Region::audio_span(index * k_scatter_long, (index + 1) * k_scatter_long - 1, 0, 0));
+        }
+        return Grains { group, make_audio_container(data, k_scatter_rate) };
+    }
+
+    ScatterTransformerConfig scatter_framed(std::vector<ScatterStep> steps)
+    {
+        auto config = scatter_plain(std::move(steps));
+        config.frame_size = 128;
+        return config;
+    }
+
+    double scatter_middle(const std::vector<double>& channel)
+    {
+        return channel.at(256);
+    }
+
+    TEST(ScatterFramesTest, AGrainAloneIsSoundedAsItIsAwayFromItsEdges)
+    {
+        const auto answer = ScatterTransformer(scatter_framed({ scatter_turns(ScatterQuantity::SPACED, { 0.0 }) }))
+                                .apply_operation(scatter_long_grains({ 2 }));
+
+        const auto channel = scatter_channel(answer, 0);
+        ASSERT_EQ(channel.size(), k_scatter_long);
+        for (size_t i = 128; i < 384; ++i) {
+            EXPECT_NEAR(channel[i], 3.0, 1e-9) << i;
+        }
+    }
+
+    TEST(ScatterFramesTest, GrainsLaidOverOneAnotherAreAveragedWhereTheSamplesAreSummed)
+    {
+        const auto together = scatter_turns(ScatterQuantity::SPACED, { 0.0 });
+
+        const auto framed = ScatterTransformer(scatter_framed({ together })).apply_operation(scatter_long_grains({ 0, 2 }));
+        const auto sampled = ScatterTransformer(scatter_plain({ together })).apply_operation(scatter_long_grains({ 0, 2 }));
+
+        EXPECT_NEAR(scatter_middle(scatter_channel(framed, 0)), 2.0, 1e-9) << "the mean of 1 and 3";
+        EXPECT_NEAR(scatter_middle(scatter_channel(sampled, 0)), 4.0, 1e-9) << "the sum, as before";
+    }
+
+    TEST(ScatterFramesTest, ARowsWeightCountsForLessInTheAverage)
+    {
+        const auto answer = ScatterTransformer(scatter_framed({ scatter_turns(ScatterQuantity::SPACED, { 0.0 }), scatter_turns(ScatterQuantity::WEIGHED, { 1.0, 0.5 }) }))
+                                .apply_operation(scatter_long_grains({ 0, 2 }));
+
+        EXPECT_NEAR(scatter_middle(scatter_channel(answer, 0)), (1.0 * 1.0 + 3.0 * 0.5) / 2.0, 1e-9);
+    }
+
+    TEST(ScatterFramesTest, AShapeTapersTheFramesOfItsRowAndGrainsJoinedEndToEndKeepTheirOwnValues)
+    {
+        auto config = scatter_framed({ scatter_turns(ScatterQuantity::SPLICED, { 0.0 }) });
+        config.shape = { 0.0, 1.0, 0.0 };
+        const auto tapered = ScatterTransformer(config).apply_operation(scatter_long_grains({ 1 }));
+        const auto channel = scatter_channel(tapered, 0);
+        EXPECT_GT(channel[256], channel[160]) << "louder in the middle of the grain";
+        EXPECT_GT(channel[256], channel[352]);
+
+        const auto joined = ScatterTransformer(scatter_framed({ scatter_turns(ScatterQuantity::SPLICED, { 0.0 }) }))
+                                .apply_operation(scatter_long_grains({ 0, 3 }));
+        const auto both = scatter_channel(joined, 0);
+        ASSERT_EQ(both.size(), 2 * k_scatter_long);
+        EXPECT_NEAR(both[256], 1.0, 1e-9);
+        EXPECT_NEAR(both[512 + 256], 4.0, 1e-9);
+    }
+
+    TEST(ScatterFramesTest, OnlyAPowerOfTwoFrom64To2048OrNothingIsAFrame)
+    {
+        for (const uint32_t size : { 1U, 32U, 100U, 4096U }) {
+            ScatterTransformerConfig config;
+            config.frame_size = size;
+            EXPECT_THROW(ScatterTransformer { config }, std::invalid_argument) << size;
+        }
+        for (const uint32_t size : { 0U, 64U, 128U, 2048U }) {
+            ScatterTransformerConfig config;
+            config.frame_size = size;
+            EXPECT_NO_THROW(ScatterTransformer { config }) << size;
+        }
+    }
+
     TEST(ScatterOwnValueTest, EachQuantityHasItsOwnKeyThatIsTheSameEveryTime)
     {
         std::set<const void*> seen;

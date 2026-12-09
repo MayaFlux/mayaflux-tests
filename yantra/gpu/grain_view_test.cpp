@@ -615,6 +615,65 @@ namespace {
         EXPECT_TRUE(view->selected().empty());
     }
 
+    TEST_F(GrainViewTest, AMiddleDragTurnsTheSpaceAboutItsPointShiftPansItAndTheWheelGoesNearer)
+    {
+        const auto space_window = std::make_shared<ScriptedWindow>(900U, 800U);
+        Portal::Forma::SurfaceConfig config;
+        config.window = space_window;
+        config.name = "grain_space_test";
+        config.detach_on_close = false;
+        auto space = Portal::Forma::create_surface(std::move(config));
+        view.reset();
+        view = std::make_unique<GrainView>(frames.scheduler, buffer_manager, source, *surface, space);
+        tick(4);
+        ASSERT_TRUE(space.view().has_value());
+        const auto eye_of = [](const Kinesis::ViewTransform& seen) { return glm::vec3(glm::inverse(seen.view)[3]); };
+        const auto turn_of = [](const Kinesis::ViewTransform& seen) { return glm::mat3(glm::inverse(seen.view)); };
+        const auto opening = *space.view();
+
+        space_window->move_to_ndc({ 0.0F, 0.0F });
+        space_window->press(IO::MouseButtons::Middle);
+        space_window->move_to_ndc({ 0.3F, 0.2F });
+        space_window->release(IO::MouseButtons::Middle);
+        tick();
+        const auto turned = *space.view();
+        EXPECT_NE(turn_of(turned), turn_of(opening)) << "the space turned";
+        EXPECT_NEAR(glm::length(eye_of(turned)), glm::length(eye_of(opening)), 1e-3F) << "about its point, so as far from it as before";
+
+        space_window->scroll(0.0, 3.0);
+        tick();
+        const auto nearer = *space.view();
+        EXPECT_LT(glm::length(eye_of(nearer)), glm::length(eye_of(turned)));
+        EXPECT_EQ(turn_of(nearer), turn_of(turned)) << "the wheel does not turn it";
+
+        space_window->move_to_ndc({ 0.0F, 0.0F });
+        space_window->press(IO::MouseButtons::Middle, IO::Modifiers::Shift);
+        space_window->move_to_ndc({ 0.3F, 0.2F });
+        space_window->release(IO::MouseButtons::Middle, IO::Modifiers::Shift);
+        tick();
+        const auto panned = *space.view();
+        EXPECT_EQ(turn_of(panned), turn_of(nearer)) << "a pan keeps the way it faces";
+        EXPECT_NE(eye_of(panned), eye_of(nearer)) << "and moves the eye";
+    }
+
+    TEST_F(GrainViewTest, RenderNamesItsLaneAsARunOfTheOperationDoes)
+    {
+        std::string kept;
+        view.reset();
+        view = std::make_unique<GrainView>(frames.scheduler, buffer_manager, source, *surface,
+            [&kept](std::shared_ptr<Kakshya::DynamicSoundStream>, std::string name) { kept = std::move(name); });
+        tick(3);
+        ASSERT_TRUE(view->grains());
+
+        view->render();
+        for (int tries = 0; tries < 400 && kept.empty(); ++tries) {
+            tick(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+
+        EXPECT_EQ(kept, "take ScatterTransformer");
+    }
+
     TEST_F(GrainViewTest, LettingGoOfAViewOnASurfaceOfYoursLeavesTheSurfaceOpenAndItsElementsGone)
     {
         const size_t before = surface->layer().size();
