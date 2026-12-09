@@ -235,19 +235,23 @@ namespace {
         EXPECT_NE(first, second);
     }
 
-    TEST_F(GrainViewTest, SelectingGrainsLaysOutAPaneForThemAndClearingTakesItAway)
+    TEST_F(GrainViewTest, TheSelectionPaneIsThereBeforeAnyGrainIsSelectedAndNothingMovesWhenOneIs)
     {
         tick(3);
-        EXPECT_FALSE(label_starting("follow here"));
+        const auto before = label_starting("follow here");
+        ASSERT_TRUE(before) << "the buttons of the selection pane are laid out with nothing selected";
+        EXPECT_TRUE(label_starting("walk"));
 
         view->select({ 0 });
         tick(3);
-        EXPECT_TRUE(label_starting("follow here")) << "the buttons of the selection pane";
-        EXPECT_TRUE(label_starting("hear")) << "hear is of the arrangement and of the selection";
+        const auto during = label_starting("follow here");
+        ASSERT_TRUE(during);
+        EXPECT_EQ(during->min, before->min) << "the pane does not move";
+        EXPECT_EQ(view->selected(), (std::vector<size_t> { 0 }));
 
         view->select({});
         tick(3);
-        EXPECT_FALSE(label_starting("follow here"));
+        EXPECT_EQ(label_starting("follow here")->min, before->min);
         EXPECT_TRUE(view->selected().empty());
     }
 
@@ -286,6 +290,25 @@ namespace {
         tick(3);
     }
 
+    TEST_F(GrainViewTest, ItOpensWithEveryAxisBoundToAValueTheScatterReadsSoTheFirstDragIsHeard)
+    {
+        using Yantra::Granular::ScatterQuantity;
+        EXPECT_EQ(view->bound(0), ScatterQuantity::SPACED);
+        EXPECT_EQ(view->bound(1), ScatterQuantity::WEIGHED);
+        EXPECT_EQ(view->bound(2), ScatterQuantity::SHAPED);
+        ASSERT_EQ(view->scatter()->steps.size(), 3U);
+        EXPECT_EQ(static_cast<ScatterQuantity>(view->scatter()->steps[0].quantity), ScatterQuantity::SPACED);
+        EXPECT_EQ(static_cast<ScatterQuantity>(view->scatter()->steps[1].quantity), ScatterQuantity::WEIGHED);
+        EXPECT_EQ(static_cast<ScatterQuantity>(view->scatter()->steps[2].quantity), ScatterQuantity::SHAPED);
+
+        ASSERT_TRUE(measured());
+        const auto before = *view->spot(6);
+        ASSERT_TRUE(view->move(6, { before.x + 0.3F, before.y, before.z }));
+
+        EXPECT_TRUE(own(6, ScatterQuantity::SPACED).has_value()) << "dragging across wrote what the scatter reads";
+        EXPECT_NEAR(view->spot(6)->x, before.x + 0.3F, 1e-4F);
+    }
+
     TEST_F(GrainViewTest, MovingAGrainOnAnAxisBoundToAQuantityWritesTheValueThePlaceStandsForAndNothingElse)
     {
         using Yantra::Granular::ScatterQuantity;
@@ -293,13 +316,14 @@ namespace {
         view->set_grain(0.08, 0.04);
         view->bind(0, ScatterQuantity::SPACED);
         view->bind(1, ScatterQuantity::SHAPED);
+        view->bind(2, std::nullopt);
         EXPECT_EQ(view->bound(0), ScatterQuantity::SPACED);
         EXPECT_EQ(view->bound(1), ScatterQuantity::SHAPED);
-        EXPECT_EQ(view->bound(2), std::nullopt) << "the axis in depth is still placed by a measure";
+        EXPECT_EQ(view->bound(2), std::nullopt) << "the axis in depth is placed by where a grain lies in the sound";
 
         ASSERT_TRUE(view->move(3, { 0.0F, 0.5F, 0.7F }));
 
-        EXPECT_NEAR(*own(3, ScatterQuantity::SPACED), 0.5 * 4.0 * 0.08, 1e-9) << "from 0 at one edge to four grain lengths at the other";
+        EXPECT_NEAR(*own(3, ScatterQuantity::SPACED), 0.5 * 2.0 * 0.08, 1e-9) << "from 0 at one edge to two grain lengths at the other";
         EXPECT_NEAR(*own(3, ScatterQuantity::SHAPED), 0.75, 1e-9);
         EXPECT_EQ(own(3, ScatterQuantity::SPREAD), std::nullopt);
         EXPECT_EQ(own(2, ScatterQuantity::SPACED), std::nullopt) << "no other grain is touched";
@@ -312,11 +336,12 @@ namespace {
         using Yantra::Granular::ScatterQuantity;
         ASSERT_TRUE(measured());
         view->bind(0, ScatterQuantity::WEIGHED);
+        view->bind(1, std::nullopt);
         view->bind(2, ScatterQuantity::SPLICED);
 
         ASSERT_TRUE(view->move(1, { 5.0F, -9.0F, 3.0F }));
         EXPECT_NEAR(*own(1, ScatterQuantity::WEIGHED), 2.0, 1e-9) << "the far edge, not past it";
-        EXPECT_NEAR(*own(1, ScatterQuantity::SPLICED), 4.0 * 0.08, 1e-9);
+        EXPECT_NEAR(*own(1, ScatterQuantity::SPLICED), 2.0 * 0.08, 1e-9);
 
         view->set_depth(false);
         tick(3);
@@ -341,6 +366,9 @@ namespace {
     {
         using Yantra::Granular::ScatterQuantity;
         ASSERT_TRUE(measured());
+        view->bind(0, std::nullopt);
+        view->bind(1, std::nullopt);
+        view->bind(2, std::nullopt);
         const auto before = *view->spot(4);
 
         ASSERT_TRUE(view->move(4, { -0.25F, before.y, before.z }));
@@ -356,6 +384,8 @@ namespace {
     TEST_F(GrainViewTest, AGrainHandedOverKeepsItsPlaceWhateverTheMeasureNowSaysAndReleaseGivesItBack)
     {
         ASSERT_TRUE(measured());
+        view->bind(0, std::nullopt);
+        view->bind(1, std::nullopt);
         const auto first = *view->spot(5);
         ASSERT_TRUE(view->move(5, { 0.6F, first.y, first.z }, true));
         EXPECT_NEAR(view->spot(5)->x, 0.6F, 1e-5F);
@@ -500,6 +530,62 @@ namespace {
         EXPECT_NO_THROW(tick(3));
         source->grains.clear();
         EXPECT_NO_THROW(tick(3));
+    }
+
+    TEST_F(GrainViewTest, AxisButtonsSayWhatEachAxisIsPlacedByAndFollowTheBindingsFromCodeToo)
+    {
+        using Yantra::Granular::ScatterQuantity;
+        tick(3);
+        EXPECT_TRUE(label_starting("across: own SPACED"));
+        EXPECT_TRUE(label_starting("up: own WEIGHED"));
+        EXPECT_TRUE(label_starting("depth: own SHAPED"));
+        EXPECT_TRUE(label_starting("as stage"));
+
+        view->bind(0, std::nullopt);
+        tick(3);
+        EXPECT_FALSE(label_starting("across: own SPACED"));
+        EXPECT_TRUE(label_starting("across: energy RMS")) << "the measure that places it";
+
+        view->as_stage(true);
+        tick(3);
+        EXPECT_FALSE(label_starting("across:")) << "the sound field binds the axes itself";
+        EXPECT_TRUE(label_starting("as stage"));
+    }
+
+    TEST_F(GrainViewTest, WalkingAlongConnectionsMakesAListFromTheGrainStartedAtAndUsesIt)
+    {
+        ASSERT_TRUE(measured());
+        const auto list = view->grains();
+        ASSERT_TRUE(view->connect(5, 9));
+        ASSERT_TRUE(view->connect(9, 2));
+        ASSERT_TRUE(view->connect(2, 5));
+        const auto first = (*list)[5].covered();
+
+        const auto walked = view->walk(5, 7);
+
+        ASSERT_NE(walked, nullptr);
+        EXPECT_EQ(walked->size(), 7U) << "round the cycle, as many as asked for";
+        EXPECT_EQ((*walked)[0].covered().start_coordinates[0], first.start_coordinates[0]) << "from the grain given";
+        EXPECT_EQ((*walked)[1].covered().start_coordinates[0], (*list)[9].covered().start_coordinates[0]);
+        EXPECT_EQ(view->grains(), walked) << "the walk is the list now used";
+        EXPECT_EQ(named("walk"), walked);
+
+        const auto again = view->walk(5, 3);
+        EXPECT_EQ(named("walk"), again) << "a list named walk is made again in its place";
+        EXPECT_EQ(again->size(), 3U);
+    }
+
+    TEST_F(GrainViewTest, AWalkEndsWhereAGrainConnectsToNoneAndANumberPastTheGrainsMakesNothing)
+    {
+        ASSERT_TRUE(measured());
+        ASSERT_TRUE(view->connect(1, 2));
+        const auto walked = view->walk(1, 10);
+        ASSERT_NE(walked, nullptr);
+        EXPECT_EQ(walked->size(), 2U);
+
+        view->use(named("grains"));
+        EXPECT_EQ(view->walk(view->grains()->size(), 5), nullptr);
+        EXPECT_EQ(view->walk(0, 5)->size(), 1U) << "a grain with no connection is a walk of one";
     }
 
     TEST_F(GrainViewTest, LettingGoOfAViewOnASurfaceOfYoursLeavesTheSurfaceOpenAndItsElementsGone)
