@@ -181,6 +181,61 @@ TEST(ViewpointOperationsTest, TheEyeNeverReachesOrPassesThePoint)
     }
 }
 
+TEST(ViewpointOperationsTest, ScalingTheDistanceMovesTheEyeAlongTheLineToThePointAndReportsTheRatio)
+{
+    for (const Viewpoint& view : lenses()) {
+        const float distance = glm::distance(eye_of(view), k_target);
+
+        const auto [nearer, ratio] = Kinesis::scale_viewpoint_distance(view, k_target, 0.5F, 0.01F, 100.F);
+        const auto [farther, farther_ratio] = Kinesis::scale_viewpoint_distance(view, k_target, 2.F, 0.01F, 100.F);
+
+        EXPECT_NEAR(ratio, 0.5F, 1e-5F);
+        EXPECT_NEAR(farther_ratio, 2.F, 1e-5F);
+        EXPECT_NEAR(glm::distance(eye_of(nearer), k_target), distance * 0.5F, 1e-4F);
+        EXPECT_NEAR(glm::distance(eye_of(farther), k_target), distance * 2.F, 1e-4F);
+        expect_close(forward_of_view(nearer), forward_of_view(view));
+        expect_same_lens(view, nearer);
+    }
+}
+
+TEST(ViewpointOperationsTest, ScalingTheDistanceIsHeldToItsLimitsAndTheRatioIsWhatWasDone)
+{
+    const Viewpoint view = lenses().front();
+    const float distance = glm::distance(eye_of(view), k_target);
+
+    const auto [pinned_near, near_ratio] = Kinesis::scale_viewpoint_distance(view, k_target, 0.01F, distance * 0.8F, distance * 3.F);
+    const auto [pinned_far, far_ratio] = Kinesis::scale_viewpoint_distance(view, k_target, 100.F, distance * 0.8F, distance * 3.F);
+    const auto [below_zero, zero_ratio] = Kinesis::scale_viewpoint_distance(view, k_target, -4.F, distance * 0.8F, distance * 3.F);
+
+    EXPECT_NEAR(glm::distance(eye_of(pinned_near), k_target), distance * 0.8F, 1e-4F);
+    EXPECT_NEAR(near_ratio, 0.8F, 1e-5F);
+    EXPECT_NEAR(glm::distance(eye_of(pinned_far), k_target), distance * 3.F, 1e-4F);
+    EXPECT_NEAR(far_ratio, 3.F, 1e-5F);
+    EXPECT_NEAR(glm::distance(eye_of(below_zero), k_target), distance * 0.8F, 1e-4F);
+    EXPECT_NEAR(zero_ratio, 0.8F, 1e-5F);
+}
+
+TEST(ViewpointOperationsTest, ScalingTheDistanceWithCrossedLimitsGoesToTheNearest)
+{
+    const Viewpoint view = lenses().front();
+    const float distance = glm::distance(eye_of(view), k_target);
+
+    const auto [moved, ratio] = Kinesis::scale_viewpoint_distance(view, k_target, 1.F, distance * 0.5F, distance * 0.1F);
+
+    EXPECT_NEAR(glm::distance(eye_of(moved), k_target), distance * 0.5F, 1e-4F);
+    EXPECT_NEAR(ratio, 0.5F, 1e-5F);
+}
+
+TEST(ViewpointOperationsTest, ScalingTheDistanceOfAnEyeAtThePointChangesNothing)
+{
+    const Viewpoint view = lenses().front();
+
+    const auto [moved, ratio] = Kinesis::scale_viewpoint_distance(view, eye_of(view), 2.F, 0.01F, 100.F);
+
+    EXPECT_TRUE(Kinesis::same_viewpoint(view, moved));
+    EXPECT_EQ(ratio, 1.F);
+}
+
 TEST(ViewpointOperationsTest, ScalingTheWindowFixesWhatIsUnderThePositionForEveryFit)
 {
     const glm::vec2 cursor { 0.7F, -0.55F };
