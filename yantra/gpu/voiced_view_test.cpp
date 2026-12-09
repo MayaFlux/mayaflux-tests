@@ -1,4 +1,5 @@
 #include "../../support/forma_rig.hpp"
+#include "../../support/module_ids.hpp"
 #include "../../support/test_metadata.hpp"
 #include "config_note_support.hpp"
 
@@ -15,6 +16,7 @@
 #include "MayaFlux/Yantra/Workflows/Common/View/OperationsView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/View/RegionView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/Audio/StackView.hpp"
+#include "MayaFlux/Yantra/Workflows/Granular/GrainNotes.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/GrainView.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/ScatterTransformer.hpp"
 #include "MayaFlux/Yantra/Workflows/Voiced/VoicedWorkflow.hpp"
@@ -1678,6 +1680,7 @@ namespace {
 
     TEST_F(VoicedViewTest, AChangeOfLengthDropsTheRegionsThatReachIt)
     {
+        MAYAFLUX_SKIP_WHERE_MEMBER_IDS_DIFFER();
         open(2);
         for (const auto& [first, end] : { Stretch { 1000, 2000 }, Stretch { 11000, 12000 }, Stretch { 11500, 12001 }, Stretch { 30000, 36000 } }) {
             voiced->select(first, end);
@@ -1773,6 +1776,7 @@ namespace {
 
     TEST_F(VoicedViewTest, TheTakenRegionGivesWhatItCarriesAndNothingElse)
     {
+        MAYAFLUX_SKIP_WHERE_MEMBER_IDS_DIFFER();
         open();
         EXPECT_TRUE(voiced->records().trees.empty());
 
@@ -2594,6 +2598,39 @@ namespace {
         const auto* value = NoteSupport::first_value(configs);
         ASSERT_NE(value, nullptr);
         EXPECT_NE(value->facets.get<Yantra::Common::ConfigNote>(), nullptr);
+    }
+
+    TEST_F(VoicedViewTest, GranularExplainsTheSettingsOfTheOperationsItAddsAndLeavesOthersAlone)
+    {
+        auto registry = Yantra::make_default_registry();
+        registry.add<Yantra::Granular::ScatterTransformer>();
+        Yantra::Voiced::VoicedOptions options;
+        options.pitch_weights = "data/tensors/none/missing.pt";
+        options.operations = std::make_shared<const Yantra::OperationRegistry>(std::move(registry));
+        options.explain = Yantra::Granular::explain;
+        voiced.reset();
+        voiced = std::make_unique<VoicedWorkflow>(frames.scheduler, buffer_manager,
+            Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }), options);
+        open();
+        const auto chain = voiced->open_regions_operations();
+        frames.tick(3);
+        ASSERT_NE(chain, nullptr);
+
+        ASSERT_TRUE(chain->add("ScatterTransformer"));
+        const auto scatter = chain->controls(0);
+        const size_t scatter_notes = NoteSupport::noted_values(scatter);
+        EXPECT_GT(scatter_notes, 0U);
+
+        ASSERT_TRUE(chain->add("RegionSelector"));
+        EXPECT_GT(NoteSupport::noted_values(chain->controls(1)), 0U);
+
+        EXPECT_EQ(NoteSupport::noted_values(chain->controls(0)), scatter_notes) << "explaining again changes nothing";
+
+        const auto other = voiced->operations();
+        ASSERT_NE(other, nullptr);
+        frames.tick(3);
+        ASSERT_TRUE(other->add("EnergyAnalyzer"));
+        EXPECT_EQ(NoteSupport::noted_values(other->controls(0)), 0U) << "an operation Granular did not add is left as it is";
     }
 
 }

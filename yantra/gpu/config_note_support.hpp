@@ -31,4 +31,18 @@ inline const Accessor* first_value(const AccessorTree& tree)
     return nullptr;
 }
 
+/** How many values of a tree, and of the trees below it, carry a note. */
+inline size_t noted_values(const AccessorTree& tree)
+{
+    size_t out = 0;
+    for (const auto& value : tree.values) {
+        out += value.facets.get<Yantra::Common::ConfigNote>() != nullptr ? 1U : 0U;
+    }
+    for (const auto& below : tree.trees) {
+        out += noted_values(below);
+    }
+    return out;
+}
+
+
 } // namespace MayaFlux::Test::NoteSupport
