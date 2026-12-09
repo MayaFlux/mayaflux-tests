@@ -431,6 +431,77 @@ namespace {
         EXPECT_LT(*own(0, ScatterQuantity::SPREAD), 1.0);
     }
 
+    TEST_F(GrainViewTest, ConnectingGrainsKeepsTheStretchOfTheOneConnectedToOnTheOneItLeavesAndOnceIsEnough)
+    {
+        ASSERT_TRUE(measured());
+        const auto list = view->grains();
+        const auto target = (*list)[7].covered();
+
+        ASSERT_TRUE(view->connect(2, 7));
+        ASSERT_TRUE(view->connect(2, 7));
+        ASSERT_TRUE(view->connect(2, 9));
+
+        const auto* kept = (*list)[2].get(Yantra::connected_to());
+        ASSERT_NE(kept, nullptr);
+        ASSERT_EQ(kept->size(), 2U) << "the same connection twice is one";
+        EXPECT_EQ(kept->front(), (std::pair<uint64_t, uint64_t> { target.start_coordinates[0], target.end_coordinates[0] }));
+        EXPECT_EQ((*list)[7].get(Yantra::connected_to()), nullptr) << "a connection leads one way";
+    }
+
+    TEST_F(GrainViewTest, ConnectingToANumberPastTheGrainsIsRefusedAndDisconnectingTakesTheConnectionsAway)
+    {
+        ASSERT_TRUE(measured());
+        const size_t grains = view->grains()->size();
+        EXPECT_FALSE(view->connect(0, grains));
+        EXPECT_FALSE(view->connect(grains + 5, 0));
+        EXPECT_EQ((*view->grains())[0].get(Yantra::connected_to()), nullptr);
+
+        ASSERT_TRUE(view->connect(0, 1));
+        ASSERT_TRUE(view->connect(3, 4));
+        view->disconnect({ 0, grains + 9 });
+
+        EXPECT_TRUE((*view->grains())[0].get(Yantra::connected_to())->empty());
+        EXPECT_EQ((*view->grains())[3].get(Yantra::connected_to())->size(), 1U) << "a grain not named keeps its connections";
+    }
+
+    TEST_F(GrainViewTest, ConnectNearestConnectsEachGrainNamedToItsNearestByTheMeasuresAndNoOthers)
+    {
+        ASSERT_TRUE(measured());
+        view->connect_nearest({ 4, 5 }, 3);
+
+        for (const size_t number : { size_t { 4 }, size_t { 5 } }) {
+            const auto* kept = (*view->grains())[number].get(Yantra::connected_to());
+            ASSERT_NE(kept, nullptr) << number;
+            EXPECT_EQ(kept->size(), 3U) << number;
+        }
+        EXPECT_EQ((*view->grains())[6].get(Yantra::connected_to()), nullptr);
+
+        const auto* of_four = (*view->grains())[4].get(Yantra::connected_to());
+        const auto own = (*view->grains())[4].covered();
+        for (const auto& stretch : *of_four) {
+            EXPECT_NE(stretch.first, own.start_coordinates[0]) << "never to itself";
+        }
+    }
+
+    TEST_F(GrainViewTest, ConnectNearestAsksForMoreThanThereAreAndNothingIsWrong)
+    {
+        ASSERT_TRUE(measured());
+        const size_t grains = view->grains()->size();
+        view->connect_nearest({ 0 }, grains + 50);
+        EXPECT_EQ((*view->grains())[0].get(Yantra::connected_to())->size(), grains - 1) << "every other grain, no more";
+        EXPECT_NO_THROW(view->connect_nearest({}, 3));
+        EXPECT_NO_THROW(view->connect_nearest({ grains + 3 }, 3));
+    }
+
+    TEST_F(GrainViewTest, ConnectionsDrawWithoutASpaceWindowAndWhenGrainsGoAway)
+    {
+        ASSERT_TRUE(measured());
+        view->connect(0, 1);
+        EXPECT_NO_THROW(tick(3));
+        source->grains.clear();
+        EXPECT_NO_THROW(tick(3));
+    }
+
     TEST_F(GrainViewTest, LettingGoOfAViewOnASurfaceOfYoursLeavesTheSurfaceOpenAndItsElementsGone)
     {
         const size_t before = surface->layer().size();

@@ -293,6 +293,33 @@ namespace {
         EXPECT_TRUE(view->area("row use_cubic")) << "the list is laid out again with them";
     }
 
+    TEST_F(ConfigViewTest, ButtonsThatDoNotFitAcrossThePaneGoOnRowsBelowAndNoneLeavesIt)
+    {
+        std::vector<Yantra::Common::ConfigAction> many;
+        std::vector<std::string> names;
+        for (const std::string name : { "connect nearest", "disconnect", "release", "keep", "drop", "clear", "hear", "follow here" }) {
+            names.push_back(name);
+            many.push_back({ .name = name, .run = [] { } });
+        }
+        view->clear();
+        view = std::make_shared<ConfigView>(*surface, config(operation), std::move(many));
+        view->build({ .min = { -0.98F, -0.98F }, .max = { 0.0F, 0.98F } });
+        step();
+
+        float lowest = 1.0F;
+        float highest = -1.0F;
+        for (const auto& name : names) {
+            const auto placed = view->area("action " + name);
+            ASSERT_TRUE(placed) << name;
+            EXPECT_LE(placed->max.x, 0.0F) << name << " stays inside the pane";
+            EXPECT_GE(placed->min.x, -0.98F) << name;
+            lowest = std::min(lowest, placed->min.y);
+            highest = std::max(highest, placed->max.y);
+        }
+        EXPECT_GT(highest - lowest, 2.0F * view->area("action " + names.front())->height()) << "more than one row";
+        EXPECT_NEAR(view->area("action " + names.front())->max.y, 0.98F, 0.1F) << "the first row is where it was";
+    }
+
     class ConfigNoteTest : public FormaRigTest {
     protected:
         static constexpr uint32_t k_note_wide = 1200;

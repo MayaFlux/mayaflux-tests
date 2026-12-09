@@ -20,6 +20,7 @@ namespace {
     using Yantra::Granular::ScatterTransformerConfig;
     using Yantra::Granular::SegmentScatterTransformer;
     using Yantra::Granular::own_value;
+    using Yantra::connected_to;
     using Grains = Yantra::Datum<Kakshya::RegionGroup>;
     using ScatterSegments = std::vector<Kakshya::RegionSegment>;
     using SegmentGrains = Yantra::Datum<ScatterSegments>;
@@ -75,6 +76,15 @@ namespace {
         step.quantity = quantity;
         step.values = std::move(values);
         return step;
+    }
+
+    std::vector<std::pair<uint64_t, uint64_t>> scatter_stretches(const std::vector<size_t>& indices)
+    {
+        std::vector<std::pair<uint64_t, uint64_t>> out;
+        for (const size_t index : indices) {
+            out.emplace_back(index * k_scatter_grain, (index + 1) * k_scatter_grain - 1);
+        }
+        return out;
     }
 
     ScatterTransformerConfig scatter_fixed_hop()
@@ -528,6 +538,84 @@ namespace {
                                 .apply_operation(Grains { group, make_audio_container(scatter_levels_sound(4), k_scatter_rate) });
 
         scatter_expect_near(answer.facets.get<GrainScatter>()->weight, { 1.0, 0.25 });
+    }
+
+    TEST(ScatterTrailConnectionsTest, AGrainThatConnectsToOthersEchoesAsThemInTurnAndRoundAndRound)
+    {
+        auto group = scatter_group({ 0, 1, 2 });
+        group.regions[0].set(connected_to(), scatter_stretches({ 2, 1 }));
+        auto trail = scatter_turns(ScatterQuantity::TRAILED, { 0.01 });
+        trail.echoes = 3;
+        trail.decay = 0.5;
+
+        const auto answer = ScatterTransformer(scatter_plain({ trail })).apply_operation(Grains { group, make_audio_container(scatter_levels_sound(4), k_scatter_rate) });
+
+        const auto* table = answer.facets.get<GrainScatter>();
+        ASSERT_NE(table, nullptr);
+        EXPECT_EQ(table->grain, (std::vector<size_t> { 0, 2, 1, 2, 1, 1, 1, 1, 2, 2, 2, 2 }))
+            << "the grain with connections is echoed as them, the others as themselves";
+        scatter_expect_near(table->weight, { 1.0, 0.5, 0.25, 0.125, 1.0, 0.5, 0.25, 0.125, 1.0, 0.5, 0.25, 0.125 });
+        EXPECT_EQ(table->start, (std::vector<uint64_t> { 0, 10, 20, 30, 8, 18, 28, 38, 16, 26, 36, 46 }));
+    }
+
+    TEST(ScatterTrailConnectionsTest, AnEchoIsReadFromTheStretchOfTheGrainItIs)
+    {
+        using Laid = std::vector<std::pair<std::pair<size_t, size_t>, std::pair<size_t, size_t>>>;
+        auto group = scatter_group({ 0, 1 });
+        group.regions[0].set(connected_to(), scatter_stretches({ 1 }));
+        auto trail = scatter_turns(ScatterQuantity::TRAILED, { 0.01 });
+        trail.echoes = 1;
+
+        const auto answer = ScatterTransformer(scatter_plain({ trail })).apply_operation(Grains { group, make_audio_container(scatter_levels_sound(4), k_scatter_rate) });
+
+        const auto* laid = answer.facets.get(Yantra::laid_from());
+        ASSERT_NE(laid, nullptr);
+        EXPECT_EQ(laid->at(1), (Laid::value_type { { 10, 18 }, { 8, 16 } }));
+    }
+
+    TEST(ScatterTrailConnectionsTest, AStretchNoGrainCoversLeavesTheGrainEchoingItself)
+    {
+        auto group = scatter_group({ 0, 1 });
+        group.regions[0].set(connected_to(), scatter_stretches({ 3 }));
+        auto trail = scatter_turns(ScatterQuantity::TRAILED, { 0.01 });
+        trail.echoes = 2;
+
+        const auto answer = ScatterTransformer(scatter_plain({ trail })).apply_operation(Grains { group, make_audio_container(scatter_levels_sound(4), k_scatter_rate) });
+
+        EXPECT_EQ(answer.facets.get<GrainScatter>()->grain, (std::vector<size_t> { 0, 0, 0, 1, 1, 1 }));
+    }
+
+    TEST(ScatterTrailConnectionsTest, ASegmentEchoesByItsOwnConnectionsAndNotItsSourceRegions)
+    {
+        auto grains = scatter_segments({ 0, 1, 2 });
+        Kakshya::Region source = grains.data[0].source_region;
+        source.set(connected_to(), scatter_stretches({ 1 }));
+        for (auto& segment : grains.data) {
+            segment.source_region = source;
+        }
+        grains.data[2].set(connected_to(), scatter_stretches({ 0 }));
+        auto trail = scatter_turns(ScatterQuantity::TRAILED, { 0.01 });
+        trail.echoes = 1;
+
+        const auto answer = SegmentScatterTransformer(scatter_plain({ trail })).apply_operation(grains);
+
+        EXPECT_EQ(answer.facets.get<GrainScatter>()->grain, (std::vector<size_t> { 0, 0, 1, 1, 2, 0 }));
+    }
+
+    TEST(ScatterTrailConnectionsTest, AStepAfterATrailReadsTheGrainsTheEchoesAre)
+    {
+        auto group = scatter_group({ 0, 1 });
+        group.regions[0].set(connected_to(), scatter_stretches({ 1 }));
+        auto trail = scatter_turns(ScatterQuantity::TRAILED, { 0.01 });
+        trail.echoes = 1;
+        auto spaced = scatter_linear(ScatterQuantity::SPACED, ScatterField::PLACE, 0.0, 0.01);
+
+        const auto answer = ScatterTransformer(scatter_plain({ trail, spaced })).apply_operation(Grains { group, make_audio_container(scatter_levels_sound(4), k_scatter_rate) });
+
+        const auto* table = answer.facets.get<GrainScatter>();
+        ASSERT_EQ(table->grain, (std::vector<size_t> { 0, 1, 1, 1 }));
+        EXPECT_EQ(table->start.at(0), 0U);
+        EXPECT_GT(table->start.at(1), table->start.at(0)) << "the echo lies where grain 1 lies in the sound, not where grain 0 does";
     }
 
     TEST(ScatterOwnValueTest, EachQuantityHasItsOwnKeyThatIsTheSameEveryTime)

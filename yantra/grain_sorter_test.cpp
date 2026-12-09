@@ -67,6 +67,16 @@ namespace {
         return config;
     }
 
+    /** Makes a grain connect to the grains over these stretch indices. */
+    void connect_to(Kakshya::Region& region, const std::vector<size_t>& indices)
+    {
+        std::vector<std::pair<uint64_t, uint64_t>> stretches;
+        for (const size_t index : indices) {
+            stretches.emplace_back(index * k_grain, (index + 1) * k_grain - 1);
+        }
+        region.set(Yantra::connected_to(), std::move(stretches));
+    }
+
     const RegionMeasure k_crossings { .by = MeasuredBy::ENERGY, .energy = EnergyMethod::ZERO_CROSSING };
     const RegionMeasure k_level {};
 
@@ -283,6 +293,117 @@ namespace {
         ASSERT_EQ(found.size(), 1U);
         const auto sorter = std::any_cast<std::shared_ptr<GrainSorter>>(found.front().instance);
         EXPECT_EQ(taken_of(sorter->apply_operation(Grains { grain_group({ 0, 1, 2 }) })), (std::vector<size_t> { 0, 1, 2, 1, 0 }));
+    }
+
+    TEST(GrainSorterLinkedTest, TheOrderWalksAlongTheConnectionsFromTheFirstGrain)
+    {
+        auto group = grain_group({ 0, 1, 2, 3 });
+        connect_to(group.regions[0], { 1 });
+        connect_to(group.regions[1], { 2 });
+        connect_to(group.regions[2], { 3 });
+
+        const auto answer = GrainSorter(ordered(GrainOrder::LINKED)).apply_operation(Grains { group });
+
+        EXPECT_EQ(taken_of(answer), (std::vector<size_t> { 0, 1, 2, 3 }));
+        EXPECT_EQ(starts_of(answer), (std::vector<size_t> { 0, 1, 2, 3 }));
+    }
+
+    TEST(GrainSorterLinkedTest, AGrainThatConnectsToNoneEndsTheOrderAndACountCapsIt)
+    {
+        auto group = grain_group({ 0, 1, 2 });
+        connect_to(group.regions[0], { 1 });
+        EXPECT_EQ(taken_of(GrainSorter(ordered(GrainOrder::LINKED)).apply_operation(Grains { group })), (std::vector<size_t> { 0, 1 }))
+            << "the second grain connects to none";
+
+        auto cycle = grain_group({ 0, 1 });
+        connect_to(cycle.regions[0], { 1 });
+        connect_to(cycle.regions[1], { 0 });
+        auto five = ordered(GrainOrder::LINKED);
+        five.count = 5;
+        EXPECT_EQ(taken_of(GrainSorter(five).apply_operation(Grains { cycle })), (std::vector<size_t> { 0, 1, 0, 1, 0 }));
+        EXPECT_EQ(taken_of(GrainSorter(ordered(GrainOrder::LINKED)).apply_operation(Grains { cycle })), (std::vector<size_t> { 0, 1 }))
+            << "a count of 0 is as many as the group holds";
+    }
+
+    TEST(GrainSorterLinkedTest, AGrainWithNoConnectionsAloneIsTheWholeOrderAndAnEmptyGroupIsEmpty)
+    {
+        EXPECT_EQ(taken_of(GrainSorter(ordered(GrainOrder::LINKED)).apply_operation(Grains { grain_group({ 0, 1, 2 }) })), (std::vector<size_t> { 0 }));
+        EXPECT_TRUE(GrainSorter(ordered(GrainOrder::LINKED)).apply_operation(Grains { grain_group({}) }).data.regions.empty());
+    }
+
+    TEST(GrainSorterLinkedTest, AStretchNoGrainCoversIsIgnoredAndOneCoveredTwiceIsConnectedToBoth)
+    {
+        auto group = grain_group({ 0, 1, 1 });
+        connect_to(group.regions[0], { 7 });
+        EXPECT_EQ(taken_of(GrainSorter(ordered(GrainOrder::LINKED)).apply_operation(Grains { group })), (std::vector<size_t> { 0 }));
+
+        connect_to(group.regions[0], { 1 });
+        std::set<size_t> reached;
+        for (uint64_t seed = 0; seed < 40; ++seed) {
+            auto config = ordered(GrainOrder::LINKED);
+            config.seed = seed;
+            config.count = 2;
+            reached.insert(taken_of(GrainSorter(config).apply_operation(Grains { group })).at(1));
+        }
+        EXPECT_EQ(reached, (std::set<size_t> { 1, 2 })) << "both grains over that stretch are drawn from";
+    }
+
+    TEST(GrainSorterLinkedTest, ASeedRepeatsTheWalkAndAnotherChangesIt)
+    {
+        auto group = grain_group({ 0, 1, 2, 3, 4 });
+        for (size_t from = 0; from < 5; ++from) {
+            connect_to(group.regions[from], { 0, 1, 2, 3, 4 });
+        }
+        auto config = ordered(GrainOrder::LINKED);
+        config.count = 12;
+        config.seed = 3;
+        const auto first = taken_of(GrainSorter(config).apply_operation(Grains { group }));
+        EXPECT_EQ(first, taken_of(GrainSorter(config).apply_operation(Grains { group })));
+        EXPECT_EQ(first.size(), 12U);
+        config.seed = 4;
+        EXPECT_NE(first, taken_of(GrainSorter(config).apply_operation(Grains { group })));
+    }
+
+    TEST(GrainSorterLinkedTest, SegmentsWalkAlongTheirOwnConnectionsAndNotTheirSourceRegions)
+    {
+        using Segments = std::vector<Kakshya::RegionSegment>;
+        Kakshya::Region source = Kakshya::Region::audio_span(0, 3 * k_grain - 1, 0, 0);
+        connect_to(source, { 2 });
+        Segments segments;
+        for (uint64_t k = 0; k < 3; ++k) {
+            segments.emplace_back(source, std::vector<uint64_t> { k * k_grain }, std::vector<uint64_t> { k_grain });
+        }
+        segments[0].set(Yantra::connected_to(), std::vector<std::pair<uint64_t, uint64_t>> { { k_grain, 2 * k_grain - 1 } });
+
+        const auto answer = Yantra::Granular::SegmentGrainSorter(ordered(GrainOrder::LINKED)).apply_operation(Yantra::Datum<Segments> { segments });
+
+        const auto* record = answer.facets.get<GrainSequence>();
+        ASSERT_NE(record, nullptr);
+        EXPECT_EQ(record->taken, (std::vector<size_t> { 0, 1 }));
+    }
+
+    TEST(GrainConnectionsTest, ARegionConnectsToEveryRegionCoveringAStretchItKeepsInTheOrderItKeepsThem)
+    {
+        auto group = grain_group({ 0, 1, 2, 1 });
+        connect_to(group.regions[0], { 2, 1, 5 });
+        connect_to(group.regions[3], { 3 });
+        group.regions.push_back(Kakshya::Region {});
+
+        const auto found = Yantra::grain_connections(std::span<const Kakshya::Region>(group.regions));
+
+        ASSERT_EQ(found.size(), 5U);
+        EXPECT_EQ(found[0], (std::vector<size_t> { 2, 1, 3 }));
+        EXPECT_TRUE(found[1].empty());
+        EXPECT_TRUE(found[3].empty()) << "no grain covers the stretch it keeps";
+        EXPECT_TRUE(found[4].empty()) << "a region with no frames connects to nothing";
+    }
+
+    TEST(GrainConnectionsTest, AGrainMayConnectToItselfAndNoRegionsGiveNothing)
+    {
+        auto group = grain_group({ 0 });
+        connect_to(group.regions[0], { 0 });
+        EXPECT_EQ(Yantra::grain_connections(std::span<const Kakshya::Region>(group.regions)).front(), (std::vector<size_t> { 0 }));
+        EXPECT_TRUE(Yantra::grain_connections(std::span<const Kakshya::Region> {}).empty());
     }
 
 }
