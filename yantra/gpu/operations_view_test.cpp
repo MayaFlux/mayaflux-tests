@@ -209,6 +209,40 @@ namespace {
         EXPECT_DOUBLE_EQ(right[149], -2.0 * 550.0);
     }
 
+    TEST_F(OperationsViewTest, AScopeIsDrawnBesideAddAndIsLaidOutAgainWhenWhatItReadsChanges)
+    {
+        EXPECT_FALSE(view->area("scope")) << "nothing says what the chain runs on";
+
+        const auto part = std::make_shared<std::pair<float, float>>(0.0F, 1.0F);
+        int reads = 0;
+        view->set_scope([part, &reads] {
+            ++reads;
+            return *part;
+        });
+        step();
+        const auto whole = view->area("scope");
+        ASSERT_TRUE(whole);
+        const auto add = view->area("add");
+        ASSERT_TRUE(add);
+        EXPECT_GE(whole->min.x, add->max.x) << "beside the add button, not over it";
+        EXPECT_GT(whole->width(), 0.0F);
+
+        const int before = reads;
+        step();
+        EXPECT_GT(reads, before) << "read on every follow";
+
+        *part = { 0.25F, 0.5F };
+        step();
+        const auto narrowed = view->area("scope");
+        ASSERT_TRUE(narrowed);
+        EXPECT_FLOAT_EQ(narrowed->min.x, whole->min.x);
+        EXPECT_FLOAT_EQ(narrowed->max.x, whole->max.x) << "the track is the whole, whatever part is in scope";
+
+        view->set_scope({});
+        step();
+        EXPECT_FALSE(view->area("scope"));
+    }
+
     TEST_F(OperationsViewTest, OffersWhatTheRegistryListsAndWhatItDoesNotWithModelsLast)
     {
         const auto offered = view->offered();

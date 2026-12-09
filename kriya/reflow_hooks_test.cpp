@@ -492,6 +492,43 @@ namespace {
         EXPECT_EQ(picks[0].index, 2U);
     }
 
+    TEST(ReflowSelectorsTest, GrainsAreFramesSoASelectorPicksTheNextOneByHand)
+    {
+        const Kakshya::Region source = Kakshya::Region::audio_span(0, 999, 0, 0);
+        std::vector<Kakshya::RegionSegment> grains;
+        for (uint64_t k = 0; k < 5; ++k) {
+            grains.emplace_back(source, std::vector<uint64_t> { k * 100 }, std::vector<uint64_t> { 100 });
+        }
+        const auto frames = Kriya::grain_frames(grains);
+        ASSERT_NE(frames, nullptr);
+        ASSERT_EQ(frames->count(), 5U);
+
+        const auto weights = std::make_shared<std::vector<double>>(std::vector<double> { 0.0, 0.0, 1.0, 0.0, 0.0 });
+        const auto weighted = Kriya::weighted_frames<Kakshya::RegionSegment>(frames, weights);
+        std::vector<Kriya::WeightedFrame<Kakshya::RegionSegment>> into;
+        weighted(Kriya::FrameContext {}, into);
+        ASSERT_EQ(into.size(), 1U);
+        EXPECT_EQ(into[0].frame->covered().start_coordinates[0], 200U) << "the grain whose weight was set";
+        *weights = { 0.0, 0.0, 0.0, 0.0, 3.0 };
+        into.clear();
+        weighted(Kriya::FrameContext {}, into);
+        ASSERT_EQ(into.size(), 1U);
+        EXPECT_EQ(into[0].frame->covered().start_coordinates[0], 400U) << "and the one after it is set again";
+
+        const auto query = std::make_shared<std::vector<float>>(std::vector<float> { 310.0F });
+        const auto nearest = Kriya::nearest_by_feature<Kakshya::RegionSegment>(
+            frames, [](const Kakshya::RegionSegment& grain) { return std::vector<float> { static_cast<float>(grain.covered().start_coordinates[0]) }; }, query);
+        into.clear();
+        nearest(Kriya::FrameContext {}, into);
+        ASSERT_EQ(into.size(), 1U);
+        EXPECT_EQ(into[0].index, 3U) << "the grain that starts nearest the query";
+    }
+
+    TEST(ReflowSelectorsTest, NoGrainsAreNoSource)
+    {
+        EXPECT_EQ(Kriya::grain_frames({}), nullptr);
+    }
+
     TEST(ReflowSelectorsTest, SeveralNearestFramesAreWeightedByTheirCloseness)
     {
         const auto query = std::make_shared<std::vector<float>>(std::vector<float> { 18.0F });

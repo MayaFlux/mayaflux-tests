@@ -260,6 +260,26 @@ namespace {
         EXPECT_EQ(voiced->sources(), (std::vector<Source> { take }));
     }
 
+    TEST_F(VoicedViewTest, TheLaneChainRunsOnAllOfTheSourceUntilAPartIsSelectedAndSaysWhichInTheDock)
+    {
+        open();
+        const auto view = voiced->operations();
+        ASSERT_NE(view, nullptr);
+        frames.tick(3);
+        EXPECT_TRUE(view->area("scope"));
+        EXPECT_EQ(view->scope(), (std::pair<float, float> { 0.0F, 1.0F }));
+
+        const auto length = static_cast<double>(voiced->active()->length);
+        voiced->select(1000, 2000);
+        frames.tick(3);
+        EXPECT_NEAR(view->scope().first, 1000.0 / length, 1e-6);
+        EXPECT_NEAR(view->scope().second, 2000.0 / length, 1e-6);
+
+        voiced->select(500, 400);
+        frames.tick(3);
+        EXPECT_EQ(view->scope(), (std::pair<float, float> { 0.0F, 1.0F }));
+    }
+
     TEST_F(VoicedViewTest, SourcesThatReadAlikeStaySeparate)
     {
         const auto first = voiced->add(tone(), "same");

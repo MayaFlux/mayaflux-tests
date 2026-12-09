@@ -241,32 +241,29 @@ namespace {
         EXPECT_EQ(sequencer.regions()[1].state, RegionState::ACTIVE);
     }
 
-    TEST(RegionSequencerTest, UnsupportedPatternsAndTransitionsAreRejectedWithAReason)
+    TEST(RegionSequencerTest, AllAndOverlapWalkTheGroupInOrderOnceAndEnd)
     {
         for (const auto pattern : { RegionSelectionPattern::ALL, RegionSelectionPattern::OVERLAP }) {
-            const auto group = group_of(2, pattern);
-            EXPECT_FALSE(RegionSequencer::unsupported_reason(group).empty()) << static_cast<int>(pattern);
-            EXPECT_THROW(RegionSequencer { group }, std::invalid_argument) << static_cast<int>(pattern);
-        }
-        for (const auto transition : { RegionTransition::CROSSFADE, RegionTransition::OVERLAP }) {
-            auto group = group_of(2, RegionSelectionPattern::SEQUENTIAL);
-            group.transition_type = transition;
-            EXPECT_FALSE(RegionSequencer::unsupported_reason(group).empty()) << static_cast<int>(transition);
-            EXPECT_THROW(RegionSequencer { group }, std::invalid_argument) << static_cast<int>(transition);
+            RegionSequencer sequencer(group_of(3, pattern));
+            EXPECT_EQ(sequencer.next(), std::optional<size_t> { 0 }) << static_cast<int>(pattern);
+            EXPECT_EQ(sequencer.next(), std::optional<size_t> { 1 });
+            EXPECT_EQ(sequencer.next(), std::optional<size_t> { 2 });
+            EXPECT_EQ(sequencer.next(), std::nullopt);
         }
     }
 
-    TEST(RegionSequencerTest, EverySupportedPatternAndTransitionIsAccepted)
+    TEST(RegionSequencerTest, EveryPatternAndTransitionIsAccepted)
     {
-        for (const auto pattern : { RegionSelectionPattern::SEQUENTIAL, RegionSelectionPattern::ROUND_ROBIN,
-                 RegionSelectionPattern::RANDOM, RegionSelectionPattern::WEIGHTED,
+        for (const auto pattern : { RegionSelectionPattern::ALL, RegionSelectionPattern::SEQUENTIAL, RegionSelectionPattern::ROUND_ROBIN,
+                 RegionSelectionPattern::RANDOM, RegionSelectionPattern::WEIGHTED, RegionSelectionPattern::OVERLAP,
                  RegionSelectionPattern::EXCLUSIVE, RegionSelectionPattern::CUSTOM }) {
-            EXPECT_TRUE(RegionSequencer::unsupported_reason(group_of(2, pattern)).empty()) << static_cast<int>(pattern);
+            EXPECT_NO_THROW(RegionSequencer { group_of(2, pattern) }) << static_cast<int>(pattern);
         }
-        for (const auto transition : { RegionTransition::IMMEDIATE, RegionTransition::GATED, RegionTransition::CALLBACK }) {
+        for (const auto transition : { RegionTransition::IMMEDIATE, RegionTransition::CROSSFADE, RegionTransition::OVERLAP,
+                 RegionTransition::GATED, RegionTransition::CALLBACK }) {
             auto group = group_of(2, RegionSelectionPattern::SEQUENTIAL);
             group.transition_type = transition;
-            EXPECT_TRUE(RegionSequencer::unsupported_reason(group).empty()) << static_cast<int>(transition);
+            EXPECT_NO_THROW(RegionSequencer { group }) << static_cast<int>(transition);
         }
     }
 

@@ -842,5 +842,65 @@ namespace {
         EXPECT_EQ(samples_in(one->streams.front()).front(), 2.0);
     }
 
+    TEST_F(EarshotTest, ACutOverAPoolHearsEverySliceSideBySideFromStreamsOfItsOwn)
+    {
+        const size_t size = block();
+        const auto held = [size](double value, uint32_t channels = 1) {
+            const auto stream = std::make_shared<Kakshya::DynamicSoundStream>(48000, channels);
+            const std::vector<double> samples(4 * size, value);
+            std::vector<std::span<const double>> spans(channels, samples);
+            stream->write_frames(spans, 0);
+            return stream;
+        };
+        const auto one = held(1.0);
+        const auto two = held(2.0, 2);
+        const auto three = held(3.0);
+
+        const auto heard = std::make_shared<Contained>();
+        static_cast<void>(earshot->capture(1, std::vector<Kakshya::StreamSlice> {
+                                                  Kakshya::StreamSlice::from_stream(one),
+                                                  Kakshya::StreamSlice::from_stream(two),
+                                                  Kakshya::StreamSlice::from_stream(three).with_source_channel(0) }));
+        earshot->hook(heard, [](int) { }, 1);
+        EXPECT_EQ(earshot->channels(1), 4U) << "one, the two of the stereo stream, and one";
+        EXPECT_EQ(earshot->slice(1, 3).stream, three);
+        EXPECT_EQ(earshot->slice(1, 0).stream, one);
+        start();
+
+        hear(0.0);
+        frame(3);
+
+        ASSERT_FALSE(heard->streams.empty());
+        const auto stream = heard->streams.front();
+        ASSERT_EQ(stream->get_num_channels(), 4U);
+        EXPECT_EQ(samples_in(stream, 0).front(), 1.0);
+        EXPECT_EQ(samples_in(stream, 1).front(), 2.0);
+        EXPECT_EQ(samples_in(stream, 2).front(), 2.0);
+        EXPECT_EQ(samples_in(stream, 3).front(), 3.0);
+        ASSERT_FALSE(heard->records.empty());
+        EXPECT_EQ(heard->records.front(), nullptr) << "no one stream is read, so none is said";
+    }
+
+    TEST_F(EarshotTest, TriggeringAPoolCutStartsEveryVoiceAgain)
+    {
+        const size_t size = block();
+        const auto a = ramp(8 * size);
+        const auto b = ramp(8 * size);
+        static_cast<void>(earshot->capture(1, std::vector<Kakshya::StreamSlice> {
+                                                  Kakshya::StreamSlice::from_stream(a), Kakshya::StreamSlice::from_stream(b) }));
+        start();
+        EXPECT_NO_THROW(earshot->trigger(1));
+    }
+
+    TEST_F(EarshotTest, APoolWithNoSliceOrASliceWithNoStreamIsRefused)
+    {
+        EXPECT_THROW(static_cast<void>(earshot->capture(1, std::vector<Kakshya::StreamSlice> {})), std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(earshot->capture(1, std::vector<Kakshya::StreamSlice> {
+                                                               Kakshya::StreamSlice::from_stream(ramp(64)), Kakshya::StreamSlice {} })),
+            std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(earshot->capture(2, std::vector<Kakshya::StreamSlice> { Kakshya::StreamSlice::from_stream(ramp(64)) })),
+            std::invalid_argument);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

@@ -409,6 +409,22 @@ namespace {
         EXPECT_EQ(course->steps(), 2U);
     }
 
+    TEST(CourseTest, TimeAfterReadsSecondsIntoABlockAtTheSpeedTheCourseHas)
+    {
+        const auto course = make(over(0.0, 4.0, CourseEdge::Loop));
+        ASSERT_TRUE(course->speed(2.0));
+        run(*course, 2);
+
+        EXPECT_DOUBLE_EQ(*course->time_after(0.25), *course->time_at(0.5));
+        EXPECT_DOUBLE_EQ(*course->time_after(-0.125), *course->time_at(-0.25));
+        EXPECT_DOUBLE_EQ(*course->time_after(0.0), *course->time_at(0.0));
+        EXPECT_FALSE(course->time_after(std::numeric_limits<double>::quiet_NaN()).has_value());
+
+        ASSERT_TRUE(course->speed(0.0));
+        run(*course, 1);
+        EXPECT_DOUBLE_EQ(*course->time_after(10.0), *course->time_at(0.0)) << "a held course reads the same wherever in the block";
+    }
+
     TEST(CourseTest, ManyThreadsSteerWhileOneThreadAdvances)
     {
         const auto course = make(over(0.0, 4.0, CourseEdge::Loop));

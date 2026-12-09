@@ -381,13 +381,14 @@ namespace {
             walk.attach();
         };
 
-        EXPECT_THROW(attach_with(walk_group(RegionSelectionPattern::OVERLAP), RegionDelivery::BLOCK), std::invalid_argument);
+        EXPECT_THROW(attach_with(walk_group(RegionSelectionPattern::OVERLAP), RegionDelivery::WHOLE), std::invalid_argument);
         EXPECT_THROW(attach_with(walk_group(RegionSelectionPattern::ALL), RegionDelivery::WHOLE), std::invalid_argument);
         EXPECT_THROW(attach_with(walk_group(RegionSelectionPattern::CUSTOM), RegionDelivery::WHOLE), std::invalid_argument);
 
         auto crossfade = walk_group(RegionSelectionPattern::SEQUENTIAL);
         crossfade.transition_type = RegionTransition::CROSSFADE;
-        EXPECT_THROW(attach_with(crossfade, RegionDelivery::BLOCK), std::invalid_argument);
+        EXPECT_THROW(attach_with(crossfade, RegionDelivery::WHOLE), std::invalid_argument);
+        EXPECT_NO_THROW(attach_with(crossfade, RegionDelivery::BLOCK));
 
         auto gated = walk_group(RegionSelectionPattern::SEQUENTIAL);
         gated.transition_type = RegionTransition::GATED;
@@ -411,6 +412,166 @@ namespace {
 
         EXPECT_TRUE(walk.processor.contributions().empty());
         EXPECT_EQ(walk.container->get_processing_state(), ProcessingState::IDLE);
+    }
+
+    // ---- overlap, crossfade and all ----------------------------------------------------------
+
+    RegionGroup two_regions(RegionSelectionPattern pattern, RegionTransition transition, double milliseconds)
+    {
+        RegionGroup group("walk", { Region::audio_span(0, 9, 0, 1, "A"), Region::audio_span(20, 29, 0, 1, "B") });
+        group.region_selection_pattern = pattern;
+        group.transition_type = transition;
+        group.transition_duration_ms = milliseconds;
+        return group;
+    }
+
+    TEST(RegionWalkOverlapTest, TheOverlapTransitionAddsTheNextRegionOverTheEndOfTheActiveOne)
+    {
+        Walk walk(two_regions(RegionSelectionPattern::SEQUENTIAL, RegionTransition::OVERLAP, 4.0), RegionDelivery::BLOCK, 16);
+        walk.attach();
+
+        walk.step();
+
+        Samples expected = range(0, 6);
+        for (uint64_t k = 0; k < 4; ++k) {
+            expected.push_back(static_cast<double>(6 + k) + static_cast<double>(20 + k));
+        }
+        for (const double v : range(24, 6)) {
+            expected.push_back(v);
+        }
+        EXPECT_EQ(lane(walk.container, 0), expected);
+        EXPECT_EQ(contributions_of(walk.processor), (Contributions { { 0, 0, 6 }, { 0, 6, 4 }, { 1, 6, 4 }, { 1, 10, 2 }, { 1, 12, 4 } }));
+    }
+
+    TEST(RegionWalkOverlapTest, TheOverlapPatternDoesWhatTheOverlapTransitionDoes)
+    {
+        Walk by_transition(two_regions(RegionSelectionPattern::SEQUENTIAL, RegionTransition::OVERLAP, 4.0), RegionDelivery::BLOCK, 16);
+        Walk by_pattern(two_regions(RegionSelectionPattern::OVERLAP, RegionTransition::IMMEDIATE, 4.0), RegionDelivery::BLOCK, 16);
+        by_transition.attach();
+        by_pattern.attach();
+        by_transition.step();
+        by_pattern.step();
+        EXPECT_EQ(lane(by_pattern.container, 0), lane(by_transition.container, 0));
+    }
+
+    TEST(RegionWalkOverlapTest, TheCrossfadeTransitionMixesAtEqualPowerOverTheEndOfTheActiveOne)
+    {
+        Walk walk(two_regions(RegionSelectionPattern::SEQUENTIAL, RegionTransition::CROSSFADE, 4.0), RegionDelivery::BLOCK, 16);
+        walk.attach();
+
+        walk.step();
+
+        const auto got = lane(walk.container, 0);
+        ASSERT_EQ(got.size(), 16U);
+        for (uint64_t k = 0; k < 4; ++k) {
+            const double along = std::numbers::pi * 0.5 * (static_cast<double>(k) + 0.5) / 4.0;
+            EXPECT_NEAR(got[6 + k], static_cast<double>(6 + k) * std::cos(along) + static_cast<double>(20 + k) * std::sin(along), 1e-12) << k;
+        }
+        EXPECT_EQ(Samples(got.begin(), got.begin() + 6), range(0, 6));
+        EXPECT_EQ(Samples(got.begin() + 10, got.end()), range(24, 6));
+    }
+
+    TEST(RegionWalkOverlapTest, AnOverlapIsAsLongAsTheShorterRegionAllowsAndAZeroDurationJoinsThem)
+    {
+        Walk whole(two_regions(RegionSelectionPattern::SEQUENTIAL, RegionTransition::OVERLAP, 50.0), RegionDelivery::BLOCK, 16);
+        int ended = 0;
+        whole.processor.set_on_end([&ended] { ++ended; });
+        whole.attach();
+        whole.step();
+        const auto got = lane(whole.container, 0);
+        for (uint64_t i = 0; i < 10; ++i) {
+            EXPECT_EQ(got[i], static_cast<double>(i) + static_cast<double>(20 + i)) << "the whole of each over the whole of the other, " << i;
+        }
+        for (uint64_t i = 10; i < 16; ++i) {
+            EXPECT_EQ(got[i], 0.0);
+        }
+        EXPECT_EQ(ended, 1);
+
+        Walk joined_end_to_end(two_regions(RegionSelectionPattern::SEQUENTIAL, RegionTransition::OVERLAP, 0.0), RegionDelivery::BLOCK, 20);
+        joined_end_to_end.attach();
+        joined_end_to_end.step();
+        EXPECT_EQ(lane(joined_end_to_end.container, 0), joined(range(0, 10), range(20, 10)));
+    }
+
+    TEST(RegionWalkOverlapTest, AnOverlapSpansTheBlocksItFallsIn)
+    {
+        Walk walk(two_regions(RegionSelectionPattern::SEQUENTIAL, RegionTransition::OVERLAP, 4.0), RegionDelivery::BLOCK, 8);
+        walk.attach();
+        Samples heard;
+        for (int block = 0; block < 2; ++block) {
+            walk.step();
+            const auto got = lane(walk.container, 0);
+            heard.insert(heard.end(), got.begin(), got.end());
+        }
+
+        Samples expected = range(0, 6);
+        for (uint64_t k = 0; k < 4; ++k) {
+            expected.push_back(static_cast<double>(6 + k) + static_cast<double>(20 + k));
+        }
+        for (const double v : range(24, 6)) {
+            expected.push_back(v);
+        }
+        EXPECT_EQ(heard, expected);
+    }
+
+    TEST(RegionWalkAllTest, EveryRegionPlaysTogetherFromItsStartAddedAndTheWalkEndsWhenTheLongestDoes)
+    {
+        RegionGroup group("walk", { Region::audio_span(0, 9, 0, 1, "A"), Region::audio_span(20, 24, 0, 1, "B") });
+        group.region_selection_pattern = RegionSelectionPattern::ALL;
+        Walk walk(group, RegionDelivery::BLOCK, 8);
+        int ended = 0;
+        walk.processor.set_on_end([&ended] { ++ended; });
+        walk.attach();
+
+        walk.step();
+        Samples first(8);
+        for (uint64_t i = 0; i < 5; ++i) {
+            first[i] = static_cast<double>(i) + static_cast<double>(20 + i);
+        }
+        for (uint64_t i = 5; i < 8; ++i) {
+            first[i] = static_cast<double>(i);
+        }
+        EXPECT_EQ(lane(walk.container, 0), first);
+        EXPECT_EQ(contributions_of(walk.processor), (Contributions { { 0, 0, 8 }, { 1, 0, 5 } }));
+        EXPECT_EQ(ended, 0);
+
+        walk.step();
+        EXPECT_EQ(lane(walk.container, 0), (Samples { 8, 9, 0, 0, 0, 0, 0, 0 }));
+        EXPECT_EQ(contributions_of(walk.processor), (Contributions { { 0, 0, 2 } }));
+        EXPECT_EQ(ended, 1);
+
+        walk.step();
+        EXPECT_EQ(lane(walk.container, 0), Samples(8, 0.0)) << "silence once the walk has ended";
+        EXPECT_EQ(ended, 1);
+    }
+
+    TEST(RegionWalkAllTest, EveryChannelIsMixedAndInterleavedDataToo)
+    {
+        RegionGroup group("walk", { Region::audio_span(0, 3, 0, 1, "A"), Region::audio_span(10, 13, 0, 1, "B") });
+        group.region_selection_pattern = RegionSelectionPattern::ALL;
+        Walk walk(group, RegionDelivery::BLOCK, 4, OrganizationStrategy::INTERLEAVED);
+        walk.attach();
+
+        walk.step();
+
+        const auto got = lane(walk.container, 0);
+        ASSERT_EQ(got.size(), 8U);
+        for (uint64_t frame = 0; frame < 4; ++frame) {
+            EXPECT_EQ(got[2 * frame], static_cast<double>(frame) + static_cast<double>(10 + frame));
+            EXPECT_EQ(got[2 * frame + 1], 2000.0 + static_cast<double>(frame) + static_cast<double>(10 + frame));
+        }
+    }
+
+    TEST(RegionWalkAllTest, OverlappingRegionsAndAllNeedBlockDelivery)
+    {
+        for (const auto pattern : { RegionSelectionPattern::ALL, RegionSelectionPattern::OVERLAP }) {
+            Walk walk(two_regions(pattern, RegionTransition::IMMEDIATE, 4.0), RegionDelivery::WHOLE, 16);
+            EXPECT_THROW(walk.attach(), std::invalid_argument) << static_cast<int>(pattern);
+        }
+        for (const auto transition : { RegionTransition::CROSSFADE, RegionTransition::OVERLAP }) {
+            Walk walk(two_regions(RegionSelectionPattern::SEQUENTIAL, transition, 4.0), RegionDelivery::WHOLE, 16);
+            EXPECT_THROW(walk.attach(), std::invalid_argument) << static_cast<int>(transition);
+        }
     }
 
 } // namespace
