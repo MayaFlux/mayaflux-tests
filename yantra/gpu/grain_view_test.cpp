@@ -249,6 +249,27 @@ namespace {
         EXPECT_NO_THROW(tick(3));
     }
 
+    TEST_F(GrainViewTest, TheSpaceIsFlatOrInDepthByCallAndPointingAtAGrainFromCodeIsHarmlessWhereverItPoints)
+    {
+        EXPECT_TRUE(view->depth());
+        view->set_depth(false);
+        EXPECT_FALSE(view->depth());
+        tick(3);
+        view->set_depth(true);
+        EXPECT_TRUE(view->depth());
+        tick(3);
+
+        const size_t grains = named("grains")->size();
+        view->point_at(0);
+        tick(3);
+        view->point_at(grains - 1);
+        tick(3);
+        view->point_at(grains + 1000);
+        EXPECT_NO_THROW(tick(3)) << "a number past the grains stands no cards";
+        view->point_at(std::nullopt);
+        tick(3);
+    }
+
     TEST_F(GrainViewTest, LettingGoOfAViewOnASurfaceOfYoursLeavesTheSurfaceOpenAndItsElementsGone)
     {
         const size_t before = surface->layer().size();

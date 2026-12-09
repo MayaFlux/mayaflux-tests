@@ -1,5 +1,6 @@
 #include "../../support/forma_rig.hpp"
 #include "../../support/test_metadata.hpp"
+#include "config_note_support.hpp"
 #include "../transformer_helpers.hpp"
 
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
@@ -13,7 +14,9 @@
 #include "MayaFlux/Kinesis/Discrete/Extract.hpp"
 #include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/View/ConfigView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/View/OperationsView.hpp"
+#include "MayaFlux/Yantra/Workflows/Granular/ScatterTransformer.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -730,6 +733,55 @@ namespace {
         surface->ctx().feed_move(away.first, away.second);
         step();
         EXPECT_TRUE(says().empty());
+    }
+
+    TEST_F(OperationsViewTest, ATransformerThatTakesAGroupAndAnswersChannelsIsInTheMatrix)
+    {
+        auto registry = Yantra::make_default_registry();
+        registry.add<Yantra::Granular::ScatterTransformer>();
+        auto own = std::make_shared<OperationsView>(*surface, std::make_shared<const Yantra::OperationRegistry>(std::move(registry)));
+
+        ASSERT_TRUE(own->add("ScatterTransformer"));
+        ASSERT_EQ(own->picked().size(), 1U);
+        EXPECT_EQ(own->matrix()->list_operations().size(), 1U) << "a group in and channels out is joined, not left out";
+        EXPECT_EQ(own->matrix()->list_operations().front(), own->picked().front());
+    }
+
+    TEST_F(OperationsViewTest, TheHookIsCalledOnTheConfigsAndTheResultsBeforeTheyAreShownAndWhatItAddsIsKept)
+    {
+        int explained = 0;
+        auto own = std::make_shared<OperationsView>(*surface, nullptr, std::vector<Yantra::Common::ConfigAction> {},
+            [&explained](AccessorTree& tree) {
+                ++explained;
+                NoteSupport::note_all(tree);
+            });
+        ASSERT_TRUE(own->add("EnergyAnalyzer"));
+
+        const auto configs = own->controls(0);
+        EXPECT_GE(explained, 1);
+        const auto* value = NoteSupport::first_value(configs);
+        ASSERT_NE(value, nullptr);
+        const auto* note = value->facets.get<Yantra::Common::ConfigNote>();
+        ASSERT_NE(note, nullptr);
+        EXPECT_EQ(note->text, "said");
+
+        const int before = explained;
+        static_cast<void>(own->results(0));
+        EXPECT_EQ(explained, before + 1) << "what a step gave is explained as it is asked for";
+
+        const int after = explained;
+        static_cast<void>(own->controls(7));
+        EXPECT_EQ(explained, after + 1) << "even a place with nothing in it, which stays empty";
+        EXPECT_TRUE(own->controls(7).values.empty());
+    }
+
+    TEST_F(OperationsViewTest, WithNoHookNothingIsAddedToWhatIsShown)
+    {
+        ASSERT_TRUE(view->add("EnergyAnalyzer"));
+        const auto configs = view->controls(0);
+        const auto* value = NoteSupport::first_value(configs);
+        ASSERT_NE(value, nullptr);
+        EXPECT_EQ(value->facets.get<Yantra::Common::ConfigNote>(), nullptr) << value->name;
     }
 
 } // namespace

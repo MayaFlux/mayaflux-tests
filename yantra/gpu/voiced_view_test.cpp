@@ -1,5 +1,6 @@
 #include "../../support/forma_rig.hpp"
 #include "../../support/test_metadata.hpp"
+#include "config_note_support.hpp"
 
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
@@ -2472,5 +2473,108 @@ namespace {
         ASSERT_EQ(voiced->sources().size(), 2U) << "an empty stream is said and not held; one with frames is";
         EXPECT_EQ(voiced->sources().back()->name, "made");
     }
+    TEST_F(VoicedViewTest, TheRegionsPaneOffersTheListsOfGrainsBesideTheGroupsAndRunsOnTheOneChosen)
+    {
+        auto registry = std::make_shared<Yantra::OperationRegistry>();
+        registry->add<Yantra::SegmentSelector>();
+        Yantra::Voiced::VoicedOptions options;
+        options.pitch_weights = "data/tensors/none/missing.pt";
+        options.operations = registry;
+        voiced.reset();
+        voiced = std::make_unique<VoicedWorkflow>(frames.scheduler, buffer_manager,
+            Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }), options);
+        open();
+
+        voiced->select(1000, 2000);
+        voiced->mark();
+        const std::vector<Stretch> spans { { 1000, 5000 }, { 20000, 24000 }, { 30000, 34000 } };
+        const auto grains = marked_grains(spans, take->length);
+        take->grains.emplace_back("hand", grains);
+        voiced->show_regions(true);
+        frames.tick(3);
+
+        const auto panel = voiced->regions_panel();
+        ASSERT_NE(panel, nullptr);
+        panel->select("on");
+        frames.tick(3);
+        ASSERT_TRUE(panel->area("stage hand")) << "the list is offered by the name of its lane";
+        ASSERT_TRUE(panel->area("stage none"));
+
+        feed_click(*panel->area("stage hand"));
+        frames.tick(3);
+        EXPECT_EQ(take->chosen_grains, grains);
+        EXPECT_EQ(take->chosen, nullptr) << "a list and a group are not both chosen";
+
+        const auto chain = voiced->open_regions_operations();
+        frames.tick(3);
+        ASSERT_NE(chain, nullptr);
+        ASSERT_TRUE(chain->add("RegionSelector"));
+        const size_t lanes = take->grains.size();
+        const auto apply = chain->area("apply");
+        ASSERT_TRUE(apply);
+        feed_click(*apply);
+        for (int i = 0; i < 3000 && take->grains.size() == lanes; ++i) {
+            frames.tick(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_GT(take->grains.size(), lanes) << chain->problem() << ": the grains chosen were run on and answered a lane";
+        EXPECT_EQ(take->grains.back().second->size(), spans.size());
+
+        frames.tick(10);
+        const auto again = voiced->regions_panel();
+        ASSERT_NE(again, nullptr) << "the pane is made again for the lane the run added";
+        again->select("on");
+        frames.tick(5);
+        ASSERT_TRUE(again->area("stage none")) << "selected '" << again->selected() << "', row on " << again->area("row on").has_value();
+        feed_click(*again->area("stage none"));
+        frames.tick(3);
+        EXPECT_EQ(take->chosen_grains, nullptr);
+        EXPECT_EQ(take->chosen, nullptr);
+    }
+
+    TEST_F(VoicedViewTest, TheListChosenGoesWithItsCopyToAnotherSourceAndIsLetGoOfWithTheSource)
+    {
+        open();
+        const auto grains = marked_grains({ { 1000, 5000 } }, take->length);
+        take->grains.emplace_back("hand", grains);
+        take->chosen_grains = grains;
+        auto other = std::make_shared<Yantra::Common::AudioSource>();
+        other->length = take->length;
+        other->rate = take->rate;
+        other->stream = take->stream;
+        Yantra::Common::carry_groups(*take, *other, {});
+        ASSERT_EQ(other->grains.size(), 1U);
+        EXPECT_EQ(other->chosen_grains, other->grains.front().second) << "the copy is the one chosen in the copy";
+        EXPECT_NE(other->chosen_grains, grains);
+
+        other->release();
+        EXPECT_EQ(other->chosen_grains, nullptr) << "a released source holds no choice";
+    }
+
+    TEST_F(VoicedViewTest, TheOptionsHookIsGivenToTheOperationsViewAndExplainsTheConfigsOfAPickedOperation)
+    {
+        int explained = 0;
+        Yantra::Voiced::VoicedOptions options;
+        options.pitch_weights = "data/tensors/none/missing.pt";
+        options.explain = [&explained](AccessorTree& tree) {
+            ++explained;
+            NoteSupport::note_all(tree);
+        };
+        voiced.reset();
+        voiced = std::make_unique<VoicedWorkflow>(frames.scheduler, buffer_manager,
+            Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }), options);
+        open();
+        const auto view = voiced->operations();
+        ASSERT_NE(view, nullptr);
+        frames.tick(3);
+        ASSERT_TRUE(view->add("EnergyAnalyzer"));
+
+        const auto configs = view->controls(0);
+        EXPECT_GE(explained, 1);
+        const auto* value = NoteSupport::first_value(configs);
+        ASSERT_NE(value, nullptr);
+        EXPECT_NE(value->facets.get<Yantra::Common::ConfigNote>(), nullptr);
+    }
+
 }
 }
