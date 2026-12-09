@@ -79,16 +79,18 @@ TEST_F(FormaTextSliceTest, WithTextDrawsOneQuadPerGlyphAndBindsTheAtlasImage)
     EXPECT_EQ(atlas_image.generation(), 1U);
 }
 
-TEST_F(FormaTextSliceTest, ABatchUsesTheBatchShaderAndDeclaresItsTextSlots)
+TEST_F(FormaTextSliceTest, ABatchUsesTheBatchShaderAndDeclaresItsTextSlotsThenItsPictureSlots)
 {
     auto batch = Forma::internal::atelier().create_batch(*surface);
 
     const auto config = batch->get_render_config();
     EXPECT_EQ(config.fragment_shader, "forma_plot.frag.spv");
-    ASSERT_EQ(config.additional_textures.size(), Forma::internal::k_text_slots);
+    ASSERT_EQ(config.additional_textures.size(), Forma::internal::k_text_slots + Forma::internal::k_picture_slots);
     EXPECT_EQ(config.additional_textures.front().name, "text");
-    for (const auto& slot : config.additional_textures)
-        EXPECT_TRUE(slot.name.starts_with("text"));
+    for (uint32_t slot = 0; slot < config.additional_textures.size(); ++slot) {
+        EXPECT_TRUE(config.additional_textures[slot].name.starts_with(slot < Forma::internal::k_text_slots ? "text" : "picture"))
+            << "slot " << slot;
+    }
 }
 
 TEST_F(FormaTextSliceTest, AFullSetOfSlotsGivesUpOneNoTextDrawsFrom)
