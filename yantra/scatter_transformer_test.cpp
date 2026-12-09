@@ -1,3 +1,4 @@
+#include "MayaFlux/Yantra/Workflows/Granular/GrainSorter.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/ScatterTransformer.hpp"
 #include "../support/audio_container.hpp"
 
@@ -17,7 +18,11 @@ namespace {
     using Yantra::Granular::ScatterStep;
     using Yantra::Granular::ScatterTransformer;
     using Yantra::Granular::ScatterTransformerConfig;
+    using Yantra::Granular::SegmentScatterTransformer;
+    using Yantra::Granular::own_value;
     using Grains = Yantra::Datum<Kakshya::RegionGroup>;
+    using ScatterSegments = std::vector<Kakshya::RegionSegment>;
+    using SegmentGrains = Yantra::Datum<ScatterSegments>;
 
     constexpr uint32_t k_scatter_rate = 1000;
     constexpr size_t k_scatter_grain = 8;
@@ -46,6 +51,16 @@ namespace {
         return Grains { scatter_group(indices), make_audio_container(scatter_levels_sound(grains), k_scatter_rate) };
     }
 
+    SegmentGrains scatter_segments(const std::vector<size_t>& indices, size_t grains = 4)
+    {
+        const auto source = Kakshya::Region::audio_span(0, grains * k_scatter_grain - 1, 0, 0);
+        ScatterSegments out;
+        for (const size_t index : indices) {
+            out.emplace_back(source, std::vector<uint64_t> { index * k_scatter_grain }, std::vector<uint64_t> { k_scatter_grain });
+        }
+        return SegmentGrains { std::move(out), make_audio_container(scatter_levels_sound(grains), k_scatter_rate) };
+    }
+
     ScatterTransformerConfig scatter_plain(std::vector<ScatterStep> steps)
     {
         ScatterTransformerConfig config;
@@ -60,6 +75,11 @@ namespace {
         step.quantity = quantity;
         step.values = std::move(values);
         return step;
+    }
+
+    ScatterTransformerConfig scatter_fixed_hop()
+    {
+        return scatter_plain({ scatter_turns(ScatterQuantity::SPACED, { 0.004 }) });
     }
 
     ScatterStep scatter_linear(ScatterQuantity quantity, ScatterField field, double low, double high)
@@ -391,6 +411,108 @@ namespace {
     TEST(ScatterTransformerTest, GrainsWithoutASoundCannotBeScattered)
     {
         EXPECT_THROW(static_cast<void>(Yantra::Granular::scattered(Grains { scatter_group({ 0 }) }, {})), std::runtime_error);
+    }
+
+    TEST(ScatterOwnValueTest, ARegionsOwnSpacingReplacesWhatTheStepGivesItsRow)
+    {
+        auto group = scatter_group({ 0, 1, 2 });
+        group.regions[1].set(own_value(ScatterQuantity::SPACED), 0.002);
+
+        const auto answer = ScatterTransformer(scatter_fixed_hop()).apply_operation(Grains { group, make_audio_container(scatter_levels_sound(4), k_scatter_rate) });
+
+        EXPECT_EQ(answer.facets.get<GrainScatter>()->start, (std::vector<uint64_t> { 0, 2, 6 }));
+    }
+
+    TEST(ScatterOwnValueTest, ASegmentsOwnSpacingIsReadAndItsSourceRegionsIsNot)
+    {
+        auto grains = scatter_segments({ 0, 1, 2 });
+        for (auto& segment : grains.data) {
+            Kakshya::Region source = segment.source_region;
+            source.set(own_value(ScatterQuantity::SPACED), 0.001);
+            segment.source_region = source;
+        }
+        grains.data[2].set(own_value(ScatterQuantity::SPACED), 0.006);
+
+        const auto answer = SegmentScatterTransformer(scatter_fixed_hop()).apply_operation(grains);
+
+        EXPECT_EQ(answer.facets.get<GrainScatter>()->start, (std::vector<uint64_t> { 0, 4, 10 }));
+    }
+
+    TEST(ScatterOwnValueTest, AValueOutlastsReorderingAndRepeatingTheGrains)
+    {
+        auto grains = scatter_segments({ 0, 1, 2 });
+        grains.data[1].set(own_value(ScatterQuantity::SPACED), 0.002);
+        Yantra::Granular::GrainSorterConfig twice;
+        twice.method = Yantra::Granular::GrainOrder::REPEAT;
+
+        const auto repeated = Yantra::Granular::SegmentGrainSorter(twice).apply_operation(grains);
+        const auto answer = SegmentScatterTransformer(scatter_fixed_hop()).apply_operation(repeated);
+
+        EXPECT_EQ(answer.facets.get<GrainScatter>()->grain, (std::vector<size_t> { 0, 1, 2, 3, 4, 5 }));
+        EXPECT_EQ(answer.facets.get<GrainScatter>()->start, (std::vector<uint64_t> { 0, 4, 6, 8, 12, 16 }))
+            << "both copies of the grain with a value take it, and the rows around them the step's";
+    }
+
+    TEST(ScatterOwnValueTest, AValueThatIsNotFiniteIsNotOne)
+    {
+        auto group = scatter_group({ 0, 1, 2 });
+        group.regions[1].set(own_value(ScatterQuantity::SPACED), std::numeric_limits<double>::quiet_NaN());
+        group.regions[2].set(own_value(ScatterQuantity::SPACED), std::numeric_limits<double>::infinity());
+
+        const auto answer = ScatterTransformer(scatter_fixed_hop()).apply_operation(Grains { group, make_audio_container(scatter_levels_sound(4), k_scatter_rate) });
+
+        EXPECT_EQ(answer.facets.get<GrainScatter>()->start, (std::vector<uint64_t> { 0, 4, 8 }));
+    }
+
+    TEST(ScatterOwnValueTest, ANegativeSpacingIsHeldAtNothingAsAStepsIs)
+    {
+        auto group = scatter_group({ 0, 1 });
+        group.regions[1].set(own_value(ScatterQuantity::SPACED), -0.5);
+
+        const auto answer = ScatterTransformer(scatter_fixed_hop()).apply_operation(Grains { group, make_audio_container(scatter_levels_sound(4), k_scatter_rate) });
+
+        EXPECT_EQ(answer.facets.get<GrainScatter>()->start, (std::vector<uint64_t> { 0, 0 }));
+    }
+
+    TEST(ScatterOwnValueTest, AValueForOneQuantityLeavesTheStepsOfTheOthersAlone)
+    {
+        auto grains = scatter_segments({ 0, 1 });
+        grains.data[1].set(own_value(ScatterQuantity::SHAPED), 0.0);
+        grains.data[1].set(own_value(ScatterQuantity::SPREAD), 0.0);
+
+        const auto answer = SegmentScatterTransformer(scatter_fixed_hop()).apply_operation(grains);
+
+        EXPECT_EQ(answer.facets.get<GrainScatter>()->start, (std::vector<uint64_t> { 0, 4 }));
+    }
+
+    TEST(ScatterOwnValueTest, AnOwnPlaceRoundTheOutputsAndAnOwnMiddleOfTheEnvelopeAreTakenByTheirSteps)
+    {
+        auto grains = scatter_segments({ 0, 1 });
+        grains.data[1].set(own_value(ScatterQuantity::SPREAD), 0.0);
+        grains.data[1].set(own_value(ScatterQuantity::SHAPED), 0.0);
+        auto config = scatter_plain({ scatter_turns(ScatterQuantity::SPREAD, { 0.5 }), scatter_turns(ScatterQuantity::SHAPED, { 0.5 }) });
+        config.outputs = 2;
+        config.shape = { 0.0, 1.0, 0.0 };
+
+        const auto answer = SegmentScatterTransformer(config).apply_operation(grains);
+
+        const auto* table = answer.facets.get<GrainScatter>();
+        ASSERT_NE(table, nullptr);
+        scatter_expect_near(table->levels[0], { 0.0, 1.0 });
+        scatter_expect_near(table->levels[1], { 1.0, 0.0 });
+        scatter_expect_near(table->shape[0], { 0.0, 1.0, 0.0 });
+        scatter_expect_near(table->shape[1], { 1.0, 0.5, 0.0 });
+    }
+
+    TEST(ScatterOwnValueTest, EachQuantityHasItsOwnKeyThatIsTheSameEveryTime)
+    {
+        std::set<const void*> seen;
+        for (const auto quantity : { ScatterQuantity::SPACED, ScatterQuantity::SPLICED, ScatterQuantity::SPREAD, ScatterQuantity::TRAILED, ScatterQuantity::SHAPED }) {
+            EXPECT_EQ(own_value(quantity).id(), own_value(quantity).id());
+            seen.insert(own_value(quantity).id());
+        }
+        EXPECT_EQ(seen.size(), 5U);
+        EXPECT_THROW(static_cast<void>(own_value(static_cast<ScatterQuantity>(9))), std::out_of_range);
     }
 
 } // namespace

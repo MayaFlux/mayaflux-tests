@@ -154,6 +154,24 @@ namespace {
         EXPECT_EQ(segment_forms_starts(sorted.data), (std::vector<uint64_t> { 100, 200, 300 }));
     }
 
+    TEST(SegmentFormsTest, SegmentsAreOrderedByTheValueTheyOwnForAScatterQuantity)
+    {
+        const auto key = Yantra::Granular::own_value(Yantra::Granular::ScatterQuantity::SPACED);
+        const Region source = Region::time_span(0, 999);
+        Segments segments;
+        for (const double value : { 0.3, 0.1, 0.2 }) {
+            RegionSegment segment(source, std::vector<uint64_t> { static_cast<uint64_t>(value * 1000) }, std::vector<uint64_t> { 100 });
+            segment.set(key, value);
+            segments.push_back(segment);
+        }
+        Yantra::RegionKeySorterConfig config;
+        config.keys = { Yantra::SortKey { .feature = key } };
+
+        const auto sorted = Yantra::SegmentKeySorter(config).apply_operation(SegmentIO { segments });
+
+        EXPECT_EQ(segment_forms_starts(sorted.data), (std::vector<uint64_t> { 100, 200, 300 }));
+    }
+
     TEST(SegmentFormsTest, ASegmentWithoutTheKeyIsRefusedEvenWhenItsSourceRegionHasIt)
     {
         const Facet<double> key;
