@@ -504,14 +504,40 @@ namespace {
         scatter_expect_near(table->shape[1], { 1.0, 0.5, 0.0 });
     }
 
+    TEST(ScatterTransformerTest, AWeighedStepSetsEachRowsWeightAndATrailAfterItLowersTheEchoesFromIt)
+    {
+        const auto weighed = ScatterTransformer(scatter_plain({ scatter_turns(ScatterQuantity::WEIGHED, { 1.0, 0.5, -2.0 }) }))
+                                 .apply_operation(scatter_grains({ 0, 1, 2 }));
+        scatter_expect_near(weighed.facets.get<GrainScatter>()->weight, { 1.0, 0.5, 0.0 });
+        EXPECT_EQ(scatter_channel(weighed, 0), scatter_filled({ { 8, 1.0 }, { 8, 1.0 }, { 8, 0.0 } }));
+
+        auto trail = scatter_turns(ScatterQuantity::TRAILED, { 0.01 });
+        trail.echoes = 1;
+        trail.decay = 0.5;
+        const auto echoed = ScatterTransformer(scatter_plain({ scatter_turns(ScatterQuantity::WEIGHED, { 0.8 }), trail }))
+                                .apply_operation(scatter_grains({ 1 }));
+        scatter_expect_near(echoed.facets.get<GrainScatter>()->weight, { 0.8, 0.4 });
+    }
+
+    TEST(ScatterOwnValueTest, AnOwnWeightIsTakenByAWeighedStep)
+    {
+        auto group = scatter_group({ 0, 1 });
+        group.regions[1].set(own_value(ScatterQuantity::WEIGHED), 0.25);
+
+        const auto answer = ScatterTransformer(scatter_plain({ scatter_turns(ScatterQuantity::WEIGHED, { 1.0 }) }))
+                                .apply_operation(Grains { group, make_audio_container(scatter_levels_sound(4), k_scatter_rate) });
+
+        scatter_expect_near(answer.facets.get<GrainScatter>()->weight, { 1.0, 0.25 });
+    }
+
     TEST(ScatterOwnValueTest, EachQuantityHasItsOwnKeyThatIsTheSameEveryTime)
     {
         std::set<const void*> seen;
-        for (const auto quantity : { ScatterQuantity::SPACED, ScatterQuantity::SPLICED, ScatterQuantity::SPREAD, ScatterQuantity::TRAILED, ScatterQuantity::SHAPED }) {
+        for (const auto quantity : { ScatterQuantity::SPACED, ScatterQuantity::SPLICED, ScatterQuantity::SPREAD, ScatterQuantity::TRAILED, ScatterQuantity::SHAPED, ScatterQuantity::WEIGHED }) {
             EXPECT_EQ(own_value(quantity).id(), own_value(quantity).id());
             seen.insert(own_value(quantity).id());
         }
-        EXPECT_EQ(seen.size(), 5U);
+        EXPECT_EQ(seen.size(), 6U);
         EXPECT_THROW(static_cast<void>(own_value(static_cast<ScatterQuantity>(9))), std::out_of_range);
     }
 

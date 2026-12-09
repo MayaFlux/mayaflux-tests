@@ -191,6 +191,45 @@ namespace {
         EXPECT_EQ(weights[2], 0.0);
     }
 
+    TEST(KinesisScalarCyclicPlaceTest, GivesBackThePlaceCyclicWeightsWeighed)
+    {
+        for (const size_t points : { size_t { 3 }, size_t { 4 }, size_t { 7 }, size_t { 16 } }) {
+            std::vector<double> weights(points);
+            for (int step = 0; step < 200; ++step) {
+                const double position = step / 200.0;
+                Kinesis::cyclic_weights(position, weights);
+                EXPECT_NEAR(Kinesis::cyclic_place(weights), position, 1e-9) << points << " points, place " << position;
+            }
+        }
+    }
+
+    TEST(KinesisScalarCyclicPlaceTest, ThePairThatCrossesTheClosingOfTheCycleIsFoundToo)
+    {
+        std::array<double, 5> weights {};
+        for (const double position : { 0.9, 0.95, 0.99, 0.0, 0.01 }) {
+            Kinesis::cyclic_weights(position, weights);
+            EXPECT_NEAR(Kinesis::cyclic_place(weights), position, 1e-9) << position;
+        }
+    }
+
+    TEST(KinesisScalarCyclicPlaceTest, TwoPointsCannotTellASideSoTheLesserPlaceIsGiven)
+    {
+        std::array<double, 2> weights {};
+        Kinesis::cyclic_weights(0.1, weights);
+        EXPECT_NEAR(Kinesis::cyclic_place(weights), 0.1, 1e-9);
+        Kinesis::cyclic_weights(0.9, weights);
+        EXPECT_NEAR(Kinesis::cyclic_place(weights), 0.1, 1e-9);
+    }
+
+    TEST(KinesisScalarCyclicPlaceTest, NoWeighingPlacesNothingAndASinglePointIsAtZero)
+    {
+        EXPECT_EQ(Kinesis::cyclic_place(std::span<const double> {}), 0.0);
+        std::array<double, 1> one { 1.0 };
+        EXPECT_EQ(Kinesis::cyclic_place(one), 0.0);
+        std::array<double, 4> silent {};
+        EXPECT_EQ(Kinesis::cyclic_place(silent), 0.0);
+    }
+
     TEST(KinesisScalarCyclicWeightsTest, EarlierContentsAreOverwritten)
     {
         std::array<double, 3> weights { 7.0, 7.0, 7.0 };

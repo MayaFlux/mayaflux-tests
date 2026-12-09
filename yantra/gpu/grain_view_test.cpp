@@ -61,6 +61,22 @@ namespace {
             return copy;
         }
 
+        /** Frames until the grains are measured and stand in the space. */
+        [[nodiscard]] bool measured()
+        {
+            for (int tries = 0; tries < 400 && !view->spot(0); ++tries) {
+                tick(1);
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            return view->spot(0).has_value();
+        }
+
+        [[nodiscard]] std::optional<double> own(size_t number, Yantra::Granular::ScatterQuantity quantity) const
+        {
+            const double* held = (*view->grains())[number].get(Yantra::Granular::own_value(quantity));
+            return held ? std::optional<double>(*held) : std::nullopt;
+        }
+
         [[nodiscard]] std::shared_ptr<GrainList> named(const std::string& name) const
         {
             const auto found = std::ranges::find(source->grains, name, &std::pair<std::string, std::shared_ptr<GrainList>>::first);
@@ -268,6 +284,151 @@ namespace {
         EXPECT_NO_THROW(tick(3)) << "a number past the grains stands no cards";
         view->point_at(std::nullopt);
         tick(3);
+    }
+
+    TEST_F(GrainViewTest, MovingAGrainOnAnAxisBoundToAQuantityWritesTheValueThePlaceStandsForAndNothingElse)
+    {
+        using Yantra::Granular::ScatterQuantity;
+        ASSERT_TRUE(measured());
+        view->set_grain(0.08, 0.04);
+        view->bind(0, ScatterQuantity::SPACED);
+        view->bind(1, ScatterQuantity::SHAPED);
+        EXPECT_EQ(view->bound(0), ScatterQuantity::SPACED);
+        EXPECT_EQ(view->bound(1), ScatterQuantity::SHAPED);
+        EXPECT_EQ(view->bound(2), std::nullopt) << "the axis in depth is still placed by a measure";
+
+        ASSERT_TRUE(view->move(3, { 0.0F, 0.5F, 0.7F }));
+
+        EXPECT_NEAR(*own(3, ScatterQuantity::SPACED), 0.5 * 4.0 * 0.08, 1e-9) << "from 0 at one edge to four grain lengths at the other";
+        EXPECT_NEAR(*own(3, ScatterQuantity::SHAPED), 0.75, 1e-9);
+        EXPECT_EQ(own(3, ScatterQuantity::SPREAD), std::nullopt);
+        EXPECT_EQ(own(2, ScatterQuantity::SPACED), std::nullopt) << "no other grain is touched";
+        EXPECT_NEAR(view->spot(3)->x, 0.0F, 1e-5F);
+        EXPECT_NEAR(view->spot(3)->y, 0.5F, 1e-5F);
+    }
+
+    TEST_F(GrainViewTest, AGrainIsHeldInsideTheBoxAndTheFlatSpaceHasNoDepthToMoveIn)
+    {
+        using Yantra::Granular::ScatterQuantity;
+        ASSERT_TRUE(measured());
+        view->bind(0, ScatterQuantity::WEIGHED);
+        view->bind(2, ScatterQuantity::SPLICED);
+
+        ASSERT_TRUE(view->move(1, { 5.0F, -9.0F, 3.0F }));
+        EXPECT_NEAR(*own(1, ScatterQuantity::WEIGHED), 2.0, 1e-9) << "the far edge, not past it";
+        EXPECT_NEAR(*own(1, ScatterQuantity::SPLICED), 4.0 * 0.08, 1e-9);
+
+        view->set_depth(false);
+        tick(3);
+        ASSERT_TRUE(view->move(2, { 0.0F, 0.0F, 0.9F }));
+        EXPECT_EQ(own(2, ScatterQuantity::SPLICED), std::nullopt) << "nothing is written for an axis the flat space does not show";
+        EXPECT_EQ(view->spot(2)->z, 0.0F);
+    }
+
+    TEST_F(GrainViewTest, ANumberPastTheGrainsIsRefusedAndReleasingItIsHarmless)
+    {
+        ASSERT_TRUE(measured());
+        const size_t grains = named("grains")->size();
+        EXPECT_FALSE(view->move(grains, { 0.0F, 0.0F, 0.0F }));
+        EXPECT_FALSE(view->move(grains + 1000, { 0.0F, 0.0F, 0.0F }));
+        EXPECT_EQ(view->spot(grains), std::nullopt);
+        EXPECT_NO_THROW(view->release({ grains, grains + 1000 }));
+        view->bind(7, Yantra::Granular::ScatterQuantity::SPACED);
+        EXPECT_EQ(view->bound(7), std::nullopt) << "an axis that is not one is not bound";
+    }
+
+    TEST_F(GrainViewTest, AMeasureAxisMovesByOffsetAndNothingIsWrittenToTheGrain)
+    {
+        using Yantra::Granular::ScatterQuantity;
+        ASSERT_TRUE(measured());
+        const auto before = *view->spot(4);
+
+        ASSERT_TRUE(view->move(4, { -0.25F, before.y, before.z }));
+
+        EXPECT_NEAR(view->spot(4)->x, -0.25F, 1e-5F);
+        EXPECT_NEAR(view->spot(4)->y, before.y, 1e-5F);
+        for (const auto quantity : { ScatterQuantity::SPACED, ScatterQuantity::SPLICED, ScatterQuantity::SPREAD,
+                 ScatterQuantity::TRAILED, ScatterQuantity::SHAPED, ScatterQuantity::WEIGHED }) {
+            EXPECT_EQ(own(4, quantity), std::nullopt) << "moving from a measure's place changes no sound";
+        }
+    }
+
+    TEST_F(GrainViewTest, AGrainHandedOverKeepsItsPlaceWhateverTheMeasureNowSaysAndReleaseGivesItBack)
+    {
+        ASSERT_TRUE(measured());
+        const auto first = *view->spot(5);
+        ASSERT_TRUE(view->move(5, { 0.6F, first.y, first.z }, true));
+        EXPECT_NEAR(view->spot(5)->x, 0.6F, 1e-5F);
+
+        view->browse()->measures[0].by = Yantra::MeasuredBy::ENERGY;
+        view->browse()->measures[0].energy = Yantra::EnergyMethod::ZERO_CROSSING;
+        for (int tries = 0; tries < 100; ++tries) {
+            tick(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        ASSERT_TRUE(view->spot(5).has_value());
+        EXPECT_NEAR(view->spot(5)->x, 0.6F, 1e-5F) << "the measure no longer places it";
+
+        ASSERT_TRUE(view->move(5, { 0.1F, first.y, first.z }));
+        EXPECT_NEAR(view->spot(5)->x, 0.1F, 1e-5F);
+
+        view->release({ 5 });
+        EXPECT_NE(view->spot(5)->x, 0.1F) << "the measure places it again";
+    }
+
+    TEST_F(GrainViewTest, ReleasingGrainsLetsGoOfTheValuesTheyOwnForTheBoundQuantitiesAndOfNoOthers)
+    {
+        using Yantra::Granular::ScatterQuantity;
+        ASSERT_TRUE(measured());
+        view->bind(0, ScatterQuantity::SPACED);
+        ASSERT_TRUE(view->move(2, { 0.2F, 0.0F, 0.0F }));
+        (*view->grains())[2].set(Yantra::Granular::own_value(ScatterQuantity::TRAILED), 0.3);
+        ASSERT_TRUE(own(2, ScatterQuantity::SPACED).has_value());
+
+        view->release({ 2 });
+
+        const auto spacing = own(2, ScatterQuantity::SPACED);
+        EXPECT_TRUE(!spacing || !std::isfinite(*spacing)) << "what the scatter reads as no value";
+        EXPECT_NEAR(*own(2, ScatterQuantity::TRAILED), 0.3, 1e-12) << "a quantity no axis is bound to is left as it was";
+    }
+
+    TEST_F(GrainViewTest, TheStageBindsAngleToThePlaceRoundTheOutputsAndDistanceToWeightAndGivesTheBindingsBack)
+    {
+        using Yantra::Granular::ScatterQuantity;
+        ASSERT_TRUE(measured());
+        view->bind(0, ScatterQuantity::SHAPED);
+        view->as_stage(true);
+        EXPECT_TRUE(view->staged());
+        EXPECT_EQ(view->bound(0), ScatterQuantity::SPREAD);
+        EXPECT_EQ(view->bound(1), ScatterQuantity::WEIGHED);
+        EXPECT_EQ(view->bound(2), ScatterQuantity::SPACED);
+
+        ASSERT_TRUE(view->move(6, { 0.0F, 0.5F, 0.0F }));
+
+        EXPECT_NEAR(*own(6, ScatterQuantity::WEIGHED), 1.0, 1e-6) << "half way out is the weight 1";
+        EXPECT_NEAR(*own(6, ScatterQuantity::SPREAD), 0.25, 1e-6) << "straight up is a quarter of the way round the outputs";
+        EXPECT_NEAR(view->spot(6)->x, 0.0F, 1e-5F);
+        EXPECT_NEAR(view->spot(6)->y, 0.5F, 1e-5F);
+
+        view->as_stage(false);
+        EXPECT_FALSE(view->staged());
+        EXPECT_EQ(view->bound(0), ScatterQuantity::SHAPED) << "the binding it had before";
+    }
+
+    TEST_F(GrainViewTest, AnAngleOnTheStageIsAPlaceFromNothingUpToButNotIncludingOneWholeTurn)
+    {
+        using Yantra::Granular::ScatterQuantity;
+        ASSERT_TRUE(measured());
+        view->as_stage(true);
+
+        ASSERT_TRUE(view->move(0, { -0.5F, 0.0F, 0.0F }));
+        EXPECT_NEAR(*own(0, ScatterQuantity::SPREAD), 0.5, 1e-6);
+        ASSERT_TRUE(view->move(0, { 0.0F, -0.5F, 0.0F }));
+        EXPECT_NEAR(*own(0, ScatterQuantity::SPREAD), 0.75, 1e-6) << "below is three quarters round, not a negative turn";
+        ASSERT_TRUE(view->move(0, { 0.0F, 0.0F, 0.0F }));
+        EXPECT_NEAR(*own(0, ScatterQuantity::WEIGHED), 0.0, 1e-9);
+        EXPECT_GE(*own(0, ScatterQuantity::SPREAD), 0.0);
+        EXPECT_LT(*own(0, ScatterQuantity::SPREAD), 1.0);
     }
 
     TEST_F(GrainViewTest, LettingGoOfAViewOnASurfaceOfYoursLeavesTheSurfaceOpenAndItsElementsGone)
