@@ -2,9 +2,11 @@
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Yantra/Sorters/RegionSelector.hpp"
+#include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/View/ConfigView.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/ContourTransformer.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/GrainNotes.hpp"
+#include "MayaFlux/Yantra/Workflows/Granular/GrainOperations.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/GrainSorter.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/ScatterTransformer.hpp"
 
@@ -46,6 +48,18 @@ namespace {
         const auto* value = value_of(tree, key);
         const auto* note = value ? value->facets.get<Yantra::Common::ConfigNote>() : nullptr;
         return note ? note->text : std::string {};
+    }
+
+    /** The settings tree of a registered class as the library makes it, empty when there is no such class. */
+    AccessorTree made_by_library(std::string_view name)
+    {
+        static const auto registry = [] {
+            auto filled = Yantra::make_default_registry();
+            Yantra::Granular::add_operations(filled);
+            return filled;
+        }();
+        const auto found = std::ranges::find(registry.entries(), name, &Yantra::OperationRegistry::Entry::name);
+        return found == registry.entries().end() ? AccessorTree {} : found->make().second;
     }
 
     TEST(GrainNotesTest, ASettingOfTheScatterIsExplainedWhereverItLiesInTheTree)
@@ -125,6 +139,34 @@ namespace {
         Yantra::Granular::explain(tree);
         EXPECT_EQ(noted_values(tree), once);
         EXPECT_EQ(note_of(tree, FacetMember<&Yantra::Granular::ScatterTransformerConfig::outputs>::id()), note);
+        EXPECT_GT(once, 0U);
+    }
+
+    TEST(GrainNotesTest, TheSettingsOfAnOperationTheLibraryRegisteredAreExplainedWhereverItLiesInTheTree)
+    {
+        for (const char* name : { "ScatterTransformer", "ContourTransformer", "GrainSorter", "RegionSelector" }) {
+            auto tree = made_by_library(name);
+            ASSERT_FALSE(tree.values.empty() && tree.trees.empty()) << name;
+            EXPECT_EQ(noted_values(tree), 0U) << name;
+
+            Yantra::Granular::explain(tree);
+
+            EXPECT_GT(noted_values(tree), 0U) << name;
+            size_t below = 0;
+            for (const auto& config : tree.trees) {
+                below += noted_values(config);
+            }
+            EXPECT_GT(below, 0U) << name << ": the settings lie in the trees below";
+        }
+    }
+
+    TEST(GrainNotesTest, ExplainingATreeTheLibraryMadeTwiceChangesNothing)
+    {
+        auto tree = made_by_library("ScatterTransformer");
+        Yantra::Granular::explain(tree);
+        const size_t once = noted_values(tree);
+        Yantra::Granular::explain(tree);
+        EXPECT_EQ(noted_values(tree), once);
         EXPECT_GT(once, 0U);
     }
 

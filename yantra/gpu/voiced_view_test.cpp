@@ -17,6 +17,7 @@
 #include "MayaFlux/Yantra/Workflows/Common/View/RegionView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/Audio/StackView.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/GrainNotes.hpp"
+#include "MayaFlux/Yantra/Workflows/Granular/GrainOperations.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/GrainView.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/ScatterTransformer.hpp"
 #include "MayaFlux/Yantra/Workflows/Voiced/VoicedWorkflow.hpp"
@@ -2603,7 +2604,7 @@ namespace {
     TEST_F(VoicedViewTest, GranularExplainsTheSettingsOfTheOperationsItAddsAndLeavesOthersAlone)
     {
         auto registry = Yantra::make_default_registry();
-        registry.add<Yantra::Granular::ScatterTransformer>();
+        Yantra::Granular::add_operations(registry);
         Yantra::Voiced::VoicedOptions options;
         options.pitch_weights = "data/tensors/none/missing.pt";
         options.operations = std::make_shared<const Yantra::OperationRegistry>(std::move(registry));
