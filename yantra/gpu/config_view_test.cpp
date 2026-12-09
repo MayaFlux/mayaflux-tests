@@ -2,6 +2,8 @@
 #include "../../support/test_metadata.hpp"
 
 #include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Forma/Internal/TextSlice.hpp"
+#include "MayaFlux/Portal/Text/TextRun.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 #include "MayaFlux/Transitive/Facet/AccessorSources.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
@@ -290,6 +292,249 @@ namespace {
         reveal("use_cubic");
         EXPECT_TRUE(view->area("row use_cubic")) << "the list is laid out again with them";
     }
+
+    class ConfigNoteTest : public FormaRigTest {
+    protected:
+        static constexpr uint32_t k_note_wide = 1200;
+        static constexpr uint32_t k_note_tall = 900;
+
+        void SetUp() override
+        {
+            FormaRigTest::SetUp();
+            if (IsSkipped())
+                return;
+            target = Portal::Graphics::get_texture_manager().create_image_target({ .width = k_note_wide, .height = k_note_tall });
+            ASSERT_NE(target, nullptr);
+            surface = std::make_unique<Portal::Forma::Surface>(
+                Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }));
+        }
+
+        void TearDown() override
+        {
+            if (view)
+                view->clear();
+            view.reset();
+            surface.reset();
+            target.reset();
+            FormaRigTest::TearDown();
+        }
+
+        void show(const std::string& note)
+        {
+            auto level = accessor<double>([]() -> std::optional<double> { return 0.5; }, [](const double&) { }, "documented");
+            level.facets.set(Yantra::Common::ConfigNote { .text = note });
+            AccessorTree tree { .name = "notes" };
+            tree.add(std::move(level));
+            tree.add(accessor<double>([]() -> std::optional<double> { return 0.25; }, [](const double&) { }, "plain"));
+            view = std::make_shared<ConfigView>(*surface, std::move(tree));
+            view->build(box());
+            step();
+        }
+
+        void step()
+        {
+            for (int i = 0; i < 3; ++i) {
+                frames.tick(1);
+                view->follow();
+            }
+        }
+
+        static std::pair<double, double> pixel(glm::vec2 at)
+        {
+            return { (at.x + 1.0) * 0.5 * k_note_wide, (1.0 - at.y) * 0.5 * k_note_tall };
+        }
+
+        void move_to(glm::vec2 ndc)
+        {
+            const auto at = pixel(ndc);
+            surface->ctx().feed_move(at.first, at.second);
+            step();
+        }
+
+        /** The text lines of the surface that belong to a note, top first. */
+        [[nodiscard]] std::vector<std::pair<std::string, Kinesis::AABB2D>> lines_of(const std::string& note) const
+        {
+            std::vector<std::pair<std::string, Kinesis::AABB2D>> out;
+            for (const auto& one : surface->layer().elements()) {
+                if (!one.text_slice || !one.bounds_hint) {
+                    continue;
+                }
+                const std::string text = one.text_slice->run().text();
+                if (text.size() >= 4 && note.find(text) != std::string::npos) {
+                    out.emplace_back(text, *one.bounds_hint);
+                }
+            }
+            std::ranges::sort(out, [](const auto& a, const auto& b) { return a.second.max.y > b.second.max.y; });
+            return out;
+        }
+
+        [[nodiscard]] static std::string joined(const std::vector<std::pair<std::string, Kinesis::AABB2D>>& lines)
+        {
+            std::string out;
+            for (const auto& line : lines) {
+                out += (out.empty() ? "" : " ") + line.first;
+            }
+            return out;
+        }
+
+        static Kinesis::AABB2D box() { return { .min = { -0.98F, -0.98F }, .max = { 0.98F, 0.98F } }; }
+
+        std::shared_ptr<Portal::Graphics::ImageTarget> target;
+        std::unique_ptr<Portal::Forma::Surface> surface;
+        std::shared_ptr<ConfigView> view;
+    };
+
+    const std::string k_note = "Length of each grain. Changing it cuts the source again. hear and follow play grains this long, and a note is wrapped to the width of the stage it is shown on.";
+
+    TEST_F(ConfigNoteTest, ASelectedRowShowsItsNoteInLinesThatStayInTheStageAndAPlainRowShowsNone)
+    {
+        show(k_note);
+        EXPECT_TRUE(lines_of(k_note).empty()) << "nothing is shown until a row is selected or pointed at";
+
+        view->select("documented");
+        step();
+        const auto lines = lines_of(k_note);
+        ASSERT_GT(lines.size(), 1U);
+        EXPECT_EQ(joined(lines), k_note);
+        const float stage_left = box().min.x + box().width() * 0.55F;
+        for (const auto& line : lines) {
+            EXPECT_GE(line.second.min.x, stage_left - 1e-3F) << line.first;
+            EXPECT_LE(line.second.max.x, box().max.x + 1e-3F) << line.first;
+        }
+
+        view->select("plain");
+        step();
+        EXPECT_TRUE(lines_of(k_note).empty()) << "a value without a note shows no note, and the last one is gone";
+    }
+
+    TEST_F(ConfigNoteTest, ANoteTooLongForTheStageIsCutAndEndsInTwoDots)
+    {
+        std::string long_note;
+        for (int i = 0; i < 300; ++i) {
+            long_note += "word ";
+        }
+        long_note.pop_back();
+        show(long_note);
+        view->select("documented");
+        step();
+
+        std::vector<std::string> shown;
+        for (const auto& one : surface->layer().elements()) {
+            if (one.text_slice && one.text_slice->run().text().rfind("word", 0) == 0) {
+                shown.push_back(one.text_slice->run().text());
+            }
+        }
+        ASSERT_FALSE(shown.empty());
+        EXPECT_LE(shown.size(), 8U);
+        const bool cut = std::ranges::any_of(shown, [](const std::string& line) { return line.ends_with(".."); });
+        EXPECT_TRUE(cut);
+    }
+
+    TEST_F(ConfigNoteTest, PointingAtARowShowsItsNoteBelowItAndLeavingOrLayingOutAgainTakesItDown)
+    {
+        show(k_note);
+        const auto row = view->area("row documented");
+        ASSERT_TRUE(row);
+
+        move_to(row->center());
+        const auto lines = lines_of(k_note);
+        ASSERT_FALSE(lines.empty());
+        for (const auto& line : lines) {
+            EXPECT_LT(line.second.max.y, row->min.y + 1e-4F) << "the note stands below its row: " << line.first;
+        }
+
+        move_to({ -0.99F, 0.99F });
+        EXPECT_TRUE(lines_of(k_note).empty()) << "leaving the row takes it down";
+
+        move_to(row->center());
+        ASSERT_FALSE(lines_of(k_note).empty());
+        view->clear();
+        EXPECT_TRUE(lines_of(k_note).empty()) << "clearing the view takes the box with it";
+    }
+
+    TEST_F(ConfigNoteTest, PointingAtARowWithoutANoteShowsNothingAndMovingBetweenRowsShowsOnlyTheRowUnderThePointer)
+    {
+        show(k_note);
+        const auto plain = view->area("row plain");
+        const auto documented = view->area("row documented");
+        ASSERT_TRUE(plain);
+        ASSERT_TRUE(documented);
+
+        move_to(plain->center());
+        EXPECT_TRUE(lines_of(k_note).empty());
+
+        move_to(documented->center());
+        EXPECT_FALSE(lines_of(k_note).empty());
+        move_to(plain->center());
+        EXPECT_TRUE(lines_of(k_note).empty()) << "moving onto a row with no note takes the other down";
+    }
+
+    class ViewWrappedTest : public FormaRigTest {
+    protected:
+        static Yantra::Common::View::Metrics wide_metrics()
+        {
+            Yantra::Common::View::Metrics metrics;
+            metrics.pixel = { 0.002F, 0.002F };
+            return metrics;
+        }
+    };
+
+    TEST_F(ViewWrappedTest, EveryLineFitsAndTheWordsComeBackInOrder)
+    {
+        const auto metrics = wide_metrics();
+        const std::string text = "Length of each grain. Changing it cuts the source again. hear and follow play grains this long.";
+        const float width = metrics.width_of("Changing it cuts the source");
+
+        const auto lines = Yantra::Common::View::wrapped(metrics, text, width, 100);
+
+        ASSERT_GT(lines.size(), 1U);
+        std::string joined;
+        for (size_t i = 0; i < lines.size(); ++i) {
+            EXPECT_LE(metrics.width_of(lines[i]), width) << lines[i];
+            joined += (i ? " " : "") + lines[i];
+        }
+        EXPECT_EQ(joined, text);
+    }
+
+    TEST_F(ViewWrappedTest, MoreLinesThanAskedForAreCutAndTheLastEndsInTwoDots)
+    {
+        const auto metrics = wide_metrics();
+        std::string text;
+        for (int i = 0; i < 200; ++i) {
+            text += "word ";
+        }
+
+        const auto lines = Yantra::Common::View::wrapped(metrics, text, metrics.width_of("word word word"), 3);
+
+        ASSERT_EQ(lines.size(), 3U);
+        EXPECT_EQ(lines.back().substr(lines.back().size() - 2), "..");
+        EXPECT_NE(lines.front().substr(lines.front().size() - 2), "..");
+    }
+
+    TEST_F(ViewWrappedTest, TextThatFitsIsNotMarkedAsCutAndNothingIsAskedForNothing)
+    {
+        const auto metrics = wide_metrics();
+        const auto lines = Yantra::Common::View::wrapped(metrics, "two words", 10.0F, 5);
+        ASSERT_EQ(lines.size(), 1U);
+        EXPECT_EQ(lines.front(), "two words");
+
+        EXPECT_TRUE(Yantra::Common::View::wrapped(metrics, "two words", 10.0F, 0).empty());
+        EXPECT_TRUE(Yantra::Common::View::wrapped(metrics, "", 10.0F, 5).empty());
+    }
+
+    TEST_F(ViewWrappedTest, AWordWiderThanTheRoomIsKeptWholeAndAWidthOfNothingGivesAWordALine)
+    {
+        const auto metrics = wide_metrics();
+        const std::string longest = "supercalifragilisticexpialidocious";
+
+        const auto lines = Yantra::Common::View::wrapped(metrics, "a " + longest + " b", metrics.width_of("a b"), 10);
+        ASSERT_EQ(lines.size(), 3U);
+        EXPECT_EQ(lines[1], longest);
+
+        const auto narrow = Yantra::Common::View::wrapped(metrics, "ab cd ef", 0.0F, 10);
+        EXPECT_EQ(narrow.size(), 3U);
+    }
+
 
 } // namespace
 } // namespace MayaFlux::Test

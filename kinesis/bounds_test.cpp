@@ -632,4 +632,108 @@ TEST(ProjectedBoxTest, AViewThatProjectsNothingCoversNothing)
     EXPECT_FALSE(Kinesis::projected_box(AABB3D { .min = glm::vec3(-1.F), .max = glm::vec3(1.F) }, flat));
 }
 
+// =============================================================================
+// shifted_into and place_within
+// =============================================================================
+
+class PlaceWithinTest : public ::testing::Test {
+protected:
+    const AABB2D anchor { .min = { 0.F, 0.F }, .max = { 2.F, 1.F } };
+    const AABB2D room { .min = { -5.F, -5.F }, .max = { 5.F, 5.F } };
+
+    static bool lies_inside(const AABB2D& box, const AABB2D& within)
+    {
+        return box.min.x >= within.min.x - 1e-5F && box.max.x <= within.max.x + 1e-5F
+            && box.min.y >= within.min.y - 1e-5F && box.max.y <= within.max.y + 1e-5F;
+    }
+};
+
+TEST_F(PlaceWithinTest, AShiftLeavesABoxThatIsAlreadyInsideWhereItIs)
+{
+    const AABB2D box { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    expect_near(Kinesis::shifted_into(box, room), box);
+}
+
+TEST_F(PlaceWithinTest, AShiftMovesABoxPastAnyEdgeBackByExactlyWhatPassedIt)
+{
+    const AABB2D within { .min = { 0.F, 0.F }, .max = { 4.F, 4.F } };
+    expect_near(Kinesis::shifted_into({ .min = { 3.F, 1.F }, .max = { 5.F, 2.F } }, within),
+        AABB2D { .min = { 2.F, 1.F }, .max = { 4.F, 2.F } });
+    expect_near(Kinesis::shifted_into({ .min = { -1.F, 1.F }, .max = { 1.F, 2.F } }, within),
+        AABB2D { .min = { 0.F, 1.F }, .max = { 2.F, 2.F } });
+    expect_near(Kinesis::shifted_into({ .min = { 1.F, 3.5F }, .max = { 2.F, 4.5F } }, within),
+        AABB2D { .min = { 1.F, 3.F }, .max = { 2.F, 4.F } });
+    expect_near(Kinesis::shifted_into({ .min = { 1.F, -0.5F }, .max = { 2.F, 0.5F } }, within),
+        AABB2D { .min = { 1.F, 0.F }, .max = { 2.F, 1.F } });
+}
+
+TEST_F(PlaceWithinTest, AShiftCentresABoxLargerThanTheRoomOnTheAxisItOverflows)
+{
+    const AABB2D within { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    expect_near(Kinesis::shifted_into({ .min = { 0.F, 0.F }, .max = { 4.F, 1.F } }, within),
+        AABB2D { .min = { -2.F, 0.F }, .max = { 2.F, 1.F } });
+}
+
+TEST_F(PlaceWithinTest, AShiftBringsAPointOffAnEdgeToIt)
+{
+    const AABB2D within { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    expect_near(Kinesis::shifted_into({ .min = { 3.F, -4.F }, .max = { 3.F, -4.F } }, within),
+        AABB2D { .min = { 1.F, -1.F }, .max = { 1.F, -1.F } });
+}
+
+TEST_F(PlaceWithinTest, ARegionWithRoomOnTheAskedSideIsPlacedAsPlaceDoes)
+{
+    expect_near(Kinesis::place_within(anchor, Side::Below, 1.F, 0.5F, room, 0.1F, Align::Start),
+        Kinesis::place(anchor, Side::Below, 1.F, 0.5F, 0.1F, Align::Start));
+}
+
+TEST_F(PlaceWithinTest, ARegionWithNoRoomBelowStandsAboveAndOneWithNoRoomToTheLeftStandsToTheRight)
+{
+    const AABB2D low { .min = { -5.F, -0.3F }, .max = { 5.F, 5.F } };
+    expect_near(Kinesis::place_within(anchor, Side::Below, 1.F, 0.5F, low, 0.1F, Align::Start),
+        Kinesis::place(anchor, Side::Above, 1.F, 0.5F, 0.1F, Align::Start));
+
+    const AABB2D right { .min = { -0.5F, -5.F }, .max = { 5.F, 5.F } };
+    expect_near(Kinesis::place_within(anchor, Side::Left, 1.F, 0.5F, right, 0.1F),
+        Kinesis::place(anchor, Side::Right, 1.F, 0.5F, 0.1F));
+}
+
+TEST_F(PlaceWithinTest, WithRoomOnNeitherSideTheRegionKeepsTheAskedSideAndIsMovedInside)
+{
+    const AABB2D tight { .min = { -5.F, -0.3F }, .max = { 5.F, 1.2F } };
+    const AABB2D placed = Kinesis::place_within(anchor, Side::Below, 1.F, 0.5F, tight, 0.1F, Align::Start);
+
+    EXPECT_TRUE(lies_inside(placed, tight));
+    EXPECT_NEAR(placed.height(), 0.5F, 1e-5F);
+    EXPECT_NEAR(placed.min.y, -0.3F, 1e-5F);
+}
+
+TEST_F(PlaceWithinTest, ARegionPastTheEdgeAcrossItsAxisIsMovedBackAlongIt)
+{
+    const AABB2D near_edge { .min = { 4.F, 0.F }, .max = { 4.8F, 1.F } };
+    expect_near(Kinesis::place_within(near_edge, Side::Below, 2.F, 0.5F, room, 0.F, Align::Start),
+        AABB2D { .min = { 3.F, -0.5F }, .max = { 5.F, 0.F } });
+}
+
+TEST_F(PlaceWithinTest, OverIsOnlyShifted)
+{
+    const AABB2D within { .min = { 1.F, 0.F }, .max = { 3.F, 1.F } };
+    expect_near(Kinesis::place_within(anchor, Side::Over, 1.F, 1.F, within),
+        AABB2D { .min = { 1.F, 0.F }, .max = { 2.F, 1.F } });
+}
+
+TEST_F(PlaceWithinTest, AnAnchorEntirelyOutsideTheRoomStillGetsARegionInsideIt)
+{
+    const AABB2D within { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    const AABB2D far_off { .min = { 10.F, 10.F }, .max = { 11.F, 11.F } };
+
+    for (const Side side : { Side::Right, Side::Left, Side::Above, Side::Below, Side::Over }) {
+        const AABB2D placed = Kinesis::place_within(far_off, side, 0.5F, 0.5F, within, 0.1F);
+        EXPECT_TRUE(lies_inside(placed, within)) << static_cast<int>(side);
+        EXPECT_NEAR(placed.width(), 0.5F, 1e-5F);
+        EXPECT_NEAR(placed.height(), 0.5F, 1e-5F);
+    }
+}
+
+
 }

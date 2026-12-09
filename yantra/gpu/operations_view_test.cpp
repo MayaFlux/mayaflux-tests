@@ -4,6 +4,8 @@
 
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Forma/Internal/TextSlice.hpp"
+#include "MayaFlux/Portal/Text/TextRun.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/PitchAnalyzer.hpp"
@@ -690,6 +692,44 @@ namespace {
         auto [container, grains] = grains_over(ramp_samples(1000), {});
 
         EXPECT_THROW(static_cast<void>(view->run(std::any(Yantra::SegmentIO { grains, container }))), std::runtime_error);
+    }
+
+    TEST_F(OperationsViewTest, PointingAtAnOfferSaysWhatItTakesAndGivesAndLeavingItSaysNothing)
+    {
+        const auto offered = view->offered();
+        const auto found = std::ranges::find(offered, "EnergyAnalyzer");
+        ASSERT_NE(found, offered.end());
+        const auto part = "offer " + std::to_string(found - offered.begin());
+
+        click("add");
+        if (!view->area(part)) {
+            reveal("category Analyzer");
+            click("category Analyzer");
+        }
+        reveal(part);
+        const auto offer = view->area(part);
+        ASSERT_TRUE(offer);
+
+        const auto says = [this] {
+            std::vector<std::string> out;
+            for (const auto& one : surface->layer().elements()) {
+                if (one.text_slice && one.text_slice->run().text().starts_with("EnergyAnalyzer takes")) {
+                    out.push_back(one.text_slice->run().text());
+                }
+            }
+            return out;
+        };
+        EXPECT_TRUE(says().empty());
+
+        const auto at = pixel(offer->center());
+        surface->ctx().feed_move(at.first, at.second);
+        step();
+        EXPECT_EQ(says().size(), 1U) << "the offer says what it takes, and what it gives follows in the lines beneath";
+
+        const auto away = pixel({ -0.99F, 0.99F });
+        surface->ctx().feed_move(away.first, away.second);
+        step();
+        EXPECT_TRUE(says().empty());
     }
 
 } // namespace

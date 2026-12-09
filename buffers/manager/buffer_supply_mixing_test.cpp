@@ -7,6 +7,7 @@
 #include "MayaFlux/Buffers/Managers/BufferSupplyMixing.hpp"
 #include "MayaFlux/Buffers/Managers/TokenUnitManager.hpp"
 #include "MayaFlux/Buffers/Root/MixProcessor.hpp"
+#include "MayaFlux/Vruta/ChronUtils.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -262,7 +263,7 @@ TEST_F(BufferSupplyMixingTest, ARouteWithNoFadeTakesOneBlock)
 
     const auto& state = source->get_routing_state();
     EXPECT_EQ(state.phase, RoutingState::COMPLETED);
-    EXPECT_NEAR(state.seconds * static_cast<double>(Buffers::s_registered_sample_rate), static_cast<double>(state.block), 1e-6);
+    EXPECT_NEAR(state.seconds * static_cast<double>(Vruta::s_registered_sample_rate), static_cast<double>(state.block), 1e-6);
 }
 
 TEST_F(BufferSupplyMixingTest, RoutingRampsTheTargetLevelAcrossEachBlock)
@@ -330,7 +331,7 @@ TEST_F(BufferSupplyMixingTest, ABufferOnlySuppliedPansBetweenChannelsAndIsOwnedB
     access->ensure_audio_channels(Buffers::AUDIO_BACKEND, 2);
     auto source = make_source(1.0);
     ASSERT_TRUE(mixing->supply_audio_buffer_to(source, Buffers::AUDIO_BACKEND, 0, 1.0, true));
-    const double seconds = 2.0 * static_cast<double>(root(0)->get_num_samples()) / static_cast<double>(Buffers::s_registered_sample_rate);
+    const double seconds = 2.0 * static_cast<double>(root(0)->get_num_samples()) / static_cast<double>(Vruta::s_registered_sample_rate);
 
     mixing->route_buffer_to_channels(source,
         { { 0, Kinesis::TimeMap { .fn = [seconds](const double& t) { return 1.0 - std::min(t / seconds, 1.0); } } },

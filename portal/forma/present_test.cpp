@@ -623,4 +623,123 @@ TEST_F(FormaDrawingTest, ATableMakesOnlyItsRowsAndTheWheelStopsAtTheLastRecord)
     view->close();
 }
 
+// =============================================================================
+// hovered
+// =============================================================================
+
+TEST_F(FormaPresentTest, HoveredIsGivenTheAccessorOnEnteringItsLabelAndNullOnLeavingItInOrder)
+{
+    auto first_cell = std::make_shared<PresentCell>();
+    auto second_cell = std::make_shared<PresentCell>();
+    std::vector<const Accessor*> told;
+    std::vector<Kinesis::AABB2D> where;
+
+    Forma::PresentOptions options;
+    options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    options.row_pixels = 30.F;
+    options.hovered = [&](const Accessor* value, const Kinesis::AABB2D& box) {
+        told.push_back(value);
+        where.push_back(box);
+    };
+    auto view = Forma::present(AccessorTree { .name = "root", .values = { watched(first_cell, "one"), watched(second_cell, "two") } },
+        *surface, std::move(options));
+    frames.tick(2);
+
+    const Accessor& one = view->tree().values[0];
+    const Accessor& two = view->tree().values[1];
+    const auto one_box = *element(*view->row(one))->bounds_hint;
+    const auto two_box = *element(*view->row(two))->bounds_hint;
+
+    window->move_to_ndc(one_box.center());
+    frames.tick(2);
+    window->move_to_ndc(two_box.center());
+    frames.tick(2);
+    window->move_to_ndc({ 0.9F, -0.9F });
+    frames.tick(2);
+
+    ASSERT_EQ(told.size(), 4U);
+    EXPECT_EQ(told[0], &one);
+    EXPECT_EQ(told[1], nullptr);
+    EXPECT_EQ(told[2], &two);
+    EXPECT_EQ(told[3], nullptr);
+    EXPECT_EQ(where[0].min, one_box.min);
+    EXPECT_EQ(where[0].max, one_box.max);
+    EXPECT_EQ(where[2].min, two_box.min);
+    view->close();
+}
+
+TEST_F(FormaPresentTest, LabelsTakeNoPointerEventsUnlessHoveredIsSet)
+{
+    auto cell = std::make_shared<PresentCell>();
+    auto plain = show_one(cell);
+    EXPECT_FALSE(element(*plain->row(first(plain)))->interactive);
+    plain->close();
+
+    Forma::PresentOptions options;
+    options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    options.row_pixels = 30.F;
+    options.hovered = [](const Accessor*, const Kinesis::AABB2D&) { };
+    auto watching = Forma::present(AccessorTree { .name = "root", .values = { watched(cell) } }, *surface, std::move(options));
+    frames.tick(2);
+    EXPECT_TRUE(element(*watching->row(first(watching)))->interactive);
+    watching->close();
+}
+
+TEST_F(FormaPresentTest, ClosingTheViewWhileARowIsHoveredLeavesItOnceAndNotAgain)
+{
+    auto cell = std::make_shared<PresentCell>();
+    int left = 0;
+    int entered = 0;
+
+    Forma::PresentOptions options;
+    options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    options.row_pixels = 30.F;
+    options.hovered = [&](const Accessor* value, const Kinesis::AABB2D&) { ++(value ? entered : left); };
+    auto view = Forma::present(AccessorTree { .name = "root", .values = { watched(cell) } }, *surface, std::move(options));
+    frames.tick(2);
+
+    window->move_to_ndc(element(*view->row(first(view)))->bounds_hint->center());
+    frames.tick(2);
+    ASSERT_EQ(entered, 1);
+    ASSERT_EQ(left, 0);
+
+    view->close();
+    view->close();
+    window->move_to_ndc({ 0.9F, -0.9F });
+    frames.tick(2);
+    EXPECT_EQ(entered, 1);
+    EXPECT_EQ(left, 1);
+}
+
+TEST_F(FormaPresentTest, ARowRebuiltAwayWhileHoveredIsLeftSoWhatWasShownForItCanBeTakenDown)
+{
+    auto config = std::make_shared<Core::GlobalInputConfig>();
+    config->hid.filters.resize(1);
+    std::vector<const Accessor*> told;
+
+    Forma::PresentOptions options;
+    options.area = { .min = { -1.F, -1.F }, .max = { 1.F, 1.F } };
+    options.row_pixels = 10.F;
+    options.open = [](const AccessorTree&, uint32_t) { return true; };
+    options.hovered = [&told](const Accessor* value, const Kinesis::AABB2D&) { told.push_back(value); };
+    auto view = Forma::present(members(config), *surface, options);
+    frames.tick(2);
+
+    const void* const filters = FacetMember<&Core::HIDBackendInfo::filters>::id();
+    const auto& record = view->tree().subtree(filters)->trees.front();
+    const auto row = view->row(record.values.front());
+    ASSERT_TRUE(row.has_value());
+    window->move_to_ndc(element(*row)->bounds_hint->center());
+    frames.tick(2);
+    ASSERT_FALSE(told.empty());
+    ASSERT_NE(told.back(), nullptr);
+
+    config->hid.filters.resize(2);
+    frames.tick(3);
+
+    EXPECT_EQ(told.back(), nullptr);
+    view->close();
+}
+
+
 }

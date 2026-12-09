@@ -18,8 +18,8 @@ namespace {
     using Yantra::ContainerGroupFeatureExtractor;
     using Yantra::GroupFeatureExtractor;
     using Yantra::StandardFeatureExtractor;
-    using Channels = Datum<std::vector<Kakshya::DataVariant>>;
     using Yantra::Datum;
+    using Channels = Datum<std::vector<Kakshya::DataVariant>>;
     using Yantra::ExtractionMethod;
     using Yantra::ExtractionScope;
     using Yantra::FeatureExtraction;

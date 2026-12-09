@@ -485,4 +485,90 @@ namespace {
         EXPECT_LT(cut.size(), 100U);
     }
 
+    // ------------------------------------------------------------------
+    // fit_lines
+    // ------------------------------------------------------------------
+
+    TEST_F(TypeSetterTest, FitLinesTakesWordsGreedilyAndEveryLineFitsItsWidth)
+    {
+        const auto wide = [this](const std::string& s) { return Portal::Text::x_at(s, *atlas, s.size()).x; };
+        const std::string text = "alpha beta gamma delta epsilon zeta eta theta";
+        const float width = wide("alpha beta gamma") + 1.F;
+
+        const auto lines = Portal::Text::fit_lines(text, *atlas, width);
+        ASSERT_GT(lines.size(), 1U);
+
+        std::string joined;
+        for (size_t i = 0; i < lines.size(); ++i) {
+            EXPECT_LE(wide(lines[i]), width) << lines[i];
+            joined += (i ? " " : "") + lines[i];
+            if (i + 1 < lines.size()) {
+                const std::string next_word = lines[i + 1].substr(0, lines[i + 1].find(' '));
+                EXPECT_GT(wide(lines[i] + " " + next_word), width) << lines[i];
+            }
+        }
+        EXPECT_EQ(joined, text);
+    }
+
+    TEST_F(TypeSetterTest, FitLinesKeepsAWordWiderThanTheWidthWholeAndAlone)
+    {
+        const auto wide = [this](const std::string& s) { return Portal::Text::x_at(s, *atlas, s.size()).x; };
+        const std::string long_word = "supercalifragilistic";
+        const auto lines = Portal::Text::fit_lines("a " + long_word + " b", *atlas, wide(long_word) - 1.F);
+
+        ASSERT_EQ(lines.size(), 3U);
+        EXPECT_EQ(lines[0], "a");
+        EXPECT_EQ(lines[1], long_word);
+        EXPECT_EQ(lines[2], "b");
+    }
+
+    TEST_F(TypeSetterTest, FitLinesEndsALineAtEveryNewlineAndKeepsBlankOnes)
+    {
+        const auto lines = Portal::Text::fit_lines("ab\n\ncd", *atlas, 10000.F);
+        ASSERT_EQ(lines.size(), 3U);
+        EXPECT_EQ(lines[0], "ab");
+        EXPECT_EQ(lines[1], "");
+        EXPECT_EQ(lines[2], "cd");
+    }
+
+    TEST_F(TypeSetterTest, FitLinesCountsRunsOfSpacesAsOneAndStartsAndEndsNoLineWithOne)
+    {
+        const auto lines = Portal::Text::fit_lines("  ab   cd  ", *atlas, 10000.F);
+        ASSERT_EQ(lines.size(), 1U);
+        EXPECT_EQ(lines[0], "ab cd");
+    }
+
+    TEST_F(TypeSetterTest, FitLinesGivesNoLinesForNothingAndOneWordALineWhereNothingFits)
+    {
+        EXPECT_TRUE(Portal::Text::fit_lines("", *atlas, 100.F).empty());
+
+        const auto lines = Portal::Text::fit_lines("ab cd ef", *atlas, 0.F);
+        ASSERT_EQ(lines.size(), 3U);
+        EXPECT_EQ(lines[0], "ab");
+        EXPECT_EQ(lines[1], "cd");
+        EXPECT_EQ(lines[2], "ef");
+    }
+
+    TEST_F(TypeSetterTest, FitLinesNeverSplitsAMultibyteWord)
+    {
+        const std::string word = "\xc3\xa9\xc3\xa9\xc3\xa9";
+        const auto lines = Portal::Text::fit_lines(word + " " + word, *atlas, 1.F);
+        ASSERT_EQ(lines.size(), 2U);
+        EXPECT_EQ(lines[0], word);
+        EXPECT_EQ(lines[1], word);
+    }
+
+    TEST_F(TypeSetterTest, FitLinesStaysInBoundsForAVeryLongText)
+    {
+        std::string text;
+        for (int i = 0; i < 20000; ++i) {
+            text += "word ";
+        }
+        const auto lines = Portal::Text::fit_lines(text, *atlas, 300.F);
+        ASSERT_GT(lines.size(), 1U);
+        for (const auto& line : lines) {
+            EXPECT_LE(Portal::Text::x_at(line, *atlas, line.size()).x, 300.F);
+        }
+    }
+
 } // namespace MayaFlux::Test
