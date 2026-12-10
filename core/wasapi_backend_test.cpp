@@ -200,7 +200,98 @@ namespace {
         EXPECT_FALSE(stream->is_open());
     }
 
-    MAYAFLUX_TEST_WITH(TEST, WasapiBackendTest, RestartsPausesAndResumesOutputStream, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::audio_output, ::MayaFlux::Test::Meta::Capability::wasapi>() }))
+    struct FirstCallbackProbe {
+        std::atomic<int64_t> first_ns { 0 };
+        std::atomic<uint32_t> calls { 0 };
+    };
+
+    std::function<int(void*, void*, unsigned int)> probing_callback(
+        const Core::GlobalStreamInfo& config,
+        std::shared_ptr<FirstCallbackProbe> probe)
+    {
+        return [&config, probe](void* output, void*, unsigned int frames) {
+            if (output && frames > 0) {
+                std::memset(output, 0,
+                    static_cast<std::size_t>(frames) * config.output.channels * sizeof(double));
+            }
+            int64_t unset = 0;
+            const auto now = std::chrono::steady_clock::now().time_since_epoch();
+            probe->first_ns.compare_exchange_strong(unset,
+                std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() + 1,
+                std::memory_order_acq_rel);
+            probe->calls.fetch_add(1, std::memory_order_release);
+            return 0;
+        };
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, WasapiBackendTest, EngineIsNotCalledBeforeTheDeviceHasConsumedData, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::audio_output, ::MayaFlux::Test::Meta::Capability::wasapi>() }))
+    {
+        Core::WasapiBackend backend;
+        auto devices = backend.create_device_manager();
+        ASSERT_NE(devices, nullptr);
+        if (devices->get_output_devices().empty())
+            GTEST_SKIP() << "WASAPI has no active render endpoint";
+
+        for (int cycle = 0; cycle < 3; ++cycle) {
+            auto config = output_config();
+            auto stream = backend.create_stream(devices->get_default_output_device(),
+                devices->get_default_input_device(), config, nullptr);
+            ASSERT_NE(stream, nullptr);
+
+            auto probe = std::make_shared<FirstCallbackProbe>();
+            stream->set_process_callback(probing_callback(config, probe));
+            stream->open();
+
+            const auto period = std::chrono::duration<double>(
+                static_cast<double>(config.buffer_size) / static_cast<double>(config.sample_rate));
+            const auto before = std::chrono::steady_clock::now();
+            stream->start();
+
+            ASSERT_TRUE(wasapi_backend_eventually([&] { return probe->calls.load(std::memory_order_acquire) >= 1; }))
+                << "cycle " << cycle;
+            const auto first = std::chrono::steady_clock::time_point(
+                std::chrono::nanoseconds(probe->first_ns.load(std::memory_order_acquire) - 1));
+
+            EXPECT_GE(first - before, period / 4)
+                << "cycle " << cycle << ": the engine ran " << std::chrono::duration<double, std::milli>(first - before).count()
+                << " ms after start(), before the device could have consumed a period";
+
+            stream->stop();
+            stream->close();
+        }
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, WasapiBackendTest, StartAfterStopFillsOnlyTheRoomTheDeviceBufferHas, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::audio_output, ::MayaFlux::Test::Meta::Capability::wasapi>() }))
+    {
+        Core::WasapiBackend backend;
+        auto devices = backend.create_device_manager();
+        ASSERT_NE(devices, nullptr);
+        if (devices->get_output_devices().empty())
+            GTEST_SKIP() << "WASAPI has no active render endpoint";
+
+        auto config = output_config();
+        auto stream = backend.create_stream(devices->get_default_output_device(),
+            devices->get_default_input_device(), config, nullptr);
+        ASSERT_NE(stream, nullptr);
+
+        auto probe = std::make_shared<FirstCallbackProbe>();
+        stream->set_process_callback(probing_callback(config, probe));
+        stream->open();
+
+        for (int round = 0; round < 5; ++round) {
+            const auto calls_before = probe->calls.load(std::memory_order_acquire);
+            ASSERT_NO_THROW(stream->start()) << "round " << round;
+            ASSERT_TRUE(wasapi_backend_eventually([&] {
+                return probe->calls.load(std::memory_order_acquire) >= calls_before + 2;
+            })) << "round " << round;
+            EXPECT_TRUE(stream->is_running());
+            stream->stop();
+            EXPECT_FALSE(stream->is_running());
+        }
+        stream->close();
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, WasapiBackendTest, RestartsPausesAndResumesOutputStream,(::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::audio_output, ::MayaFlux::Test::Meta::Capability::wasapi>() }))
     {
         Core::WasapiBackend backend;
         auto devices = backend.create_device_manager();
