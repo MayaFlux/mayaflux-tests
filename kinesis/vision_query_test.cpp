@@ -11,6 +11,7 @@ MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta:
 
 namespace MayaFlux::Test {
 
+using Kinesis::Vision::AppearanceTrackParams;
 using Kinesis::Vision::BoundingBox;
 using Kinesis::Vision::CannyParams;
 using Kinesis::Vision::ClassifyParams;
@@ -558,6 +559,63 @@ TEST(VisionQueryClassMaskTest, ASegmentationOtherThanAClassMaskLeavesTheModelLan
     EXPECT_FALSE(resolved[0].model.has_value());
     ASSERT_TRUE(resolved[1].model.has_value());
     EXPECT_FALSE(resolved[1].model->class_mask.has_value());
+}
+
+TEST(VisionQueryAppearanceTest, NamedPointsMakeOneTrackerLaneLastAndNoKeypointTracking)
+{
+    VisionQuery query;
+    query.intents = VisionIntent::TrackObjects | VisionIntent::EstimateMotion | VisionIntent::Classify;
+    query.track_objects = TrackObjectsParams { .appearance = AppearanceTrackParams { .points = { { 0.25F, 0.5F } } } };
+    query.estimate_motion = EstimateMotionParams {};
+    query.classify = ClassifyParams {};
+
+    const auto resolved = Kinesis::Vision::resolve(query);
+    ASSERT_EQ(resolved.size(), 3U);
+    EXPECT_EQ(ops_of(resolved[0].sequence), (std::vector<VisionOp> { VisionOp::RgbaToGray, VisionOp::OpticalFlowDense }));
+    ASSERT_TRUE(resolved[1].model.has_value());
+    EXPECT_TRUE(resolved[1].model->classify.has_value());
+    EXPECT_FALSE(resolved[1].model->track.has_value());
+    ASSERT_TRUE(resolved[2].model.has_value());
+    ASSERT_TRUE(resolved[2].model->track.has_value());
+    EXPECT_EQ(resolved[2].model->track->points.size(), 1U);
+    EXPECT_FALSE(resolved[2].model->classify.has_value());
+    EXPECT_TRUE(resolved[2].sequence.steps.empty());
+    for (const auto& lane : resolved)
+        EXPECT_FALSE(lane.seed_only);
+}
+
+TEST(VisionQueryAppearanceTest, NoPointsPutsAnUnreportedDetectionBeforeTheTrackerThatNamesIt)
+{
+    VisionQuery query;
+    query.intents = VisionIntent::TrackObjects | VisionIntent::DetectFeatures | VisionIntent::FindElements;
+    query.track_objects = TrackObjectsParams { .appearance = AppearanceTrackParams {} };
+    query.detect_features = DetectFeaturesParams {};
+    query.find_elements = FindElementsParams {};
+    query.find_elements->segmentation.space = SegmentationSpace::ClassMask;
+
+    const auto resolved = Kinesis::Vision::resolve(query);
+    ASSERT_EQ(resolved.size(), 5U);
+    const auto& tracker = resolved.back();
+    ASSERT_TRUE(tracker.model && tracker.model->track);
+    ASSERT_LT(tracker.seed_lane, resolved.size() - 1);
+    const auto& detection = resolved[tracker.seed_lane];
+    EXPECT_TRUE(detection.seed_only);
+    EXPECT_EQ(detection.seed_field, nullptr);
+    EXPECT_EQ(ops_of(detection.sequence),
+        (std::vector<VisionOp> { VisionOp::RgbaToGray, VisionOp::HarrisResponse, VisionOp::ExtractPeaks }));
+    EXPECT_EQ(std::ranges::count_if(resolved, [](const auto& lane) { return lane.seed_only; }), 1);
+}
+
+TEST(VisionQueryAppearanceTest, AppearanceUnderAnUnsetIntentResolvesToNothing)
+{
+    VisionQuery query;
+    query.intents = VisionIntent::DetectEdges;
+    query.track_objects = TrackObjectsParams { .appearance = AppearanceTrackParams {} };
+    query.detect_edges = DetectEdgesParams {};
+
+    const auto resolved = Kinesis::Vision::resolve(query);
+    ASSERT_EQ(resolved.size(), 1U);
+    EXPECT_FALSE(resolved[0].model.has_value());
 }
 
 } // namespace MayaFlux::Test

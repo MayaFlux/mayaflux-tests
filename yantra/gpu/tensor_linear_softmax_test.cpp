@@ -177,5 +177,57 @@ namespace {
         EXPECT_THROW(static_cast<void>(softmax_rows_stage(1, 4, 0)), std::invalid_argument);
     }
 
+    template <typename Fixture>
+    class TensorRowStatsGpuTest : public Fixture { };
+    TYPED_TEST_SUITE(TensorRowStatsGpuTest, HardwareOptions);
+
+    void expect_row_stats_agree(uint32_t outer, uint32_t extent, uint32_t inner, uint32_t seed)
+    {
+        Yantra::ShaderExecutionContext<> context(
+            Yantra::GpuComputeConfig { .shader_path = Yantra::TensorKernels::normalize_rows_shader, .workgroup_size = { Yantra::TensorKernels::normalize_rows_workgroup, 1, 1 }, .push_constant_size = sizeof(Yantra::TensorKernels::NormalizePC) },
+            std::vector<Yantra::GpuBufferBinding> {}, "RowStatsTest", true);
+        ASSERT_TRUE(context.ensure_gpu_ready());
+        constexpr auto type = GpuBufferBinding::ElementType::FLOAT32;
+        const size_t count = static_cast<size_t>(outer) * extent * inner;
+        const size_t rows = static_cast<size_t>(outer) * inner;
+        context.ensure_shared_buffer(0, first, count, type);
+        context.ensure_shared_buffer(0, second, 2 * rows, type);
+
+        const auto values = kernel_values(count, seed, 3.0F, 5.0F);
+        context.upload_shared_raw(0, first, reinterpret_cast<const uint8_t*>(values.data()), values.size() * sizeof(float));
+        context.record_stages({ Yantra::TensorKernels::normalize_stats_stage(
+            context.shared_buffer_address(0, first), context.shared_buffer_address(0, second), outer, extent, inner, 1.0e-5F) });
+        std::vector<float> got(2 * rows);
+        context.download_shared(0, second, got.data(), got.size() * sizeof(float));
+
+        for (uint32_t o = 0; o < outer; ++o) {
+            for (uint32_t i = 0; i < inner; ++i) {
+                const auto value = [&](uint32_t l) { return static_cast<double>(values[(static_cast<size_t>(o) * extent + l) * inner + i]); };
+                double mean = 0.0;
+                for (uint32_t l = 0; l < extent; ++l) {
+                    mean += value(l);
+                }
+                mean /= extent;
+                double square = 0.0;
+                for (uint32_t l = 0; l < extent; ++l) {
+                    square += (value(l) - mean) * (value(l) - mean);
+                }
+                const size_t row = static_cast<size_t>(o) * inner + i;
+                const double scale = 1.0 / std::sqrt(square / extent + 1.0e-5);
+                ASSERT_NEAR(got[2 * row], mean, 1.0e-5 * std::abs(mean)) << "mean of row " << row << " of extent " << extent;
+                ASSERT_NEAR(got[2 * row + 1], scale, 1.0e-3 * scale) << "scale of row " << row << " of extent " << extent;
+            }
+        }
+    }
+
+    TYPED_TEST(TensorRowStatsGpuTest, LongRowsAwayFromZeroKeepTheirMeanAndSpreadOnEitherSideOfTheWorkgroup)
+    {
+        using Yantra::TensorKernels::normalize_long_row;
+        expect_row_stats_agree(32, normalize_long_row, 1, 21);
+        expect_row_stats_agree(3, normalize_long_row + 255, 1, 22);
+        expect_row_stats_agree(2, 98304, 1, 23);
+        expect_row_stats_agree(2, 5001, 3, 24);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

@@ -41,7 +41,8 @@ enum class Capability : std::uint8_t {
     homebrew_paths,
     pseudo_terminal,
     swiftf0_weights,
-    dinov2_weights
+    dinov2_weights,
+    trackon_weights
 };
 
 template <Capability... Values>

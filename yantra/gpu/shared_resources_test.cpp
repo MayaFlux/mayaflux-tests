@@ -8,6 +8,7 @@
 #include "MayaFlux/Yantra/Executors/Audio/LaggedPair.hpp"
 #include "MayaFlux/Yantra/Executors/Audio/SegmentedReductionContext.hpp"
 #include "MayaFlux/Yantra/Executors/Audio/WordPairMap.hpp"
+#include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -258,6 +259,71 @@ namespace {
         EXPECT_THROW(elsewhere.context->import_shared(0, k_root_operand, slot, k_word), std::invalid_argument);
         auto narrow = make_pass(WordPairOp::Sqrt, recording);
         EXPECT_THROW(narrow.context->import_shared(0, k_root_operand, slot, GpuBufferBinding::ElementType::FLOAT32), std::invalid_argument);
+    }
+
+    std::unique_ptr<Yantra::ShaderExecutionContext<>> hand_over_context(bool compute_isolated, const std::shared_ptr<GpuDispatchRecorder>& recording)
+    {
+        auto context = std::make_unique<Yantra::ShaderExecutionContext<>>(
+            Yantra::GpuComputeConfig { .shader_path = Yantra::TensorKernels::map_shader, .workgroup_size = { Yantra::TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(Yantra::TensorKernels::MapPC) },
+            std::vector<GpuBufferBinding> {}, "HandOver", compute_isolated);
+        if (recording) {
+            context->set_recording(recording);
+        }
+        EXPECT_TRUE(context->ensure_gpu_ready());
+        return context;
+    }
+
+    TYPED_TEST(SharedResourcesGpuTest, ABufferHandedFromAGraphicsRecordingIsReadByAComputeOneRoundAfterRound)
+    {
+        using Yantra::TensorKernels::map_stage;
+        constexpr auto type = GpuBufferBinding::ElementType::FLOAT32;
+        constexpr uint32_t input = 0;
+        constexpr uint32_t output = 1;
+        constexpr uint32_t count = 200000;
+
+        const auto drawing = std::make_shared<GpuDispatchRecorder>(false);
+        const auto computing = std::make_shared<GpuDispatchRecorder>(true);
+        computing->set_host_consumed();
+        auto producer = hand_over_context(false, drawing);
+        auto consumer = hand_over_context(true, computing);
+        for (const auto binding : { input, output }) {
+            producer->ensure_shared_buffer(0, binding, count, type);
+            consumer->ensure_shared_buffer(0, binding, count, type);
+        }
+
+        for (uint32_t round = 0; round < 4; ++round) {
+            std::vector<float> values(count);
+            std::iota(values.begin(), values.end(), static_cast<float>(round) * 1000.0F);
+            producer->upload_shared_raw(0, input, reinterpret_cast<const uint8_t*>(values.data()), values.size() * sizeof(float));
+            producer->record_stages({ map_stage(producer->shared_buffer_address(0, input), producer->shared_buffer_address(0, output),
+                1, count, count, count, Yantra::TensorKernels::Activation::None, 2.0F, 0.0F) });
+            producer->hand_over_shared(0, output, *computing);
+
+            EXPECT_FALSE(drawing->is_open()) << "the hand over submits what the producer recorded";
+
+            consumer->record_stages({ map_stage(producer->shared_buffer_address(0, output), consumer->shared_buffer_address(0, output),
+                1, count, count, count, Yantra::TensorKernels::Activation::None, 1.0F, 1.0F) });
+            std::vector<float> got(count);
+            consumer->download_shared(0, output, got.data(), got.size() * sizeof(float));
+
+            size_t wrong = 0;
+            for (size_t i = 0; i < count; ++i) {
+                wrong += got[i] == 2.0F * values[i] + 1.0F ? 0 : 1;
+            }
+            EXPECT_EQ(wrong, 0U) << "round " << round;
+        }
+    }
+
+    TYPED_TEST(SharedResourcesGpuTest, AHandOverNeedsARecordingAndABufferThatExists)
+    {
+        const auto computing = std::make_shared<GpuDispatchRecorder>(true);
+        auto alone = hand_over_context(true, nullptr);
+        alone->ensure_shared_buffer(0, 0, 16, GpuBufferBinding::ElementType::FLOAT32);
+        EXPECT_THROW(alone->hand_over_shared(0, 0, *computing), std::logic_error);
+
+        auto recorded = hand_over_context(true, std::make_shared<GpuDispatchRecorder>(true));
+        EXPECT_THROW(recorded->hand_over_shared(0, 0, *computing), std::out_of_range);
+        EXPECT_FALSE(computing->is_open());
     }
 
     TYPED_TEST(SharedResourcesGpuTest, ABufferMadeBeforeTheRecordingIsAttachedCanStillBeImported)

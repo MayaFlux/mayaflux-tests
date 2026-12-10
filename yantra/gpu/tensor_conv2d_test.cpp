@@ -139,6 +139,9 @@ namespace {
     {
         expect_conv2d_agrees({ .c_in = 5, .c_out = 7, .kernel_h = 3, .kernel_w = 5, .stride = 2, .pad = 2, .dilation = 2 }, 2, 17, 23, true, 2);
         expect_conv2d_agrees({ .c_in = 2, .c_out = 3, .kernel_h = 1, .kernel_w = 1 }, 1, 9, 4, false, 3);
+        expect_conv2d_agrees({ .c_in = 5, .c_out = 70, .kernel_h = 3, .kernel_w = 5, .stride = 2, .pad = 2, .dilation = 2 }, 3, 17, 23, true, 7);
+        expect_conv2d_agrees({ .c_in = 7, .c_out = 16, .kernel_h = 3, .kernel_w = 3, .pad = 1, .activation = Activation::Gelu }, 1, 9, 13, false, 8);
+        expect_conv2d_agrees({ .c_in = 1, .c_out = 129, .kernel_h = 1, .kernel_w = 1 }, 2, 8, 8, true, 9);
     }
 
     TYPED_TEST(TensorConv2dGpuTest, GroupsAndDepthwiseKeepEachChannelInItsOwnGroup)
