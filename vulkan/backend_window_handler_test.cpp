@@ -115,6 +115,7 @@ namespace {
                 *point = presented;
             }
 
+            display->wait_present(presented);
             backend().wait_idle();
             commands.free_command_buffer(cmd);
             return true;
