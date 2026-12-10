@@ -39,7 +39,7 @@ namespace {
     {
         KV::VisionQuery query;
         query.intents = KV::VisionIntent::TrackObjects;
-        query.track_objects = KV::TrackObjectsParams { .appearance = KV::AppearanceTrackParams { .points = std::move(points) } };
+        query.track_objects = KV::TrackObjectsParams { .appearance = KV::AppearanceTrackParams { .points = std::move(points), .support_grid = 0 } };
         return query;
     }
 
@@ -67,6 +67,7 @@ namespace {
     KV::VisionQuery detected(uint32_t confirm_after)
     {
         auto query = appearance({});
+        query.track_objects->appearance->support_grid = KV::AppearanceTrackParams {}.support_grid;
         query.track_objects->peaks = { .threshold = 0.05F, .nms_radius = 24 };
         query.track_objects->appearance->confirm_after = confirm_after;
         return query;
@@ -93,6 +94,31 @@ TEST_F(TrackOnVisionLaneTest, TheLaneTracksAFrameImageAsTheTorchReadingDoesAndAp
         const auto analysis = analyzer.analyze_vision(clip_image(frame));
         EXPECT_FALSE(analysis.detect_features.has_value());
         TrackOn::expect_frame(tracks_of(analysis), want, frame);
+    }
+}
+
+TEST_F(TrackOnVisionLaneTest, ChangingTheSupportGridStartsAgainAndTheLaneFollowsTheReadingThatHasIt)
+{
+    const auto want = TrackOn::fixture("trackon2_reference_support.f32");
+    if (!TrackOn::present() || want.empty()) {
+        GTEST_SKIP() << "the Track-On2 weights or the reference fixture are not present";
+    }
+    VisionAnalyzer analyzer(analyzer_config(appearance(TrackOn::normalised_points(0, TrackOn::k_early))));
+    static_cast<void>(analyzer.analyze_vision(clip_image(0)));
+    static_cast<void>(analyzer.analyze_vision(clip_image(0)));
+
+    auto query = appearance(TrackOn::normalised_points(0, TrackOn::k_early));
+    query.track_objects->appearance->support_grid = 4;
+    analyzer.set_config(analyzer_config(query));
+    for (uint32_t frame = 0; frame < TrackOn::k_frames; ++frame) {
+        const auto tracks = tracks_of(analyzer.analyze_vision(clip_image(frame)));
+        ASSERT_EQ(tracks.size(), TrackOn::k_early) << frame;
+        for (size_t n = 0; n < tracks.size(); ++n) {
+            const float* row = want.data() + (static_cast<size_t>(frame) * TrackOn::k_early + n) * 3;
+            EXPECT_NEAR(tracks[n].position.x * TrackOn::k_width, row[0] * TrackOn::k_width, 0.25F) << frame << " " << n;
+            EXPECT_NEAR(tracks[n].position.y * TrackOn::k_height, row[1] * TrackOn::k_height, 0.25F) << frame << " " << n;
+            EXPECT_NEAR(1.0F - tracks[n].error, row[2], 0.05F) << frame << " " << n;
+        }
     }
 }
 

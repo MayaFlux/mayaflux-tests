@@ -18,6 +18,9 @@ a gray square hiding the first point in frame 3. The C++ test draws the same
 clip from the same formula. Six points are followed from frame 0 and a seventh
 joins at frame 2.
 
+trackon2_reference_support.f32 holds the first six points tracked again beside a
+4 by 4 grid of support points, for each frame and point as above.
+
 Writes trackon2_reference_tracks.f32, for each of the 5 frames and each of the 7
 points: x, y (normalised) and the probability of being visible, zeros before a
 point joins; and trackon2_reference_features.f32, every 997th value of the five
@@ -308,6 +311,39 @@ class Reading:
         return self.layer_norm(name + '.norm2', x + f, 1e-5)
 
 
+SUPPORT_SIDE = 4
+
+
+def support_grid(side):
+    margin_x, margin_y = 1.0 / 64.0, WIDTH / (64.0 * HEIGHT)
+    x = torch.linspace(margin_x, 1.0 - margin_x, side)
+    y = torch.linspace(margin_y, 1.0 - margin_y, side)
+    gy, gx = torch.meshgrid(y, x, indexing='ij')
+    return torch.stack([gx, gy], -1).reshape(-1, 2) * torch.tensor([WIDTH, HEIGHT], dtype=torch.float32)
+
+
+def supported(reading, out):
+    """The six early points tracked beside a support grid, only the six written."""
+    size = torch.tensor([WIDTH, HEIGHT], dtype=torch.float32)
+    points = torch.cat([torch.tensor(POINTS), support_grid(SUPPORT_SIDE)])
+    count = len(points)
+    memory = torch.zeros(count, MEMORY, 256)
+    mask = torch.ones(count, MEMORY, dtype=torch.bool)
+    q_init = None
+    tracks = np.zeros((FRAMES, len(POINTS), 3), dtype=np.float32)
+    for t in range(FRAMES):
+        planes = reading.features(clip_frame(t))
+        if q_init is None:
+            where = points / size * 2 - 1
+            q_init = F.grid_sample(planes[4], where[None, :, None], mode='bilinear', padding_mode='border', align_corners=False)[0, :, :, 0].T.clone()
+        position, probability, q = reading.track(planes, q_init, mask, memory)
+        memory = torch.cat([memory[:, 1:], q[:, None]], 1)
+        mask = torch.cat([mask[:, 1:], torch.zeros(count, 1, dtype=torch.bool)], 1)
+        tracks[t, :, :2] = position[:len(POINTS)].numpy()
+        tracks[t, :, 2] = probability[:len(POINTS)].numpy()
+    tracks.tofile(out / 'trackon2_reference_support.f32')
+
+
 def main(tracker_dir, trunk_dir, out_dir):
     tracker = torch.load(Path(tracker_dir) / 'trackon2_dinov2_checkpoint.pt', map_location='cpu', weights_only=True)
     reading = Reading(tracker, read_safetensors(Path(trunk_dir) / 'dinov2_vits14.safetensors'))
@@ -339,6 +375,8 @@ def main(tracker_dir, trunk_dir, out_dir):
             print('frame', t, 'pixels', np.round(position.numpy() * [WIDTH, HEIGHT], 2).tolist())
             print('        visible', np.round(probability.numpy(), 3).tolist())
     tracks.tofile(out / 'trackon2_reference_tracks.f32')
+    with torch.no_grad():
+        supported(reading, out)
 
 
 if __name__ == '__main__':
