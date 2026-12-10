@@ -356,10 +356,20 @@ namespace {
         EXPECT_FALSE(writer.can_write("image.png"));
         EXPECT_EQ(writer.get_supported_extensions(), (std::vector<std::string> { "exr" }));
 
+#if defined(MAYAFLUX_PLATFORM_WINDOWS)
+        ScopedWorkingDir files;
+        Core::GlobalStreamInfo stream_info;
+        IO::IOManager manager(stream_info, 60, nullptr, nullptr);
+        const auto path = exr_writer_absolute_path("registered.exr");
+        ASSERT_TRUE(manager.save_image(exr_writer_float_image(4), path));
+        manager.wait_for_pending_saves();
+        EXPECT_TRUE(IO::ImageReader::load(path).has_value());
+#else
         IO::EXRWriter::register_with_registry();
         const auto registered = IO::ImageWriterRegistry::instance().create_writer("image.exr");
         ASSERT_NE(registered, nullptr);
         EXPECT_TRUE(registered->can_write("image.exr"));
+#endif
     }
 
 } // namespace

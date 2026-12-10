@@ -6,6 +6,8 @@
 #include "../support/io_roundtrip_support.hpp"
 #include "../support/scoped_working_dir.hpp"
 
+#include "MayaFlux/Core/GlobalStreamInfo.hpp"
+#include "MayaFlux/IO/IOManager.hpp"
 #include "MayaFlux/IO/Model/AssimpModelWriter.hpp"
 #include "MayaFlux/IO/Model/ModelExport.hpp"
 #include "MayaFlux/IO/Model/ModelReader.hpp"
@@ -681,11 +683,24 @@ namespace {
 
     TEST_F(ModelFileTest, RegistryDispatchesByExtensionAfterRegistration)
     {
+#if defined(MAYAFLUX_PLATFORM_WINDOWS)
+        Core::GlobalStreamInfo stream_info;
+        IO::IOManager manager(stream_info, 60, nullptr, nullptr);
+        const std::vector<Kakshya::MeshData> meshes { flat_cube("cube") };
+        EXPECT_TRUE(manager.save_mesh(meshes, path_in_cwd("a.glb")));
+        EXPECT_TRUE(manager.save_mesh(meshes, path_in_cwd("a.obj")));
+        EXPECT_TRUE(manager.save_mesh(meshes, path_in_cwd("a.unknown")));
+        manager.wait_for_pending_saves();
+        EXPECT_TRUE(std::filesystem::exists(path_in_cwd("a.glb")));
+        EXPECT_TRUE(std::filesystem::exists(path_in_cwd("a.obj")));
+        EXPECT_FALSE(std::filesystem::exists(path_in_cwd("a.unknown")));
+#else
         auto& registry = IO::ModelWriterRegistry::instance();
 
         EXPECT_NE(registry.create_writer("a.glb"), nullptr);
         EXPECT_NE(registry.create_writer("a.obj"), nullptr);
         EXPECT_EQ(registry.create_writer("a.unknown"), nullptr);
+#endif
     }
 
     TEST_F(ModelFileTest, ReaderExtensionMatchIsCaseInsensitive)

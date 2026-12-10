@@ -504,12 +504,33 @@ namespace {
             extensions.insert(extensions.end() - 1, "webp");
         }
         EXPECT_EQ(writer.get_supported_extensions(), extensions);
+#if defined(MAYAFLUX_PLATFORM_WINDOWS)
+        ScopedWorkingDir files;
+        Core::GlobalStreamInfo stream_info;
+        IO::IOManager manager(stream_info, 60, nullptr, nullptr);
+        const auto image_for = [](const std::string& extension) {
+            if (extension != "hdr") {
+                return byte_image(3);
+            }
+            auto floats = Kakshya::ImageData::allocate(1, 1, 3, Kakshya::ImageFormat::RGB32F);
+            return std::move(*floats);
+        };
+        for (const auto& extension : extensions) {
+            const auto path = ffmpeg_image_writer_absolute_path("registered." + extension);
+            ASSERT_TRUE(manager.save_image(image_for(extension), path)) << extension;
+        }
+        manager.wait_for_pending_saves();
+        for (const auto& extension : extensions) {
+            EXPECT_TRUE(std::filesystem::exists(ffmpeg_image_writer_absolute_path("registered." + extension))) << extension;
+        }
+#else
         IO::FFmpegImageWriter::register_with_registry();
         for (const auto& extension : extensions) {
             const auto registered = IO::ImageWriterRegistry::instance().create_writer("image." + extension);
             ASSERT_NE(registered, nullptr);
             EXPECT_TRUE(registered->can_write("image." + extension));
         }
+#endif
     }
 
     TEST(FFmpegImageWriterTest, AsynchronousCpuSaveFlushesBeforeReading)
