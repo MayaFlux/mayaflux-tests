@@ -167,6 +167,27 @@ TEST_F(VisionImageOwnershipTest, SteppedAnalysisKeepsWorkingAsTheFrameSizeChange
     }
 }
 
+TEST_F(VisionImageOwnershipTest, AnExtractorReleasesItsRegionCropsWhenDestroyed)
+{
+    const auto frame = ownership_squares(64);
+    KV::VisionAnalysis analysis;
+    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F } } };
+
+    ImageHandle first;
+    ImageHandle second;
+    {
+        Yantra::VisionExtractor extractor;
+        first = extractor.crop(frame, analysis, 0, 0);
+        ASSERT_TRUE(resident(first));
+        second = extractor.crop(first, analysis, 0, 0);
+        ASSERT_TRUE(resident(second));
+    }
+
+    EXPECT_FALSE(resident(first));
+    EXPECT_FALSE(resident(second));
+    EXPECT_TRUE(resident(frame));
+}
+
 TEST_F(VisionImageOwnershipTest, AMatrixHoldsItsFrameAndExtractionUntilItIsDestroyed)
 {
     auto matrix = VisionMatrix::create({ .intents = KV::VisionIntent::FindElements }, VisionExtractMode::Crops);

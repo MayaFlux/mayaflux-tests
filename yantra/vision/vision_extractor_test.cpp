@@ -1037,4 +1037,132 @@ TEST_F(VisionExtractorTest, RepeatedImagesOfOneSizeKeepOneContainer)
     EXPECT_NE(first, larger);
 }
 
+TEST_F(VisionExtractorTest, ACropWithoutASizeTakesTheRegionsPixels)
+{
+    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.5F };
+    const glm::vec4 green { 0.0F, 1.0F, 0.0F, 1.0F };
+    const auto frame = solid_region_frame(256, region, green);
+    ASSERT_TRUE(frame);
+
+    KV::VisionAnalysis analysis;
+    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+
+    VisionExtractor extractor;
+    const auto both = extractor.crop(frame, analysis, 0, 0);
+    ASSERT_TRUE(both);
+    EXPECT_EQ(both->get_width(), 64U);
+    EXPECT_EQ(both->get_height(), 128U);
+    EXPECT_TRUE(color_close(read_pixel(both, 1, 1, 64), green, 0.05F));
+    EXPECT_TRUE(color_close(read_pixel(both, 62, 126, 64), green, 0.05F));
+
+    const auto tall = extractor.crop(frame, analysis, 16, 0);
+    ASSERT_TRUE(tall);
+    EXPECT_EQ(tall->get_width(), 16U);
+    EXPECT_EQ(tall->get_height(), 128U);
+
+    const auto wide = extractor.crop(frame, analysis, 0, 16);
+    ASSERT_TRUE(wide);
+    EXPECT_EQ(wide->get_width(), 64U);
+    EXPECT_EQ(wide->get_height(), 16U);
+}
+
+TEST_F(VisionExtractorTest, ACropWithoutASizeStaysWithinTheFrameAndNeedsAnArea)
+{
+    const auto frame = pattern_frame(64, [](uint32_t, uint32_t) { return glm::vec4 { 1.0F }; });
+    ASSERT_TRUE(frame);
+
+    VisionExtractor extractor;
+    const auto cropped = [&](const KV::BoundingBox& box) {
+        KV::VisionAnalysis analysis;
+        analysis.find_elements = KV::FindElementsAnalysis { .boxes = { box } };
+        return extractor.crop(frame, analysis, 0, 0);
+    };
+
+    const auto oversized = cropped({ .x = 0.5F, .y = 0.0F, .w = 40.0F, .h = 0.5F });
+    ASSERT_TRUE(oversized);
+    EXPECT_EQ(oversized->get_width(), 64U);
+    EXPECT_EQ(oversized->get_height(), 32U);
+
+    const auto speck = cropped({ .x = 0.5F, .y = 0.5F, .w = 0.001F, .h = 0.001F });
+    ASSERT_TRUE(speck);
+    EXPECT_EQ(speck->get_width(), 1U);
+    EXPECT_EQ(speck->get_height(), 1U);
+
+    EXPECT_FALSE(cropped({ .x = 0.5F, .y = 0.5F, .w = 0.0F, .h = 0.5F }));
+    EXPECT_FALSE(cropped({ .x = 0.5F, .y = 0.5F, .w = 0.5F, .h = -0.5F }));
+}
+
+TEST_F(VisionExtractorTest, ARegionThatChangesSizeKeepsOnlyItsLatestImage)
+{
+    const auto frame = pattern_frame(64, [](uint32_t, uint32_t) { return glm::vec4 { 1.0F }; });
+    ASSERT_TRUE(frame);
+
+    VisionExtractor extractor;
+    const auto cropped = [&](float side) {
+        KV::VisionAnalysis analysis;
+        analysis.find_elements = KV::FindElementsAnalysis { .boxes = { { .x = 0.0F, .y = 0.0F, .w = side, .h = side } } };
+        return extractor.crop(frame, analysis, 0, 0);
+    };
+
+    const auto first = cropped(0.25F);
+    ASSERT_TRUE(first);
+    EXPECT_EQ(cropped(0.25F), first);
+
+    const auto second = cropped(0.5F);
+    ASSERT_TRUE(second);
+    EXPECT_FALSE(first->is_initialized());
+
+    Portal::Graphics::get_texture_manager().retain_image(second);
+    ASSERT_TRUE(cropped(0.75F));
+    EXPECT_TRUE(second->is_initialized());
+    EXPECT_TRUE(color_close(read_pixel(second, 16, 16, 32), glm::vec4 { 1.0F }, 0.05F));
+    Portal::Graphics::get_texture_manager().release_image(second);
+}
+
+TEST_F(VisionExtractorTest, ACropWithoutASizeNeverDrawsIntoItsSource)
+{
+    const KV::BoundingBox left { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 1.0F };
+    const glm::vec4 red { 1.0F, 0.0F, 0.0F, 1.0F };
+    const auto frame = solid_region_frame(64, left, red);
+    ASSERT_TRUE(frame);
+
+    KV::VisionAnalysis whole;
+    whole.find_elements = KV::FindElementsAnalysis { .boxes = { { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F } } };
+    KV::VisionAnalysis half;
+    half.find_elements = KV::FindElementsAnalysis { .boxes = { left } };
+
+    VisionExtractor extractor;
+    const auto first = extractor.crop(frame, whole, 0, 0);
+    ASSERT_TRUE(first);
+    const auto second = extractor.crop(first, whole, 0, 0);
+    ASSERT_TRUE(second);
+    EXPECT_NE(first, second);
+    EXPECT_TRUE(color_close(read_pixel(second, 16, 32, 64), red, 0.05F));
+
+    const auto third = extractor.crop(second, half, 0, 0);
+    ASSERT_TRUE(third);
+    EXPECT_EQ(third->get_width(), 32U);
+    EXPECT_TRUE(second->is_initialized());
+    EXPECT_FALSE(first->is_initialized());
+    EXPECT_TRUE(color_close(read_pixel(third, 30, 32, 32), red, 0.05F));
+}
+
+TEST_F(VisionExtractorTest, TheDefaultCropOperationAnswersTheRegion)
+{
+    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const auto frame = solid_region_frame(256, region, glm::vec4 { 1.0F });
+    ASSERT_TRUE(frame);
+
+    VisionExtractor extractor;
+    Yantra::ContainerIO input(as_container(frame));
+    KV::VisionAnalysis analysis;
+    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+    input.facets.set(analysis);
+
+    const auto held = std::dynamic_pointer_cast<Kakshya::TextureContainer>(extractor.apply_operation(input).data);
+    ASSERT_TRUE(held);
+    EXPECT_EQ(held->get_width(), 64U);
+    EXPECT_EQ(held->get_height(), 64U);
+}
+
 } // namespace MayaFlux::Test::Vision
