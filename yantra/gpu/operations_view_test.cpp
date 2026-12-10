@@ -268,11 +268,12 @@ namespace {
             EXPECT_FALSE(models_began && !assets) << offered[i];
             models_began = models_began || assets;
             const bool model = offered[i].starts_with("Pitch") || offered[i].starts_with("Vad")
-                || offered[i].starts_with("Phoneme") || offered[i].starts_with("Speech");
+                || offered[i].starts_with("Phoneme") || offered[i].starts_with("Speech")
+                || offered[i] == "PoseAnalyzer";
             EXPECT_EQ(assets, model) << offered[i];
         }
         for (const std::string name : { "PitchAnalyzer", "VadAnalyzer", "PhonemeAnalyzer", "PhonemeExtractor",
-                 "SpeechSegmenter", "RegionKeySorter", "TensorConverter" }) {
+                 "SpeechSegmenter", "PoseAnalyzer", "RegionKeySorter", "TensorConverter" }) {
             EXPECT_NE(std::ranges::find(offered, name), offered.end()) << name;
         }
     }

@@ -3,6 +3,15 @@
 
 #include "../video_test_support.hpp"
 
+#include "../../support/vulkan_test_support.hpp"
+
+#include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
+#include "MayaFlux/Kakshya/Source/CameraContainer.hpp"
+#include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
+#include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
+#include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
+#include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
+
 #include "MayaFlux/Kakshya/NDData/DataAccess.hpp"
 #include "MayaFlux/Kakshya/Region/RegionSegment.hpp"
 
@@ -841,6 +850,119 @@ namespace {
 
         ASSERT_NE(chain, nullptr);
         EXPECT_EQ(video.get_processing_chain(), chain);
+    }
+
+    class VideoStreamContainerImageTest : public ::testing::Test {
+    protected:
+        void SetUp() override
+        {
+            if (!vulkan_unavailable_reason().empty()) {
+                GTEST_SKIP() << "No usable Vulkan device: " << vulkan_unavailable_reason();
+            }
+            backend = std::make_shared<Core::VulkanBackend>();
+            if (!backend->initialize(headless_graphics_config())) {
+                GTEST_SKIP() << "The Vulkan backend did not initialise";
+            }
+            loom().shutdown();
+            ASSERT_TRUE(loom().initialize(backend));
+        }
+
+        void TearDown() override
+        {
+            loom().shutdown();
+            backend.reset();
+        }
+
+        static Portal::Graphics::TextureLoom& loom() { return Portal::Graphics::get_texture_manager(); }
+
+        static std::vector<uint8_t> read(const std::shared_ptr<Core::VKImage>& image)
+        {
+            std::vector<uint8_t> bytes(image->get_size_bytes());
+            loom().download_data(image, bytes.data(), bytes.size());
+            return bytes;
+        }
+
+        static std::shared_ptr<VideoSupport::VideoProbe> holding(std::vector<uint8_t> bytes, uint64_t frames)
+        {
+            auto probe = std::make_shared<VideoSupport::VideoProbe>(
+                VideoSupport::k_width, VideoSupport::k_height, Kakshya::ImageFormat::RGBA8, VideoSupport::k_fps);
+            probe->load(std::move(bytes), frames);
+            return probe;
+        }
+
+        std::shared_ptr<Core::VulkanBackend> backend;
+    };
+
+    MAYAFLUX_TEST_WITH(TEST_F, VideoStreamContainerImageTest, TheImageHoldsTheFirstFrameAndIsRefreshedInPlace, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto video = holding(VideoSupport::frames_bytes(0, 2), 2);
+        const auto first = video->to_image();
+        ASSERT_TRUE(first);
+        EXPECT_EQ(first->get_width(), VideoSupport::k_width);
+        EXPECT_EQ(first->get_height(), VideoSupport::k_height);
+        EXPECT_EQ(read(first), VideoSupport::frame_bytes(0));
+
+        video->load(VideoSupport::frame_bytes(7), 1);
+        const auto again = video->to_image();
+        EXPECT_EQ(again.get(), first.get());
+        EXPECT_EQ(read(again), VideoSupport::frame_bytes(7));
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, VideoStreamContainerImageTest, ACameraGivesTheFrameWrittenIntoIt, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        Kakshya::CameraContainer camera(VideoSupport::k_width, VideoSupport::k_height, Kakshya::ImageFormat::RGBA8, VideoSupport::k_fps);
+        const auto bytes = VideoSupport::frame_bytes(3);
+        auto* slot = camera.mutable_frame_ptr();
+        ASSERT_NE(slot, nullptr);
+        std::ranges::copy(bytes, slot);
+
+        const auto image = camera.to_image();
+        ASSERT_TRUE(image);
+        EXPECT_EQ(read(image), bytes);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, VideoStreamContainerImageTest, ThereIsNoImageWithoutAWholeFrameOrInRingMode, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        EXPECT_FALSE(holding({}, 0)->to_image());
+        EXPECT_FALSE(holding(std::vector<uint8_t>(VideoSupport::k_rgba8_frame_bytes - 1), 1)->to_image());
+
+        const auto ring = holding({}, 0);
+        ring->setup_ring(8, 2, VideoSupport::k_width, VideoSupport::k_height, Kakshya::ImageFormat::RGBA8, VideoSupport::k_fps, 1, 0);
+        ASSERT_TRUE(ring->is_ring_mode());
+        EXPECT_FALSE(ring->to_image());
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, VideoStreamContainerImageTest, ADestroyedContainerReleasesItsImageUnlessRetained, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        std::shared_ptr<Core::VKImage> released;
+        std::shared_ptr<Core::VKImage> kept;
+        {
+            const auto first = holding(VideoSupport::frame_bytes(0), 1);
+            const auto second = holding(VideoSupport::frame_bytes(1), 1);
+            released = first->to_image();
+            kept = second->to_image();
+            ASSERT_TRUE(released && kept);
+            loom().retain_image(kept);
+        }
+        EXPECT_FALSE(released->is_initialized());
+        EXPECT_TRUE(kept->is_initialized());
+        loom().release_image(kept);
+        EXPECT_FALSE(kept->is_initialized());
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, VideoStreamContainerImageTest, AContainerOfAnyKindGivesItsOwnImageOrNone, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto video = holding(VideoSupport::frame_bytes(0), 1);
+        const auto from_video = Kakshya::to_image(video);
+        ASSERT_TRUE(from_video);
+        EXPECT_EQ(from_video.get(), video->to_image().get());
+
+        const auto texture = std::make_shared<Kakshya::TextureContainer>(from_video, Portal::Graphics::ImageFormat::RGBA8);
+        EXPECT_EQ(Kakshya::to_image(texture).get(), texture->to_image().get());
+        EXPECT_FALSE(Kakshya::to_image(texture, 5));
+
+        EXPECT_FALSE(Kakshya::to_image(std::make_shared<Kakshya::DynamicSoundStream>(48000, 2)));
+        EXPECT_FALSE(Kakshya::to_image(nullptr));
     }
 
 } // namespace

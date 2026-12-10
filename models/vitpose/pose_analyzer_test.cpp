@@ -1,0 +1,285 @@
+#include "../../support/test_metadata.hpp"
+#include "gtest/gtest.h"
+
+#include "../../support/vision_test_support.hpp"
+#include "vitpose_support.hpp"
+
+#include "MayaFlux/Yantra/Analyzers/PoseAnalyzer.hpp"
+#include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
+#include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
+
+MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vitpose_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+
+namespace MayaFlux::Test::Vision {
+
+namespace KV = MayaFlux::Kinesis::Vision;
+using Yantra::PoseAnalyzer;
+using Yantra::PoseAnalyzerConfig;
+
+namespace {
+
+    class PoseAnalyzerGpuTest : public VisionGpuFixture {
+    protected:
+        void SetUp() override
+        {
+            if (!VitPose::present()) {
+                GTEST_SKIP() << "the ViTPose weights are not present";
+            }
+            VisionGpuFixture::SetUp();
+        }
+
+        static ImageHandle frame()
+        {
+            return rgba_image(VitPose::k_frame_w, VitPose::k_frame_h, VitPose::frame_rgba());
+        }
+    };
+
+    PoseAnalyzerConfig named(size_t index)
+    {
+        PoseAnalyzerConfig config;
+        config.boxes = { VitPose::box(index) };
+        return config;
+    }
+
+    std::vector<KV::Pose> poses_of(const KV::VisionAnalysis& analysis)
+    {
+        return analysis.pose ? analysis.pose->poses : std::vector<KV::Pose> {};
+    }
+
+    void expect_same(const std::vector<KV::Pose>& a, const std::vector<KV::Pose>& b, float tolerance)
+    {
+        ASSERT_EQ(a.size(), b.size());
+        for (size_t p = 0; p < a.size(); ++p) {
+            for (size_t j = 0; j < KV::joint_count; ++j) {
+                EXPECT_NEAR(a[p].joints[j].position.x, b[p].joints[j].position.x, tolerance) << "joint " << j;
+                EXPECT_NEAR(a[p].joints[j].position.y, b[p].joints[j].position.y, tolerance) << "joint " << j;
+            }
+        }
+    }
+
+    std::optional<KV::VisionAnalysis> step_to_end(PoseAnalyzer& analyzer, const ImageHandle& image)
+    {
+        auto result = analyzer.advance(image);
+        while (!result) {
+            std::this_thread::yield();
+            result = analyzer.advance(image);
+        }
+        return result;
+    }
+
+    TEST_F(PoseAnalyzerGpuTest, NamedBoxGivesOnePoseWithThatBox)
+    {
+        PoseAnalyzer analyzer(named(0));
+        const auto analysis = analyzer.analyze_pose(frame());
+        ASSERT_TRUE(analysis.pose);
+        EXPECT_EQ(analysis.pose->frame_size, (glm::uvec2 { VitPose::k_frame_w, VitPose::k_frame_h }));
+        ASSERT_EQ(analysis.pose->poses.size(), 1U);
+        const auto& pose = analysis.pose->poses.front();
+        EXPECT_EQ(pose.id, 1U);
+        EXPECT_FLOAT_EQ(pose.box.x, VitPose::box(0).x);
+        EXPECT_FLOAT_EQ(pose.box.h, VitPose::box(0).h);
+        EXPECT_GE(std::ranges::count_if(pose.joints, [](const auto& joint) { return joint.visible; }), 10);
+        EXPECT_TRUE(analysis.pose->motion.empty());
+    }
+
+    TEST_F(PoseAnalyzerGpuTest, JointsMatchTheModelsOwnCoordinatesThroughTheCropShader)
+    {
+        const auto reference = VitPose::fixture("vitpose_reference_joints.f32");
+        ASSERT_EQ(reference.size(), VitPose::k_boxes * KV::joint_count * 4);
+
+        Yantra::VitPoseModel model(VitPose::weights().value());
+        const auto pixels = VitPose::crop_planes(1);
+        ASSERT_TRUE(model.submit(pixels, 1));
+        while (!model.ready()) {
+            std::this_thread::yield();
+        }
+        const auto direct = model.collect();
+        ASSERT_TRUE(direct);
+        ASSERT_EQ(direct->size(), 1U);
+
+        auto config = named(1);
+        config.min_confidence = 0.0F;
+        config.min_joints = 0;
+        PoseAnalyzer analyzer(config);
+        const auto poses = poses_of(analyzer.analyze_pose(frame()));
+        ASSERT_EQ(poses.size(), 1U);
+
+        const glm::uvec2 size { VitPose::k_frame_w, VitPose::k_frame_h };
+        const auto crop = KV::pose_crop(VitPose::box(1), size);
+        size_t compared = 0;
+        for (size_t j = 0; j < KV::joint_count; ++j) {
+            if (reference[(KV::joint_count + j) * 4 + 3] == 0.0F) {
+                continue;
+            }
+            ++compared;
+            const auto want = KV::pose_to_frame(crop, { (*direct)[0][j].x, (*direct)[0][j].y }, size);
+            EXPECT_NEAR(poses[0].joints[j].position.x, want.x, 0.005F) << "joint " << j;
+            EXPECT_NEAR(poses[0].joints[j].position.y, want.y, 0.005F) << "joint " << j;
+        }
+        EXPECT_GT(compared, 10U);
+    }
+
+    TEST_F(PoseAnalyzerGpuTest, FindsAPersonWithNoBoxAndFollowsThem)
+    {
+        PoseAnalyzer analyzer;
+        const auto image = frame();
+        const auto first = poses_of(analyzer.analyze_pose(image));
+        ASSERT_EQ(first.size(), 1U);
+        EXPECT_NEAR(first[0].joints[0].position.x, 240.0F / 640.0F, 0.04F);
+        EXPECT_NEAR(first[0].joints[0].position.y, 102.0F / 480.0F, 0.04F);
+
+        const auto second = poses_of(analyzer.analyze_pose(image));
+        ASSERT_EQ(second.size(), 1U);
+        EXPECT_EQ(second[0].id, first[0].id);
+        EXPECT_LT(second[0].box.w * second[0].box.h, first[0].box.w * first[0].box.h);
+        EXPECT_NEAR(second[0].joints[0].position.x, first[0].joints[0].position.x, 0.03F);
+    }
+
+    TEST_F(PoseAnalyzerGpuTest, UnreachableConfidenceReportsNobody)
+    {
+        auto config = named(0);
+        config.min_confidence = 2.0F;
+        PoseAnalyzer analyzer(config);
+        const auto analysis = analyzer.analyze_pose(frame());
+        ASSERT_TRUE(analysis.pose);
+        EXPECT_TRUE(analysis.pose->poses.empty());
+    }
+
+    TEST_F(PoseAnalyzerGpuTest, ElementsAreUsedOnlyWhenAskedAndTheLargestFirst)
+    {
+        KV::VisionAnalysis found;
+        found.find_elements.emplace();
+        found.find_elements->boxes = { { .x = 0.7F, .y = 0.7F, .w = 0.1F, .h = 0.1F }, VitPose::box(0) };
+
+        PoseAnalyzer ignoring;
+        const auto searched = poses_of(ignoring.analyze_pose(frame(), found));
+        ASSERT_EQ(searched.size(), 1U);
+        EXPECT_FLOAT_EQ(searched[0].box.x, 0.0F);
+        EXPECT_FLOAT_EQ(searched[0].box.h, 1.0F);
+
+        PoseAnalyzerConfig config;
+        config.from_analysis = true;
+        PoseAnalyzer taking(config);
+        const auto analysis = taking.analyze_pose(frame(), found);
+        ASSERT_EQ(poses_of(analysis).size(), 1U);
+        EXPECT_FLOAT_EQ(poses_of(analysis)[0].box.x, VitPose::box(0).x);
+        EXPECT_EQ(analysis.find_elements->boxes.size(), 2U);
+    }
+
+    TEST_F(PoseAnalyzerGpuTest, ChainMergesWithTheAnalyzersFacetFromAContainer)
+    {
+        KV::VisionQuery query;
+        query.intents = KV::VisionIntent::FindElements;
+        auto matrix = Yantra::Vision::VisionMatrix::create(query);
+        matrix->create_operation<PoseAnalyzer>("pose", named(0));
+
+        const std::shared_ptr<Kakshya::SignalSourceContainer> container = as_container(frame());
+        const auto out = matrix->with(Yantra::ContainerIO { container, container })
+                             .then<Yantra::VisionAnalyzer>("analyze")
+                             .then<PoseAnalyzer>("pose")
+                             .to_io();
+        const auto* analysis = out.facets.get<KV::VisionAnalysis>();
+        ASSERT_NE(analysis, nullptr);
+        EXPECT_TRUE(analysis->find_elements);
+        PoseAnalyzer direct(named(0));
+        expect_same(poses_of(*analysis), poses_of(direct.analyze_pose(frame())), 0.005F);
+    }
+
+    TEST_F(PoseAnalyzerGpuTest, NullImageLeavesTheAnalysisAlone)
+    {
+        PoseAnalyzer analyzer(named(0));
+        EXPECT_FALSE(analyzer.analyze_pose(nullptr).pose);
+        const auto stepped = analyzer.advance(nullptr);
+        ASSERT_TRUE(stepped);
+        EXPECT_FALSE(stepped->pose);
+        EXPECT_FALSE(analyzer.busy());
+    }
+
+    TEST_F(PoseAnalyzerGpuTest, AdvanceGivesWhatAnalyzeGives)
+    {
+        PoseAnalyzer blocking(named(0));
+        PoseAnalyzer stepping(named(0));
+        const auto image = frame();
+        const auto want = poses_of(blocking.analyze_pose(image));
+        EXPECT_FALSE(stepping.advance(image));
+        EXPECT_TRUE(stepping.busy());
+        const auto got = step_to_end(stepping, image);
+        EXPECT_FALSE(stepping.busy());
+        expect_same(poses_of(*got), want, 1e-5F);
+    }
+
+    TEST_F(PoseAnalyzerGpuTest, ConfigEditedInFlightAppliesToTheNextRun)
+    {
+        PoseAnalyzer analyzer(named(0));
+        const auto image = frame();
+        EXPECT_FALSE(analyzer.advance(image));
+        edit_config<PoseAnalyzerConfig>(analyzer, [](auto& c) {
+            c.boxes = { VitPose::box(1) };
+            c.min_confidence = 2.0F;
+        });
+        const auto first = step_to_end(analyzer, image);
+        ASSERT_EQ(poses_of(*first).size(), 1U);
+        EXPECT_FLOAT_EQ(poses_of(*first)[0].box.x, VitPose::box(0).x);
+        EXPECT_TRUE(poses_of(analyzer.analyze_pose(image)).empty());
+    }
+
+    TEST_F(PoseAnalyzerGpuTest, ResetAndDestructionInFlightDoNotCrashAndResetRestartsIds)
+    {
+        const auto image = frame();
+        {
+            PoseAnalyzer analyzer(named(0));
+            EXPECT_EQ(poses_of(analyzer.analyze_pose(image)).at(0).id, 1U);
+            edit_config<PoseAnalyzerConfig>(analyzer, [](auto& c) { c.boxes = { VitPose::box(1) }; });
+            EXPECT_EQ(poses_of(analyzer.analyze_pose(image)).at(0).id, 2U);
+            EXPECT_FALSE(analyzer.advance(image));
+            analyzer.reset();
+            EXPECT_FALSE(analyzer.busy());
+            EXPECT_EQ(poses_of(analyzer.analyze_pose(image)).at(0).id, 1U);
+            EXPECT_FALSE(analyzer.advance(image));
+        }
+        PoseAnalyzer again(named(0));
+        EXPECT_EQ(poses_of(again.analyze_pose(image)).size(), 1U);
+    }
+
+    TEST_F(PoseAnalyzerGpuTest, MaxPeopleZeroWithNoNamedBoxRunsNothing)
+    {
+        PoseAnalyzerConfig config;
+        config.max_people = 0;
+        PoseAnalyzer analyzer(config);
+        const auto stepped = analyzer.advance(frame());
+        ASSERT_TRUE(stepped);
+        ASSERT_TRUE(stepped->pose);
+        EXPECT_TRUE(stepped->pose->poses.empty());
+        EXPECT_FALSE(analyzer.busy());
+    }
+
+    TEST_F(PoseAnalyzerGpuTest, MissingWeightsThrowNamingThePath)
+    {
+        PoseAnalyzerConfig config;
+        config.weights_path = "no/such/pose.safetensors";
+        PoseAnalyzer analyzer(config);
+        try {
+            static_cast<void>(analyzer.analyze_pose(frame()));
+            FAIL() << "no weights, no error";
+        } catch (const std::runtime_error& e) {
+            EXPECT_NE(std::string(e.what()).find("no/such/pose.safetensors"), std::string::npos);
+        }
+        EXPECT_FALSE(analyzer.busy());
+    }
+
+    TEST(PoseRegistration, IsAModelOperationNotADefaultOne)
+    {
+        const auto named_pose = [](const Yantra::OperationRegistry& registry) {
+            return std::ranges::count_if(registry.entries(), [](const auto& entry) {
+                return entry.name.find("PoseAnalyzer") != std::string::npos;
+            });
+        };
+        auto registry = Yantra::make_default_registry();
+        EXPECT_EQ(named_pose(registry), 0);
+        Yantra::add_model_operations(registry);
+        EXPECT_EQ(named_pose(registry), 1);
+    }
+
+}
+
+} // namespace MayaFlux::Test::Vision

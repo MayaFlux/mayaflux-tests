@@ -42,7 +42,8 @@ enum class Capability : std::uint8_t {
     pseudo_terminal,
     swiftf0_weights,
     dinov2_weights,
-    trackon_weights
+    trackon_weights,
+    vitpose_weights
 };
 
 template <Capability... Values>
