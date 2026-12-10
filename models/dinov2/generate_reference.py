@@ -26,7 +26,10 @@ dinov2_reference_imagenet.f32 (1000 scores), dinov2_reference_ade20k.f32 and
 dinov2_reference_voc2012.f32 (a row for each class, one value for each of the 96
 patches), and the same two from the multi-scale heads, which read the last four
 blocks each put through the final layer norm and stacked: dinov2_reference_ade20k_ms.f32
-and dinov2_reference_voc2012_ms.f32.
+and dinov2_reference_voc2012_ms.f32. dinov2_reference_grid37_tokens.f32 holds tokens 0, 1, 37, 38,
+700 and 1369 of a 518 by 518 image, the learned 37 by 37 grid, whose pixels are
+((7x + 13y + 31c) mod 256) / 255 before normalising; there the position table is
+used as it is, as the original code does.
 """
 
 import json
@@ -81,6 +84,8 @@ def synthetic_image():
 
 
 def positions(table, h0, w0):
+    if h0 == GRID and w0 == GRID:
+        return table
     cls = table[:, :1]
     grid = table[:, 1:].reshape(1, GRID, GRID, WIDTH_CH)
     patch = grid.permute(0, 3, 1, 2)
@@ -124,6 +129,18 @@ def segmentation_scores(tokens, head):
     return F.conv2d(bn, sd[g + 'conv_seg.weight'], sd[g + 'conv_seg.bias'])[0].flatten(1)
 
 
+GRID_TOKENS = (0, 1, 37, 38, 700, 1369)
+
+
+def grid_image():
+    side = GRID * PATCH
+    y, x = np.mgrid[0:side, 0:side]
+    planes = []
+    for c in range(3):
+        planes.append(((x * 7 + y * 13 + c * 31) % 256).astype(np.float32) / np.float32(255.0))
+    return np.stack(planes).astype(np.float32)
+
+
 def main(asset, out):
     asset, out = Path(asset), Path(out)
     w = read_safetensors(asset / 'dinov2_vits14.safetensors')
@@ -142,6 +159,10 @@ def main(asset, out):
         voc = segmentation_scores(tokens, torch.load(asset / 'dinov2_vits14_voc2012_linear_head.pth', map_location='cpu', weights_only=True))
         ade_ms = segmentation_scores(stacked, torch.load(asset / 'dinov2_vits14_ade20k_ms_head.pth', map_location='cpu', weights_only=True))
         voc_ms = segmentation_scores(stacked, torch.load(asset / 'dinov2_vits14_voc2012_ms_head.pth', map_location='cpu', weights_only=True))
+        grid = grid_image()
+        grid_normalised = ((grid - mean) / std).astype(np.float32)
+        grid_tokens = forward(torch.from_numpy(grid_normalised)[None], w)[0, list(GRID_TOKENS)]
+    grid_tokens.numpy().astype(np.float32).tofile(out / 'dinov2_reference_grid37_tokens.f32')
     normalised.tofile(out / 'dinov2_reference_image.f32')
     tokens[0].numpy().astype(np.float32).tofile(out / 'dinov2_reference_tokens.f32')
     square[0].numpy().astype(np.float32).tofile(out / 'dinov2_reference_square_tokens.f32')

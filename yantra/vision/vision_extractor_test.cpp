@@ -711,6 +711,43 @@ TEST_F(VisionExtractorTest, SelectElementReturnsNothingWithoutBoxes)
     EXPECT_FALSE(extractor.select_element(empty, Yantra::ElementFocus {}).has_value());
 }
 
+TEST_F(VisionExtractorTest, LabelFocusPicksTheLargestElementOfThatClassAndNothingWhenNoElementHasIt)
+{
+    KV::VisionAnalysis analysis;
+    analysis.find_elements = KV::FindElementsAnalysis {
+        .contours = {
+            { .area = 0.05F, .perimeter = 0.0F, .label_id = 1 },
+            { .area = 0.30F, .perimeter = 0.0F, .label_id = 2 },
+            { .area = 0.12F, .perimeter = 0.0F, .label_id = 3 },
+            { .area = 0.40F, .perimeter = 0.0F, .label_id = 4 },
+        },
+        .boxes = {
+            { .x = 0.0F, .y = 0.0F, .w = 0.2F, .h = 0.2F, .label_id = 1 },
+            { .x = 0.3F, .y = 0.0F, .w = 0.2F, .h = 0.2F, .label_id = 2 },
+            { .x = 0.0F, .y = 0.5F, .w = 0.2F, .h = 0.2F, .label_id = 3 },
+            { .x = 0.5F, .y = 0.5F, .w = 0.2F, .h = 0.2F, .label_id = 4 },
+        },
+        .class_ids = { 7, 3, 7, 5 },
+        .class_confidence = { 0.9F, 0.8F, 0.7F, 0.6F },
+    };
+    VisionExtractor extractor;
+    const auto pick = [&](uint32_t label, bool largest) {
+        return extractor.select_element(analysis, Yantra::ElementFocus { .criterion = Yantra::ElementCriterion::Label, .largest = largest, .label = label });
+    };
+
+    EXPECT_EQ(pick(7, true), 2U);
+    EXPECT_EQ(pick(7, false), 0U);
+    EXPECT_EQ(pick(3, true), 1U);
+    EXPECT_EQ(pick(5, false), 3U);
+    EXPECT_FALSE(pick(9, true).has_value());
+    EXPECT_FALSE(pick(0, true).has_value());
+
+    analysis.find_elements->class_ids.clear();
+    analysis.find_elements->class_confidence.clear();
+    EXPECT_FALSE(pick(7, true).has_value());
+    EXPECT_EQ(extractor.select_element(analysis, Yantra::ElementFocus { .criterion = Yantra::ElementCriterion::Area }), 3U);
+}
+
 TEST_F(VisionExtractorTest, SampleRegionsAndPointsAreEmptyWithoutRegionsOrPoints)
 {
     const auto frame = pattern_frame(64, [](uint32_t, uint32_t) { return glm::vec4 { 0.0F, 0.0F, 0.0F, 1.0F }; });

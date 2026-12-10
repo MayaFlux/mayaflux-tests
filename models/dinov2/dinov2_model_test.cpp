@@ -356,5 +356,37 @@ namespace {
         expect_close(model.patch_scores(LabelVocabulary::Voc2012), dinov2_floats("dinov2_reference_voc2012_ms.f32"), "voc2012 multi-scale after growth");
     }
 
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, TheLearnedGridTakesThePositionTableAsItIsAndMatchesTheOriginalReading, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto want = dinov2_floats("dinov2_reference_grid37_tokens.f32");
+        if (!dinov2_backbone() || want.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        constexpr uint32_t side = DinoV2Model::reference_grid * DinoV2Model::patch_size;
+        constexpr std::array<float, 3> mean { 0.485F, 0.456F, 0.406F };
+        constexpr std::array<float, 3> deviation { 0.229F, 0.224F, 0.225F };
+        std::vector<float> image(3ULL * side * side);
+        for (uint32_t c = 0; c < 3; ++c) {
+            for (uint32_t y = 0; y < side; ++y) {
+                for (uint32_t x = 0; x < side; ++x) {
+                    const float value = static_cast<float>((x * 7U + y * 13U + c * 31U) % 256U) / 255.0F;
+                    image[(static_cast<size_t>(c) * side + y) * side + x] = (value - mean[c]) / deviation[c];
+                }
+            }
+        }
+        DinoV2Model model(*dinov2_backbone());
+
+        const auto got = model.process(image, side, side);
+
+        ASSERT_EQ(got.size(), static_cast<size_t>(DinoV2Model::tokens(side, side)) * k_width);
+        ASSERT_EQ(want.size(), 6U * k_width);
+        constexpr std::array<size_t, 6> tokens { 0, 1, 37, 38, 700, 1369 };
+        for (size_t row = 0; row < tokens.size(); ++row) {
+            const std::vector<float> have(got.begin() + static_cast<std::ptrdiff_t>(tokens[row] * k_width), got.begin() + static_cast<std::ptrdiff_t>((tokens[row] + 1) * k_width));
+            const std::vector<float> expected(want.begin() + static_cast<std::ptrdiff_t>(row * k_width), want.begin() + static_cast<std::ptrdiff_t>((row + 1) * k_width));
+            expect_close(have, expected, "token of the learned grid");
+        }
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

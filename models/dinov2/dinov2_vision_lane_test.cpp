@@ -1,5 +1,5 @@
-#include "gtest/gtest.h"
 #include "../../support/test_metadata.hpp"
+#include "gtest/gtest.h"
 
 #include <filesystem>
 
@@ -8,6 +8,7 @@
 #include "MayaFlux/IO/Tensor/SafetensorsFormat.hpp"
 #include "MayaFlux/IO/Tensor/TorchFormat.hpp"
 #include "MayaFlux/Yantra/Executors/Vision/DinoV2Model.hpp"
+#include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -33,7 +34,7 @@ namespace {
     bool lane_weights_present()
     {
         return fs::exists(k_backbone) && fs::exists(k_classifier) && fs::exists(k_voc_head)
-        && fs::exists("data/tensors/dinov2_vits14/dinov2_vits14_voc2012_ms_head.pth");
+            && fs::exists("data/tensors/dinov2_vits14/dinov2_vits14_voc2012_ms_head.pth");
     }
 
     template <typename Reader>
@@ -102,10 +103,20 @@ namespace {
 
     void expect_same_embedding(const KV::EmbedAnalysis& got, const std::vector<float>& want)
     {
-        ASSERT_EQ(got.embedding.size(), want.size());
+        ASSERT_TRUE(got.embedding.has_value());
+        EXPECT_EQ(got.embedding->spec().name, "embedding");
+        EXPECT_EQ(got.embedding->spec().shape, (std::vector<uint64_t> { want.size() }));
+        const auto values = got.embedding->to_vector<float>();
+        ASSERT_TRUE(values.has_value());
+        ASSERT_EQ(values->size(), want.size());
         for (size_t n = 0; n < want.size(); ++n) {
-            ASSERT_NEAR(got.embedding[n], want[n], 5.0e-3F + 2.0e-3F * std::abs(want[n])) << n;
+            ASSERT_NEAR((*values)[n], want[n], 5.0e-3F + 2.0e-3F * std::abs(want[n])) << n;
         }
+    }
+
+    std::vector<float> embedding_values(const KV::EmbedAnalysis& embed)
+    {
+        return embed.embedding ? embed.embedding->to_vector<float>().value_or(std::vector<float> {}) : std::vector<float> {};
     }
 
 }
@@ -159,7 +170,8 @@ TEST_F(DinoV2VisionLaneTest, EmbedWithoutKeepingPatchesHoldsNoDeviceBufferAndTop
 
     ASSERT_TRUE(analysis.embed.has_value());
     EXPECT_EQ(analysis.embed->patches, nullptr);
-    EXPECT_EQ(analysis.embed->embedding.size(), 2U * k_width);
+    ASSERT_TRUE(analysis.embed->embedding.has_value());
+    EXPECT_EQ(analysis.embed->embedding->spec().shape, (std::vector<uint64_t> { 2ULL * k_width }));
     ASSERT_TRUE(analysis.classify.has_value());
     EXPECT_EQ(analysis.classify->top.size(), 1000U);
     query.classify->top_k = 0;
@@ -188,7 +200,7 @@ TEST_F(DinoV2VisionLaneTest, TheModelLaneRunsBesideAClassicalIntentAndRepeatedCa
     ASSERT_TRUE(first.embed.has_value());
     ASSERT_TRUE(second.embed.has_value());
     EXPECT_FALSE(first.classify.has_value());
-    expect_same_embedding(*second.embed, first.embed->embedding);
+    expect_same_embedding(*second.embed, embedding_values(*first.embed));
 }
 
 TEST_F(DinoV2VisionLaneTest, AClassifyRequestAfterAnEmbedRequestAttachesTheHeadAndKeepsTheBackbone)
@@ -215,7 +227,7 @@ TEST_F(DinoV2VisionLaneTest, AClassifyRequestAfterAnEmbedRequestAttachesTheHeadA
     EXPECT_EQ(after.classify->top.size(), 5U);
     ASSERT_TRUE(before.embed.has_value());
     ASSERT_TRUE(after.embed.has_value());
-    expect_same_embedding(*after.embed, before.embed->embedding);
+    expect_same_embedding(*after.embed, embedding_values(*before.embed));
 }
 
 TEST_F(DinoV2VisionLaneTest, MissingWeightsAreRefusedByNameAndTheClassicalIntentsStillRun)
@@ -256,7 +268,7 @@ TEST_F(DinoV2VisionLaneTest, SteppingTheAnalysisWithoutWaitingGivesTheBlockingRe
 
     ASSERT_TRUE(got.has_value());
     ASSERT_TRUE(got->embed.has_value());
-    expect_same_embedding(*got->embed, want.embed->embedding);
+    expect_same_embedding(*got->embed, embedding_values(*want.embed));
     ASSERT_TRUE(got->classify.has_value());
     EXPECT_EQ(got->classify->top[0].first, want.classify->top[0].first);
 }
@@ -387,6 +399,112 @@ TEST_F(DinoV2VisionLaneTest, AClassMaskOfTheImageNetVocabularyIsRefused)
     VisionAnalyzer analyzer(lane_config(query));
 
     EXPECT_THROW(static_cast<void>(analyzer.analyze_vision(lane_frame())), std::invalid_argument);
+}
+
+TEST_F(DinoV2VisionLaneTest, ElementsOfAClassMaskCarryTheirMostFrequentClassAndItsMeanProbability)
+{
+    if (!lane_weights_present()) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    VisionAnalyzer analyzer(lane_config(class_mask_query({})));
+
+    const auto analysis = analyzer.analyze_vision(lane_frame());
+
+    ASSERT_TRUE(analysis.find_elements.has_value());
+    const auto& found = *analysis.find_elements;
+    ASSERT_EQ(found.boxes.size(), 1U);
+    ASSERT_EQ(found.class_ids.size(), found.boxes.size());
+    ASSERT_EQ(found.class_confidence.size(), found.boxes.size());
+    ASSERT_NE(analysis.class_map, nullptr);
+
+    const auto map = read_floats(analysis.class_map);
+    const size_t texels = map.size() / 4;
+    std::map<uint32_t, size_t> counts;
+    double probability = 0.0;
+    for (size_t texel = 0; texel < texels; ++texel) {
+        ++counts[static_cast<uint32_t>(std::lround(map[texel * 4 + 2]))];
+        probability += map[texel * 4 + 1];
+    }
+    const auto leader = std::ranges::max_element(counts, [](const auto& a, const auto& b) { return a.second < b.second; });
+    ASSERT_NE(leader, counts.end());
+    EXPECT_GT(counts[found.class_ids[0]], 0U);
+    if (leader->second * 10 > texels * 6)
+        EXPECT_EQ(found.class_ids[0], leader->first);
+    EXPECT_NEAR(found.class_confidence[0], probability / static_cast<double>(texels), 2.0e-2);
+    EXPECT_GT(found.class_confidence[0], 0.0F);
+    EXPECT_LE(found.class_confidence[0], 1.0F);
+}
+
+TEST_F(DinoV2VisionLaneTest, AnElementsClassCanBePickedByLabelAndNoLabelPicksNothing)
+{
+    if (!lane_weights_present()) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    VisionAnalyzer analyzer(lane_config(class_mask_query({})));
+    const auto analysis = analyzer.analyze_vision(lane_frame());
+    ASSERT_TRUE(analysis.find_elements.has_value());
+    ASSERT_EQ(analysis.find_elements->class_ids.size(), 1U);
+    const uint32_t own = analysis.find_elements->class_ids[0];
+
+    Yantra::VisionExtractor extractor;
+    EXPECT_EQ(extractor.select_element(analysis, Yantra::ElementFocus { .criterion = Yantra::ElementCriterion::Label, .label = own }), 0U);
+    EXPECT_FALSE(extractor.select_element(analysis, Yantra::ElementFocus { .criterion = Yantra::ElementCriterion::Label, .label = own + 1 }).has_value());
+}
+
+TEST_F(DinoV2VisionLaneTest, FramesOfAnotherShapeThroughOneAnalyzerEachGetTheirOwnGridAndClassMapAndTheFirstIsUnchangedAfterwards)
+{
+    if (!lane_weights_present()) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    constexpr uint32_t wide_width = 2 * k_frame_size;
+    std::vector<float> pixels(static_cast<size_t>(wide_width) * k_frame_size * 4);
+    for (uint32_t y = 0; y < k_frame_size; ++y) {
+        for (uint32_t x = 0; x < wide_width; ++x) {
+            const size_t at = (static_cast<size_t>(y) * wide_width + x) * 4;
+            pixels[at] = static_cast<float>(x) / wide_width;
+            pixels[at + 1] = static_cast<float>(y) / k_frame_size;
+            pixels[at + 2] = 0.5F + 0.5F * std::sin(0.2F * static_cast<float>(x + y));
+            pixels[at + 3] = 1.0F;
+        }
+    }
+    const auto wide = rgba_image(wide_width, k_frame_size, pixels);
+    const auto square = lane_frame();
+    ASSERT_TRUE(wide && square);
+
+    auto query = class_mask_query({});
+    query.intents = query.intents | KV::VisionIntent::Embed;
+    query.embed = KV::EmbedParams {};
+    VisionAnalyzer analyzer(lane_config(query));
+
+    const auto first = analyzer.analyze_vision(square);
+    const auto other = analyzer.analyze_vision(wide);
+    const auto again = analyzer.analyze_vision(square);
+
+    ASSERT_TRUE(first.embed.has_value() && other.embed.has_value() && again.embed.has_value());
+    EXPECT_EQ(first.embed->grid_w, 8U);
+    EXPECT_EQ(first.embed->grid_h, 8U);
+    EXPECT_EQ(other.embed->grid_w, 8U);
+    EXPECT_EQ(other.embed->grid_h, 4U);
+    ASSERT_NE(first.class_map, nullptr);
+    ASSERT_NE(other.class_map, nullptr);
+    EXPECT_EQ(first.class_map->get_width(), k_frame_size);
+    EXPECT_EQ(first.class_map->get_height(), k_frame_size);
+    EXPECT_EQ(other.class_map->get_width(), k_frame_size);
+    EXPECT_EQ(other.class_map->get_height(), k_frame_size / 2);
+    ASSERT_TRUE(other.find_elements.has_value());
+    EXPECT_EQ(other.find_elements->class_ids.size(), other.find_elements->boxes.size());
+    expect_same_embedding(*again.embed, embedding_values(*first.embed));
+}
+
+TEST_F(DinoV2VisionLaneTest, LabelClassesOfAnExecutorThatHasNotRunIsEmpty)
+{
+    Yantra::VisionGpuExecutor executor;
+    const auto frame = lane_frame();
+    ASSERT_TRUE(frame);
+    EXPECT_TRUE(executor.label_classes(frame, 3, 21, k_frame_size, k_frame_size).empty());
+    EXPECT_TRUE(executor.label_classes(frame, 0, 21, k_frame_size, k_frame_size).empty());
+    EXPECT_TRUE(executor.label_classes(frame, 3, 0, k_frame_size, k_frame_size).empty());
+    EXPECT_TRUE(executor.label_classes(nullptr, 3, 21, k_frame_size, k_frame_size).empty());
 }
 
 } // namespace MayaFlux::Test::Vision
