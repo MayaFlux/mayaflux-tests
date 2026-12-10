@@ -26,12 +26,14 @@ namespace {
     constexpr uint32_t k_width = 384;
     const fs::path k_backbone = "data/tensors/dinov2_vits14/dinov2_vits14.safetensors";
     const fs::path k_classifier = "data/tensors/dinov2_vits14/dinov2_vits14_linear_head.pth";
+    const fs::path k_voc_head = "data/tensors/dinov2_vits14/dinov2_vits14_voc2012_linear_head.pth";
 
     class DinoV2VisionLaneTest : public VisionGpuFixture { };
 
     bool lane_weights_present()
     {
-        return fs::exists(k_backbone) && fs::exists(k_classifier);
+        return fs::exists(k_backbone) && fs::exists(k_classifier) && fs::exists(k_voc_head)
+        && fs::exists("data/tensors/dinov2_vits14/dinov2_vits14_voc2012_ms_head.pth");
     }
 
     template <typename Reader>
@@ -83,6 +85,18 @@ namespace {
         query.intents = KV::VisionIntent::Classify | KV::VisionIntent::Embed;
         query.classify = KV::ClassifyParams { .top_k = 3 };
         query.embed = KV::EmbedParams { .keep_patches = keep_patches };
+        return query;
+    }
+
+    KV::VisionQuery class_mask_query(std::vector<uint32_t> classes, KV::VisionIntent also = KV::VisionIntent::NONE)
+    {
+        KV::VisionQuery query;
+        query.intents = KV::VisionIntent::FindElements | also;
+        KV::FindElementsParams find;
+        find.segmentation.space = KV::SegmentationSpace::ClassMask;
+        find.segmentation.method = KV::ThresholdParams { .value = 0.5F };
+        find.segmentation.classes = { .vocabulary = KV::LabelVocabulary::Voc2012, .classes = std::move(classes) };
+        query.find_elements = find;
         return query;
     }
 
@@ -267,6 +281,112 @@ TEST_F(DinoV2VisionLaneTest, ResettingBetweenSteppedAnalysesLeavesTheNextOneComp
     ASSERT_TRUE(got.has_value());
     EXPECT_TRUE(got->embed.has_value());
     EXPECT_TRUE(got->classify.has_value());
+}
+
+TEST_F(DinoV2VisionLaneTest, AClassMaskOfEveryClassIsOneElementAcrossTheFrame)
+{
+    if (!lane_weights_present()) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    VisionAnalyzer analyzer(lane_config(class_mask_query({})));
+
+    const auto analysis = analyzer.analyze_vision(lane_frame());
+
+    ASSERT_TRUE(analysis.find_elements.has_value());
+    ASSERT_EQ(analysis.find_elements->boxes.size(), 1U);
+    EXPECT_GT(analysis.find_elements->boxes[0].w, 0.95F);
+    EXPECT_GT(analysis.find_elements->boxes[0].h, 0.95F);
+    ASSERT_NE(analysis.class_map, nullptr);
+}
+
+TEST_F(DinoV2VisionLaneTest, AClassMaskOfNoClassIsEmptyWhetherTheIndexIsOutOfRangeOrNothingMatches)
+{
+    if (!lane_weights_present()) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    VisionAnalyzer analyzer(lane_config(class_mask_query({ 9999 })));
+
+    const auto analysis = analyzer.analyze_vision(lane_frame());
+
+    ASSERT_TRUE(analysis.find_elements.has_value());
+    EXPECT_TRUE(analysis.find_elements->boxes.empty());
+    EXPECT_TRUE(analysis.find_elements->contours.empty());
+}
+
+TEST_F(DinoV2VisionLaneTest, TheClassMapNamesTheClassTheHeadScoresHighestOnMostOfThePatches)
+{
+    if (!lane_weights_present()) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    const auto frame = lane_frame();
+    DinoV2Model reference(lane_tensors<IO::SafetensorsReader>(k_backbone));
+    reference.attach_head(KV::LabelVocabulary::Voc2012, lane_tensors<IO::TorchCheckpointReader>(k_voc_head));
+    static_cast<void>(reference.process(normalised_planes(frame), k_frame_size, k_frame_size));
+    const auto scores = reference.patch_scores(KV::LabelVocabulary::Voc2012);
+    const uint32_t grid = k_frame_size / DinoV2Model::patch_size;
+    const uint32_t cells = grid * grid;
+    const uint32_t classes = KV::label_count(KV::LabelVocabulary::Voc2012);
+
+    auto config = lane_config(class_mask_query({}));
+    config.voc2012_head_path = k_voc_head.string();
+    VisionAnalyzer analyzer(config);
+    const auto analysis = analyzer.analyze_vision(frame);
+
+    ASSERT_NE(analysis.class_map, nullptr);
+    const auto map = read_floats(analysis.class_map);
+    ASSERT_EQ(map.size(), static_cast<size_t>(k_frame_size) * k_frame_size * 4);
+    uint32_t agreeing = 0;
+    for (uint32_t cell = 0; cell < cells; ++cell) {
+        uint32_t best = 0;
+        for (uint32_t k = 1; k < classes; ++k) {
+            if (scores[static_cast<size_t>(k) * cells + cell] > scores[static_cast<size_t>(best) * cells + cell])
+                best = k;
+        }
+        const uint32_t x = (cell % grid) * DinoV2Model::patch_size + DinoV2Model::patch_size / 2 - 1;
+        const uint32_t y = (cell / grid) * DinoV2Model::patch_size + DinoV2Model::patch_size / 2 - 1;
+        const size_t at = (static_cast<size_t>(y) * k_frame_size + x) * 4;
+        EXPECT_NEAR(map[at], 1.0F, 1.0e-3F);
+        EXPECT_GT(map[at + 1], 1.0F / static_cast<float>(classes));
+        EXPECT_LE(map[at + 1], 1.0F);
+        if (static_cast<uint32_t>(std::lround(map[at + 2])) == best)
+            ++agreeing;
+    }
+    EXPECT_GE(agreeing * 10, cells * 8);
+}
+
+TEST_F(DinoV2VisionLaneTest, AClassMaskRunsBesideAClassicalIntentAndTheModelStillAnswersClassify)
+{
+    if (!lane_weights_present()) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    auto query = class_mask_query({}, KV::VisionIntent::DetectEdges | KV::VisionIntent::Classify);
+    query.detect_edges = KV::DetectEdgesParams {};
+    query.classify = KV::ClassifyParams {};
+    VisionAnalyzer analyzer(lane_config(query));
+    const auto frame = lane_frame();
+
+    const auto first = analyzer.analyze_vision(frame);
+    const auto second = analyzer.analyze_vision(frame);
+
+    ASSERT_TRUE(first.find_elements.has_value());
+    ASSERT_TRUE(second.find_elements.has_value());
+    EXPECT_EQ(first.find_elements->boxes.size(), second.find_elements->boxes.size());
+    EXPECT_NE(first.detect_edges, nullptr);
+    ASSERT_TRUE(first.classify.has_value());
+    ASSERT_TRUE(second.classify.has_value());
+    EXPECT_EQ(first.classify->top[0].first, second.classify->top[0].first);
+}
+
+TEST_F(DinoV2VisionLaneTest, AClassMaskOfTheImageNetVocabularyIsRefused)
+{
+    if (!lane_weights_present()) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    auto query = class_mask_query({});
+    query.find_elements->segmentation.classes.vocabulary = KV::LabelVocabulary::ImageNet1k;
+    VisionAnalyzer analyzer(lane_config(query));
+
+    EXPECT_THROW(static_cast<void>(analyzer.analyze_vision(lane_frame())), std::invalid_argument);
 }
 
 } // namespace MayaFlux::Test::Vision

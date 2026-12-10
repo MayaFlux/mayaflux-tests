@@ -24,7 +24,9 @@ dinov2_reference_tokens.f32 (97 tokens of 384, token after token),
 dinov2_reference_square_tokens.f32 (65 tokens, the left 112 by 112 pixels of the image),
 dinov2_reference_imagenet.f32 (1000 scores), dinov2_reference_ade20k.f32 and
 dinov2_reference_voc2012.f32 (a row for each class, one value for each of the 96
-patches).
+patches), and the same two from the multi-scale heads, which read the last four
+blocks each put through the final layer norm and stacked: dinov2_reference_ade20k_ms.f32
+and dinov2_reference_voc2012_ms.f32.
 """
 
 import json
@@ -87,12 +89,13 @@ def positions(table, h0, w0):
     return torch.cat([cls, resized.permute(0, 2, 3, 1).reshape(1, h0 * w0, WIDTH_CH)], 1)
 
 
-def forward(x, w):
+def forward(x, w, stacked=False):
     h0, w0 = x.shape[2] // PATCH, x.shape[3] // PATCH
     t = F.conv2d(x, w['embeddings.patch_embeddings.projection.weight'], w['embeddings.patch_embeddings.projection.bias'], stride=PATCH)
     t = t.flatten(2).transpose(1, 2)
     t = torch.cat([w['embeddings.cls_token'], t], 1)
     t = t + positions(w['embeddings.position_embeddings'], h0, w0)
+    last = []
     for i in range(BLOCKS):
         p = f'encoder.layer.{i}.'
         y = F.layer_norm(t, (WIDTH_CH,), w[p + 'norm1.weight'], w[p + 'norm1.bias'], 1e-6)
@@ -105,13 +108,18 @@ def forward(x, w):
         y = F.layer_norm(t, (WIDTH_CH,), w[p + 'norm2.weight'], w[p + 'norm2.bias'], 1e-6)
         y = F.linear(F.gelu(F.linear(y, w[p + 'mlp.fc1.weight'], w[p + 'mlp.fc1.bias'])), w[p + 'mlp.fc2.weight'], w[p + 'mlp.fc2.bias'])
         t = t + y * w[p + 'layer_scale2.lambda1']
+        if i >= BLOCKS - 4:
+            last.append(F.layer_norm(t, (WIDTH_CH,), w['layernorm.weight'], w['layernorm.bias'], 1e-6))
+    if stacked:
+        return torch.cat(last, -1)
     return F.layer_norm(t, (WIDTH_CH,), w['layernorm.weight'], w['layernorm.bias'], 1e-6)
 
 
 def segmentation_scores(tokens, head):
     sd = head.get('state_dict', head)
     g = 'decode_head.'
-    patches = tokens[:, 1:].transpose(1, 2).reshape(1, WIDTH_CH, HEIGHT // PATCH, WIDTH // PATCH)
+    channels = tokens.shape[-1]
+    patches = tokens[:, 1:].transpose(1, 2).reshape(1, channels, HEIGHT // PATCH, WIDTH // PATCH)
     bn = F.batch_norm(patches, sd[g + 'bn.running_mean'], sd[g + 'bn.running_var'], sd[g + 'bn.weight'], sd[g + 'bn.bias'], False, 0.0, 1e-5)
     return F.conv2d(bn, sd[g + 'conv_seg.weight'], sd[g + 'conv_seg.bias'])[0].flatten(1)
 
@@ -125,18 +133,23 @@ def main(asset, out):
     normalised = ((image - mean) / std).astype(np.float32)
     with torch.no_grad():
         tokens = forward(torch.from_numpy(normalised)[None], w)
+        stacked = forward(torch.from_numpy(normalised)[None], w, stacked=True)
         square = forward(torch.from_numpy(np.ascontiguousarray(normalised[:, :HEIGHT, :HEIGHT]))[None], w)
         imagenet = torch.load(asset / 'dinov2_vits14_linear_head.pth', map_location='cpu', weights_only=True)
         pooled = torch.cat([tokens[:, 0], tokens[:, 1:].mean(1)], -1)
         scores = pooled @ imagenet['weight'].T + imagenet['bias']
         ade = segmentation_scores(tokens, torch.load(asset / 'dinov2_vits14_ade20k_linear_head.pth', map_location='cpu', weights_only=True))
         voc = segmentation_scores(tokens, torch.load(asset / 'dinov2_vits14_voc2012_linear_head.pth', map_location='cpu', weights_only=True))
+        ade_ms = segmentation_scores(stacked, torch.load(asset / 'dinov2_vits14_ade20k_ms_head.pth', map_location='cpu', weights_only=True))
+        voc_ms = segmentation_scores(stacked, torch.load(asset / 'dinov2_vits14_voc2012_ms_head.pth', map_location='cpu', weights_only=True))
     normalised.tofile(out / 'dinov2_reference_image.f32')
     tokens[0].numpy().astype(np.float32).tofile(out / 'dinov2_reference_tokens.f32')
     square[0].numpy().astype(np.float32).tofile(out / 'dinov2_reference_square_tokens.f32')
     scores[0].numpy().astype(np.float32).tofile(out / 'dinov2_reference_imagenet.f32')
     ade.numpy().astype(np.float32).tofile(out / 'dinov2_reference_ade20k.f32')
     voc.numpy().astype(np.float32).tofile(out / 'dinov2_reference_voc2012.f32')
+    ade_ms.numpy().astype(np.float32).tofile(out / 'dinov2_reference_ade20k_ms.f32')
+    voc_ms.numpy().astype(np.float32).tofile(out / 'dinov2_reference_voc2012_ms.f32')
     print('tokens', tuple(tokens.shape), 'imagenet', tuple(scores.shape), 'ade20k', tuple(ade.shape), 'voc2012', tuple(voc.shape))
     print('token magnitude max', float(tokens.abs().max()), 'imagenet top', int(scores.argmax()))
 

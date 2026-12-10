@@ -489,4 +489,75 @@ TEST(VisionQueryModelLaneTest, AModelLaneDoesNotMoveTheSharingOfTheLanesBeforeIt
     }
 }
 
+TEST(VisionQueryClassMaskTest, AClassMaskPutsTheModelLaneFirstAndSeedsFindElementsFromItsClassMap)
+{
+    VisionQuery query;
+    query.intents = VisionIntent::FindElements | VisionIntent::DetectEdges;
+    FindElementsParams find;
+    find.segmentation.space = Kinesis::Vision::SegmentationSpace::ClassMask;
+    find.segmentation.method = ThresholdParams { .value = 0.5F };
+    find.segmentation.classes = { .vocabulary = Kinesis::Vision::LabelVocabulary::Voc2012, .classes = { 8, 15 } };
+    query.find_elements = find;
+    query.detect_edges = DetectEdgesParams {};
+
+    const auto resolved = Kinesis::Vision::resolve(query);
+    ASSERT_EQ(resolved.size(), 3U);
+    ASSERT_TRUE(resolved[0].model.has_value());
+    ASSERT_TRUE(resolved[0].model->class_mask.has_value());
+    EXPECT_EQ(resolved[0].model->class_mask->classes, (std::vector<uint32_t> { 8, 15 }));
+    EXPECT_FALSE(resolved[0].model->classify.has_value());
+    EXPECT_EQ(ops_of(resolved[1].sequence), (std::vector<VisionOp> { VisionOp::RgbaToGray, VisionOp::Canny }));
+    EXPECT_EQ(resolved[1].seed_field, nullptr);
+    EXPECT_EQ(ops_of(resolved[2].sequence),
+        (std::vector<VisionOp> { VisionOp::Threshold, VisionOp::ConnectedComponents, VisionOp::FindContours }));
+    EXPECT_EQ(resolved[2].seed_lane, 0U);
+    ASSERT_NE(resolved[2].seed_field, nullptr);
+    VisionResult result;
+    result.images.class_map = marker_image(0x30);
+    EXPECT_EQ(resolved[2].seed_field(result), result.images.class_map);
+}
+
+TEST(VisionQueryClassMaskTest, ClassifyAndEmbedJoinTheClassMaskLaneAndTheLanesAfterItKeepTheirSharing)
+{
+    VisionQuery query;
+    query.intents = VisionIntent::FindElements | VisionIntent::TrackObjects | VisionIntent::DetectFeatures
+        | VisionIntent::Classify | VisionIntent::Embed;
+    FindElementsParams find;
+    find.segmentation.space = Kinesis::Vision::SegmentationSpace::ClassMask;
+    query.find_elements = find;
+    query.track_objects = TrackObjectsParams {};
+    query.detect_features = DetectFeaturesParams {};
+    query.classify = ClassifyParams {};
+    query.embed = EmbedParams {};
+
+    const auto resolved = Kinesis::Vision::resolve(query);
+    ASSERT_EQ(resolved.size(), 4U);
+    ASSERT_TRUE(resolved[0].model.has_value());
+    EXPECT_TRUE(resolved[0].model->classify.has_value());
+    EXPECT_TRUE(resolved[0].model->embed.has_value());
+    EXPECT_TRUE(resolved[0].model->class_mask.has_value());
+    for (size_t lane = 1; lane < resolved.size(); ++lane)
+        EXPECT_FALSE(resolved[lane].model.has_value()) << lane;
+
+    EXPECT_EQ(resolved[1].seed_field, nullptr);
+    ASSERT_NE(resolved[2].seed_field, nullptr);
+    EXPECT_EQ(resolved[2].seed_lane, 0U);
+    ASSERT_NE(resolved[3].seed_field, nullptr);
+    EXPECT_EQ(resolved[3].seed_lane, 1U);
+}
+
+TEST(VisionQueryClassMaskTest, ASegmentationOtherThanAClassMaskLeavesTheModelLaneLastAndAddsNoClassMask)
+{
+    VisionQuery query;
+    query.intents = VisionIntent::FindElements | VisionIntent::Classify;
+    query.find_elements = FindElementsParams {};
+    query.classify = ClassifyParams {};
+
+    const auto resolved = Kinesis::Vision::resolve(query);
+    ASSERT_EQ(resolved.size(), 2U);
+    EXPECT_FALSE(resolved[0].model.has_value());
+    ASSERT_TRUE(resolved[1].model.has_value());
+    EXPECT_FALSE(resolved[1].model->class_mask.has_value());
+}
+
 } // namespace MayaFlux::Test

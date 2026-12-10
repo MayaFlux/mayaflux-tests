@@ -62,6 +62,15 @@ namespace {
         return heads[static_cast<size_t>(vocabulary)];
     }
 
+    const std::optional<TensorSet>& dinov2_ms_head(LabelVocabulary vocabulary)
+    {
+        static const std::array<std::optional<TensorSet>, 2> heads {
+            read_set<TorchCheckpointReader>(k_asset_directory / "dinov2_vits14_ade20k_ms_head.pth"),
+            read_set<TorchCheckpointReader>(k_asset_directory / "dinov2_vits14_voc2012_ms_head.pth"),
+        };
+        return heads[static_cast<size_t>(vocabulary) - 1];
+    }
+
     std::vector<float> dinov2_floats(const std::string& name)
     {
         std::ifstream file(k_fixture_directory / name, std::ios::binary | std::ios::ate);
@@ -72,6 +81,11 @@ namespace {
         file.seekg(0);
         file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size() * sizeof(float)));
         return out;
+    }
+
+    bool dinov2_ms_ready()
+    {
+        return dinov2_backbone() && dinov2_ms_head(LabelVocabulary::Ade20k) && dinov2_ms_head(LabelVocabulary::Voc2012);
     }
 
     bool dinov2_ready()
@@ -286,6 +300,60 @@ namespace {
 
         EXPECT_THROW(model.attach_head(LabelVocabulary::Voc2012, *dinov2_head(LabelVocabulary::Ade20k)), std::invalid_argument);
         EXPECT_FALSE(model.has_head(LabelVocabulary::Voc2012));
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, DinoV2ModelHostTest, DiagnoseHeadAcceptsTheMultiScaleHeadsAtFourTimesTheWidthAndRefusesThemElsewhere, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets>() }))
+    {
+        if (!dinov2_ms_ready()) {
+            GTEST_SKIP() << "the DINOv2 weights are not present";
+        }
+        for (const auto vocabulary : { LabelVocabulary::Ade20k, LabelVocabulary::Voc2012 }) {
+            EXPECT_TRUE(DinoV2Model::diagnose_head(vocabulary, k_width, *dinov2_ms_head(vocabulary)).empty()) << static_cast<int>(vocabulary);
+            EXPECT_FALSE(DinoV2Model::diagnose_head(vocabulary, 768, *dinov2_ms_head(vocabulary)).empty()) << static_cast<int>(vocabulary);
+        }
+        EXPECT_FALSE(DinoV2Model::diagnose_head(LabelVocabulary::Ade20k, k_width, *dinov2_ms_head(LabelVocabulary::Voc2012)).empty());
+        EXPECT_FALSE(DinoV2Model::diagnose_head(LabelVocabulary::ImageNet1k, k_width, *dinov2_ms_head(LabelVocabulary::Ade20k)).empty());
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, MultiScaleHeadsMatchTheOriginalReadingAndRunBesideALinearHead, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        const auto tokens = dinov2_floats("dinov2_reference_tokens.f32");
+        if (!dinov2_ready() || !dinov2_ms_ready() || image.empty() || tokens.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        DinoV2Model model(*dinov2_backbone());
+        model.attach_head(LabelVocabulary::Ade20k, *dinov2_ms_head(LabelVocabulary::Ade20k));
+        model.attach_head(LabelVocabulary::Voc2012, *dinov2_ms_head(LabelVocabulary::Voc2012));
+        model.attach_head(LabelVocabulary::ImageNet1k, *dinov2_head(LabelVocabulary::ImageNet1k));
+
+        const auto got = model.process(image, k_image_width, k_image_height);
+
+        expect_close(got, tokens, "tokens with stacked heads attached");
+        expect_close(model.patch_scores(LabelVocabulary::Ade20k), dinov2_floats("dinov2_reference_ade20k_ms.f32"), "ade20k multi-scale");
+        expect_close(model.patch_scores(LabelVocabulary::Voc2012), dinov2_floats("dinov2_reference_voc2012_ms.f32"), "voc2012 multi-scale");
+        expect_close(model.class_scores(), dinov2_floats("dinov2_reference_imagenet.f32"), "imagenet beside multi-scale");
+
+        model.attach_head(LabelVocabulary::Ade20k, *dinov2_head(LabelVocabulary::Ade20k));
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+        expect_close(model.patch_scores(LabelVocabulary::Ade20k), dinov2_floats("dinov2_reference_ade20k.f32"), "ade20k replaced by the linear head");
+        expect_close(model.patch_scores(LabelVocabulary::Voc2012), dinov2_floats("dinov2_reference_voc2012_ms.f32"), "voc2012 still multi-scale");
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, AMultiScaleHeadAttachedAfterARunReadsTheStackOfTheNextRun, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        if (!dinov2_ms_ready() || image.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        DinoV2Model model(*dinov2_backbone());
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+        static_cast<void>(model.process(top_left_crop(image, 56, 84), 84, 56));
+
+        model.attach_head(LabelVocabulary::Voc2012, *dinov2_ms_head(LabelVocabulary::Voc2012));
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+
+        expect_close(model.patch_scores(LabelVocabulary::Voc2012), dinov2_floats("dinov2_reference_voc2012_ms.f32"), "voc2012 multi-scale after growth");
     }
 
 } // namespace
