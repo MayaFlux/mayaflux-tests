@@ -388,5 +388,35 @@ namespace {
         }
     }
 
+    MAYAFLUX_TEST_WITH(TEST, DinoV2ModelHostTest, DiagnoseHeadFindsASegmentationHeadUnderAnyPrefixAndStillNamesWhatIsMissing, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets>() }))
+    {
+        if (!dinov2_ms_ready()) {
+            GTEST_SKIP() << "the DINOv2 weights are not present";
+        }
+        const auto nested = [](const TensorSet& set, const std::string& prefix) {
+            TensorSet renamed;
+            for (const auto& tensor : set.tensors) {
+                auto spec = tensor.spec();
+                spec.name = prefix + spec.name;
+                auto copy = Kakshya::TensorData::from_bytes(std::move(spec), tensor.storage());
+                EXPECT_TRUE(copy.has_value());
+                if (copy) {
+                    renamed.tensors.push_back(std::move(*copy));
+                }
+            }
+            return renamed;
+        };
+        for (const auto* prefix : { "state_dict.", "model.module.", "a.b.c." }) {
+            EXPECT_TRUE(DinoV2Model::diagnose_head(LabelVocabulary::Ade20k, k_width, nested(*dinov2_head(LabelVocabulary::Ade20k), prefix)).empty()) << prefix;
+            EXPECT_TRUE(DinoV2Model::diagnose_head(LabelVocabulary::Voc2012, k_width, nested(*dinov2_ms_head(LabelVocabulary::Voc2012), prefix)).empty()) << prefix;
+        }
+
+        auto broken = nested(*dinov2_head(LabelVocabulary::Ade20k), "model.module.");
+        std::erase_if(broken.tensors, [](const auto& tensor) { return tensor.spec().name.ends_with("bn.running_var"); });
+        const auto why = DinoV2Model::diagnose_head(LabelVocabulary::Ade20k, k_width, broken);
+        EXPECT_FALSE(why.empty());
+        EXPECT_NE(why.find("bn.running_var"), std::string::npos) << why;
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
