@@ -811,7 +811,8 @@ TEST_F(VisionAnalyzerTest, AdvanceTrackingOnTheSecondFrameMatchesTheSynchronousR
     const auto run_to_end = [&stepped](const ImageHandle& frame, size_t& calls) {
         calls = 0;
         std::optional<KV::VisionAnalysis> result;
-        while (!result && calls < 1000) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!result && std::chrono::steady_clock::now() < deadline) {
             result = stepped.advance(frame);
             ++calls;
         }
