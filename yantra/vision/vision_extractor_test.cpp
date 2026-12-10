@@ -3,6 +3,7 @@
 
 #include "../../support/vision_test_support.hpp"
 #include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"
+#include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -878,6 +879,162 @@ TEST_F(VisionExtractorTest, OperationCropsTheStackLayerTheAnalysisNames)
     ASSERT_NE(extraction, nullptr);
     ASSERT_TRUE(extraction->image);
     EXPECT_TRUE(color_close(read_pixel(extraction->image, out_size / 2, out_size / 2, out_size), red, 0.05F));
+}
+
+TEST_F(VisionExtractorTest, AnImageModeAnswersItsImageAsHeldData)
+{
+    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const auto frame = solid_region_frame(256, region, glm::vec4 { 0.0F, 1.0F, 0.0F, 1.0F });
+    ASSERT_TRUE(frame);
+
+    KV::VisionAnalysis analysis;
+    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+    analysis.layer = 0U;
+
+    VisionExtractor extractor(extractor_config(VisionExtractMode::Crop));
+    edit_config<VisionExtractorConfig>(extractor, [](auto& c) {
+        c.output_width = 32;
+        c.output_height = 32;
+    });
+    Yantra::ContainerIO input(as_container(frame));
+    input.facets.set(analysis);
+
+    const auto output = extractor.apply_operation(input);
+    const auto held = std::dynamic_pointer_cast<Kakshya::TextureContainer>(output.data);
+    ASSERT_TRUE(held);
+    EXPECT_TRUE(held->is_held(0));
+    EXPECT_EQ(held->to_image().get(), output.facets.get<VisionExtraction>()->image.get());
+    EXPECT_EQ(output.get_container(), output.data);
+    EXPECT_FALSE(output.facets.get(KV::vision_frame()));
+    EXPECT_FALSE(output.facets.get<KV::VisionAnalysis>()->layer);
+}
+
+TEST_F(VisionExtractorTest, AValueModePassesTheDataOn)
+{
+    auto scene = make_three_element_scene();
+    ASSERT_TRUE(scene.frame);
+    const std::shared_ptr<Kakshya::SignalSourceContainer> container = as_container(scene.frame);
+
+    VisionExtractor extractor(extractor_config(VisionExtractMode::SampleRegions));
+    Yantra::ContainerIO input(container, container);
+    input.facets.set(scene.analysis);
+
+    const auto output = extractor.apply_operation(input);
+    EXPECT_EQ(output.data, container);
+    EXPECT_EQ(output.get_container(), container);
+    ASSERT_TRUE(output.facets.get<VisionExtraction>()->samples);
+}
+
+TEST_F(VisionExtractorTest, AnImageModeWithNothingToMakeLeavesNoFrameBehind)
+{
+    const auto frame = pattern_frame(64, [](uint32_t, uint32_t) { return glm::vec4 { 1.0F }; });
+    ASSERT_TRUE(frame);
+
+    VisionExtractor extractor(extractor_config(VisionExtractMode::Crop));
+    Yantra::ContainerIO input(as_container(frame));
+    input.facets.set(KV::vision_frame(), frame);
+    input.facets.set(KV::VisionAnalysis {});
+
+    const auto output = extractor.apply_operation(input);
+    EXPECT_FALSE(output.data);
+    EXPECT_FALSE(output.get_container());
+    EXPECT_FALSE(output.facets.get(KV::vision_frame()));
+}
+
+TEST_F(VisionExtractorTest, TheNextOperationReadsWhatTheExtractorMadeAndNotTheFrame)
+{
+    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const auto frame = solid_region_frame(256, region, glm::vec4 { 1.0F });
+    ASSERT_TRUE(frame);
+
+    KV::VisionAnalysis found;
+    found.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+
+    auto matrix = Yantra::Vision::VisionMatrix::create(
+        { .intents = KV::VisionIntent::MeasureAppearance }, VisionExtractMode::Crop);
+    edit_config<VisionExtractorConfig>(*matrix->extractor(), [](auto& c) {
+        c.output_width = 32;
+        c.output_height = 32;
+    });
+
+    Yantra::ContainerIO from_container(as_container(frame));
+    from_container.facets.set(found);
+    Yantra::ContainerIO from_facet;
+    from_facet.facets.set(KV::vision_frame(), frame);
+    from_facet.facets.set(found);
+
+    for (const auto& input : { from_container, from_facet }) {
+        const auto output = matrix->with(input)
+                                .then<Yantra::VisionExtractor>("extract")
+                                .then<Yantra::VisionAnalyzer>("analyze")
+                                .to_io();
+        const auto* analysis = output.facets.get<KV::VisionAnalysis>();
+        ASSERT_NE(analysis, nullptr);
+        ASSERT_TRUE(analysis->measure_appearance);
+        EXPECT_GT(analysis->measure_appearance->mean_brightness, 0.9F);
+    }
+}
+
+TEST_F(VisionExtractorTest, FedItsOwnImageAnExtractorDoesNotDrawOverIt)
+{
+    const KV::BoundingBox whole { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F };
+    const KV::BoundingBox left { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 1.0F };
+    const auto frame = solid_region_frame(64, left, glm::vec4 { 1.0F, 0.0F, 0.0F, 1.0F });
+    ASSERT_TRUE(frame);
+
+    KV::VisionAnalysis analysis;
+    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { whole } };
+
+    VisionExtractor extractor(extractor_config(VisionExtractMode::Crop));
+    edit_config<VisionExtractorConfig>(extractor, [](auto& c) {
+        c.output_width = 32;
+        c.output_height = 32;
+    });
+
+    Yantra::ContainerIO input(as_container(frame));
+    input.facets.set(analysis);
+    auto first = extractor.apply_operation(input);
+    const auto first_image = first.facets.get<VisionExtraction>()->image;
+    ASSERT_TRUE(first_image);
+
+    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { left } };
+    first.facets.set(analysis);
+    const auto second = extractor.apply_operation(first);
+    const auto second_image = second.facets.get<VisionExtraction>()->image;
+    ASSERT_TRUE(second_image);
+
+    EXPECT_NE(second_image.get(), first_image.get());
+    EXPECT_TRUE(color_close(read_pixel(first_image, 24, 16, 32), { 0.0F, 0.0F, 0.0F, 0.0F }, 0.05F));
+    EXPECT_TRUE(color_close(read_pixel(second_image, 24, 16, 32), { 1.0F, 0.0F, 0.0F, 1.0F }, 0.05F));
+}
+
+TEST_F(VisionExtractorTest, RepeatedImagesOfOneSizeKeepOneContainer)
+{
+    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F };
+    const auto frame = solid_region_frame(64, region, glm::vec4 { 1.0F });
+    ASSERT_TRUE(frame);
+
+    KV::VisionAnalysis analysis;
+    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+
+    VisionExtractor extractor(extractor_config(VisionExtractMode::Crop));
+    const auto sized = [&extractor](uint32_t side) {
+        edit_config<VisionExtractorConfig>(extractor, [side](auto& c) {
+            c.output_width = side;
+            c.output_height = side;
+        });
+    };
+    Yantra::ContainerIO input(as_container(frame));
+    input.facets.set(analysis);
+
+    sized(16);
+    const auto first = extractor.apply_operation(input).data;
+    const auto again = extractor.apply_operation(input).data;
+    sized(32);
+    const auto larger = extractor.apply_operation(input).data;
+    ASSERT_TRUE(first && again && larger);
+    EXPECT_EQ(first, again);
+    EXPECT_NE(first, larger);
 }
 
 } // namespace MayaFlux::Test::Vision

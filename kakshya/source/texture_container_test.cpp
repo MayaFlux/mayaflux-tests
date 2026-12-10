@@ -770,5 +770,81 @@ namespace {
         EXPECT_EQ(read_image(image, pixels.size()), std::vector<uint8_t>(pixels.size(), 0));
     }
 
+    MAYAFLUX_TEST_WITH(TEST_F, TextureContainerGpuTest, HoldingKeepsTheImageWhereItIsUntilTheCpuReads, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const std::vector<uint8_t> pixels { 1, 2, 3, 4, 5, 6, 7, 8 };
+        const auto image = texture_container_loom().create_2d(2, 1, ImageFormat::RGBA8, pixels.data());
+        ASSERT_TRUE(image);
+
+        const auto container = TextureContainer::holding(image);
+        ASSERT_TRUE(container);
+        EXPECT_EQ(container->get_width(), 2U);
+        EXPECT_EQ(container->get_height(), 1U);
+        EXPECT_EQ(container->get_format(), ImageFormat::RGBA8);
+        EXPECT_EQ(container->get_layer_count(), 1U);
+        EXPECT_TRUE(container->is_held(0));
+        EXPECT_FALSE(container->is_held(1));
+        EXPECT_EQ(container->to_image().get(), image.get());
+        EXPECT_TRUE(container->is_held(0));
+
+        const auto normalised = container->as_normalised_float(0);
+        ASSERT_EQ(normalised.size(), pixels.size());
+        EXPECT_NEAR(normalised[4], 5.0F / 255.0F, 1e-6F);
+        EXPECT_FALSE(container->is_held(0));
+        texture_container_loom().release_image(image);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, TextureContainerGpuTest, HoldingAgainReusesTheContainerOnlyForItsOwnImage, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const std::vector<uint8_t> first { 10, 20, 30, 40 };
+        const std::vector<uint8_t> second { 50, 60, 70, 80 };
+        const auto image = texture_container_loom().create_2d(1, 1, ImageFormat::RGBA8, first.data());
+        const auto other = texture_container_loom().create_2d(1, 1, ImageFormat::RGBA8, first.data());
+        ASSERT_TRUE(image && other);
+
+        const auto container = TextureContainer::holding(image);
+        ASSERT_TRUE(container);
+        ASSERT_NEAR(container->as_normalised_float(0)[0], 10.0F / 255.0F, 1e-6F);
+
+        texture_container_loom().upload_data(image, second.data(), second.size());
+        const auto again = TextureContainer::holding(image, container);
+        EXPECT_EQ(again, container);
+        EXPECT_TRUE(again->is_held(0));
+        EXPECT_NEAR(again->as_normalised_float(0)[0], 50.0F / 255.0F, 1e-6F);
+
+        const auto elsewhere = TextureContainer::holding(other, container);
+        ASSERT_TRUE(elsewhere);
+        EXPECT_NE(elsewhere, container);
+        EXPECT_EQ(container->to_image().get(), image.get());
+        EXPECT_EQ(elsewhere->to_image().get(), other.get());
+        texture_container_loom().release_image(image);
+        texture_container_loom().release_image(other);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, TextureContainerGpuTest, AHoldingContainerReleasesOnlyItsOwnHold, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = texture_container_loom().create_2d(1, 1, ImageFormat::RGBA8, nullptr);
+        ASSERT_TRUE(image);
+        {
+            const auto container = TextureContainer::holding(image);
+            ASSERT_TRUE(container);
+        }
+        EXPECT_TRUE(image->is_initialized());
+
+        const auto container = TextureContainer::holding(image);
+        texture_container_loom().release_image(image);
+        EXPECT_TRUE(image->is_initialized());
+        EXPECT_EQ(container->to_image().get(), image.get());
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, TextureContainerGpuTest, HoldingNothingGivesNothing, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        EXPECT_FALSE(TextureContainer::holding(nullptr));
+        const auto layered = texture_container_loom().create_2d_array(2, 2, 2, ImageFormat::RGBA8, nullptr);
+        ASSERT_TRUE(layered);
+        EXPECT_FALSE(TextureContainer::holding(layered));
+        texture_container_loom().release_image(layered);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

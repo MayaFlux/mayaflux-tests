@@ -892,6 +892,35 @@ void main()
         EXPECT_EQ(container_floats(*out, 0), scaled_floats(px, 2.0F));
     }
 
+    TYPED_TEST(TextureExecutionContextGpuTest, AHeldContainerInputIsReadWhereItIs)
+    {
+        const auto shader = load_compute(k_scale_image_source);
+        ASSERT_NE(shader, Portal::Graphics::INVALID_SHADER);
+
+        const auto px = ramp_pixels(k_w, k_h);
+        const auto image = float_image(k_w, k_h, px);
+        ASSERT_NE(image, nullptr);
+        const auto source = Kakshya::TextureContainer::holding(image);
+        ASSERT_TRUE(source);
+
+        Datum<std::vector<Kakshya::DataVariant>> input {};
+        input.set_container(source);
+
+        auto ctx = std::make_shared<TextureExecutionContext>(
+            shader_config(shader, sizeof(ImagePush), { 8, 8, 1 }),
+            ImageFormat::RGBA32F,
+            TextureExecutionContext::OutputMode::CONTAINER);
+        ctx->set_push_constants(ImagePush { .width = k_w, .height = k_h, .scale = 2.0F });
+
+        const auto result = ctx->execute(input, ExecutionContext {});
+
+        const auto out = std::dynamic_pointer_cast<Kakshya::TextureContainer>(result.get_container());
+        ASSERT_NE(out, nullptr);
+        EXPECT_EQ(container_floats(*out, 0), scaled_floats(px, 2.0F));
+        EXPECT_TRUE(source->is_held(0));
+        Portal::Graphics::get_texture_manager().release_image(image);
+    }
+
     TYPED_TEST(TextureExecutionContextGpuTest, ContainerOutputUsesTheDimensionOverride)
     {
         const auto shader = load_compute(k_decimate_image_source);
