@@ -119,6 +119,29 @@ namespace {
         EXPECT_EQ(read_layer(collection, 1, second.size()), second);
     }
 
+    MAYAFLUX_TEST_WITH(TEST_F, TextureCollectionGpuTest, ADestroyedContainerReleasesTheImagesItHolds, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        std::shared_ptr<Core::VKImage> layer;
+        std::shared_ptr<Core::VKImage> array;
+        std::shared_ptr<Core::VKImage> kept;
+        {
+            TextureCollection collection(TextureCollectionSpec { .width = 2, .height = 2 });
+            ASSERT_TRUE(collection.append(make_image(2, 2, texture_collection_ramp(16, 3))));
+            ASSERT_TRUE(collection.append(make_image(2, 2, texture_collection_ramp(16, 91))));
+            layer = collection.to_image(0);
+            kept = collection.to_image(1);
+            array = collection.to_image_array();
+            ASSERT_TRUE(layer && kept && array);
+            loom().retain_image(kept);
+        }
+
+        EXPECT_FALSE(layer->is_initialized());
+        EXPECT_FALSE(array->is_initialized());
+        EXPECT_TRUE(kept->is_initialized());
+        loom().release_image(kept);
+        EXPECT_FALSE(kept->is_initialized());
+    }
+
     MAYAFLUX_TEST_WITH(TEST_F, TextureCollectionGpuTest, AppendRejectsANullImage, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
     {
         TextureCollection collection(TextureCollectionSpec { .width = 2, .height = 2 });

@@ -1210,5 +1210,93 @@ namespace {
         EXPECT_NE(cache.acquire(texture_loom(), sampled_key(16, 16)), nullptr);
     }
 
+    // ------------------------------------------------------------------
+    // Cache ownership
+    // ------------------------------------------------------------------
+
+    TEST_F(TextureLoomTest, AReplacedCacheImageIsReleased)
+    {
+        ASSERT_TRUE(texture_loom().initialize(backend()));
+        ImageCacheEntry entry;
+
+        const ImagePtr first = texture_loom().acquire_cached_image(entry, sampled_key(8, 8));
+        const ImagePtr again = texture_loom().acquire_cached_image(entry, sampled_key(8, 8));
+        ASSERT_TRUE(first && first->is_initialized());
+        EXPECT_EQ(again, first);
+
+        const ImagePtr second = texture_loom().acquire_cached_image(entry, sampled_key(16, 16));
+        ASSERT_TRUE(second && second->is_initialized());
+        EXPECT_FALSE(first->is_initialized());
+    }
+
+    TEST_F(TextureLoomTest, AReplacedCacheImageSurvivesAnotherHolder)
+    {
+        ASSERT_TRUE(texture_loom().initialize(backend()));
+        ImageCacheEntry entry;
+
+        const ImagePtr first = texture_loom().acquire_cached_image(entry, sampled_key(8, 8));
+        texture_loom().retain_image(first);
+        ASSERT_NE(texture_loom().acquire_cached_image(entry, sampled_key(16, 16)), nullptr);
+
+        EXPECT_TRUE(first->is_initialized());
+        texture_loom().release_image(first);
+        EXPECT_FALSE(first->is_initialized());
+    }
+
+    TEST_F(TextureLoomTest, ARefusedCacheRequestKeepsTheCachedImage)
+    {
+        ASSERT_TRUE(texture_loom().initialize(backend()));
+        ImageCacheEntry entry;
+
+        const ImagePtr first = texture_loom().acquire_cached_image(entry, sampled_key(8, 8));
+        EXPECT_EQ(texture_loom().acquire_cached_image(entry, sampled_key(0, 8)), nullptr);
+
+        EXPECT_EQ(entry.image, first);
+        EXPECT_TRUE(first->is_initialized());
+    }
+
+    TEST_F(TextureLoomTest, ADestroyedCacheSetReleasesItsImages)
+    {
+        ASSERT_TRUE(texture_loom().initialize(backend()));
+        ImagePtr dropped;
+        ImagePtr held;
+        {
+            ImageCacheSet cache(1U << 20);
+            dropped = cache.acquire(texture_loom(), sampled_key(8, 8));
+            held = cache.acquire(texture_loom(), sampled_key(16, 16));
+            ASSERT_TRUE(dropped && held);
+            texture_loom().retain_image(held);
+        }
+
+        EXPECT_FALSE(dropped->is_initialized());
+        EXPECT_TRUE(held->is_initialized());
+    }
+
+    TEST_F(TextureLoomTest, MovingACacheSetNeitherLosesNorDoubleReleasesImages)
+    {
+        ASSERT_TRUE(texture_loom().initialize(backend()));
+        ImagePtr replaced;
+        ImagePtr moved;
+        {
+            ImageCacheSet target(1U << 20);
+            replaced = target.acquire(texture_loom(), sampled_key(8, 8));
+            {
+                ImageCacheSet source(1U << 20);
+                moved = source.acquire(texture_loom(), sampled_key(16, 16));
+                texture_loom().retain_image(moved);
+                texture_loom().retain_image(replaced);
+                target = std::move(source);
+            }
+            EXPECT_EQ(target.acquire(texture_loom(), sampled_key(16, 16)), moved);
+        }
+
+        EXPECT_TRUE(moved->is_initialized());
+        EXPECT_TRUE(replaced->is_initialized());
+        texture_loom().release_image(moved);
+        texture_loom().release_image(replaced);
+        EXPECT_FALSE(moved->is_initialized());
+        EXPECT_FALSE(replaced->is_initialized());
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

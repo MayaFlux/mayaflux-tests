@@ -3,9 +3,13 @@
 
 #include "../window_test_support.hpp"
 
+#include "../../support/vulkan_test_support.hpp"
+
+#include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Kakshya/DataProcessingChain.hpp"
 #include "MayaFlux/Kakshya/Processors/WindowAccessProcessor.hpp"
 #include "MayaFlux/Kakshya/Source/WindowContainer.hpp"
+#include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -723,6 +727,57 @@ namespace {
         const WindowContainer container(window, k_history);
 
         EXPECT_EQ(container.get_image_format(), ImageFormat::BGRA8_SRGB);
+    }
+
+    class WindowContainerImageTest : public ::testing::Test {
+    protected:
+        void SetUp() override
+        {
+            if (!vulkan_unavailable_reason().empty()) {
+                GTEST_SKIP() << "No usable Vulkan device: " << vulkan_unavailable_reason();
+            }
+            backend = std::make_shared<Core::VulkanBackend>();
+            if (!backend->initialize(headless_graphics_config())) {
+                GTEST_SKIP() << "The Vulkan backend did not initialise";
+            }
+            loom().shutdown();
+            ASSERT_TRUE(loom().initialize(backend));
+        }
+
+        void TearDown() override
+        {
+            loom().shutdown();
+            backend.reset();
+        }
+
+        static Portal::Graphics::TextureLoom& loom() { return Portal::Graphics::get_texture_manager(); }
+
+        std::shared_ptr<Core::VulkanBackend> backend;
+    };
+
+    MAYAFLUX_TEST_WITH(TEST_F, WindowContainerImageTest, ADestroyedContainerReleasesTheImagesItHolds, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        std::shared_ptr<Core::VKImage> surface;
+        std::shared_ptr<Core::VKImage> frame;
+        std::shared_ptr<Core::VKImage> region;
+        {
+            WindowRig rig;
+            rig.container->create_default_processor();
+            (void)rig.display.present(5);
+            rig.container->process_default();
+
+            surface = rig.container->to_image();
+            frame = rig.container->image_at(0);
+            region = rig.container->region_to_image(Region({ 0, 0 }, { 1, 1 }));
+            ASSERT_TRUE(surface && frame && region);
+            loom().retain_image(surface);
+        }
+
+        EXPECT_FALSE(frame->is_initialized());
+        EXPECT_FALSE(region->is_initialized());
+        EXPECT_TRUE(surface->is_initialized());
+        loom().release_image(surface);
+        EXPECT_FALSE(surface->is_initialized());
     }
 
 } // namespace

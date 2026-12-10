@@ -15,9 +15,10 @@
 #include "MayaFlux/Kriya/BufferPipeline.hpp"
 #include "MayaFlux/Kriya/Chimera.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
-#include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
+#include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
 #include "MayaFlux/Vruta/ChronUtils.hpp"
+#include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -927,6 +928,39 @@ namespace {
         EXPECT_EQ(layer_bytes(0), VideoSupport::frame_bytes(2));
         EXPECT_EQ(layer_bytes(1), VideoSupport::frame_bytes(5));
         EXPECT_EQ(layer_bytes(2), blank());
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, ChimeraImageTest, ALayerHoldsItsImageUntilItIsReplacedOrTheSetGoes, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto declared = make_image(2);
+        const auto later = make_image(5);
+        const auto last = make_image(8);
+        ASSERT_TRUE(declared && later && last);
+
+        {
+            Chimera chimera = builder().layer().from(declared).layer().start();
+            ASSERT_EQ(chimera.layer_count(), 2U);
+
+            loom().release_image(declared);
+            EXPECT_TRUE(declared->is_initialized());
+            frames->tick(2);
+            EXPECT_EQ(layer_bytes(0), VideoSupport::frame_bytes(2));
+
+            chimera.set(0, later);
+            loom().release_image(later);
+            EXPECT_FALSE(declared->is_initialized());
+            EXPECT_TRUE(later->is_initialized());
+
+            chimera.set(0, still(1));
+            EXPECT_FALSE(later->is_initialized());
+
+            chimera.set(1, last);
+            loom().release_image(last);
+            EXPECT_TRUE(last->is_initialized());
+        }
+
+        pipelines.clear();
+        EXPECT_FALSE(last->is_initialized());
     }
 
     MAYAFLUX_TEST_WITH(TEST_F, ChimeraImageTest, SettingAGpuImageReplacesTheLayerWithTheNewImage, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
