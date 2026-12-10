@@ -1654,6 +1654,12 @@ namespace {
         mill_spec.use_vertex_extent = false;
         render->set_mill_spec(mill_spec);
 
+#if defined(MAYAFLUX_PLATFORM_WINDOWS)
+        network->get_slot(0).local_transform[3].z = 0.5F;
+        network->get_slot(1).local_transform[3].z = 0.5F;
+        network->process_batch(1);
+#endif
+
         root->process_default();
         Buffers::PresentProcessor presenter;
         presenter.processing_function(root);
