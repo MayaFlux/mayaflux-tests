@@ -4,6 +4,8 @@
 #include "../../support/vision_test_support.hpp"
 #include "trackon2_support.hpp"
 
+#include <random>
+
 #include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::trackon_weights, ::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -44,6 +46,35 @@ namespace {
     std::vector<KV::TrackResult> tracks_of(const KV::VisionAnalysis& analysis)
     {
         return analysis.track_objects ? analysis.track_objects->tracks : std::vector<KV::TrackResult> {};
+    }
+
+    /** A frame that shows nothing of the clip, as a camera may deliver before it settles. */
+    ImageHandle noise_image(uint32_t seed)
+    {
+        const auto width = static_cast<uint32_t>(TrackOn::k_width);
+        const auto height = static_cast<uint32_t>(TrackOn::k_height);
+        std::mt19937 engine(seed);
+        std::uniform_real_distribution<float> draw(0.0F, 1.0F);
+        std::vector<float> pixels(static_cast<size_t>(width) * height * 4, 1.0F);
+        for (size_t i = 0; i < pixels.size(); ++i) {
+            if (i % 4 != 3) {
+                pixels[i] = draw(engine);
+            }
+        }
+        return rgba_image(width, height, pixels);
+    }
+
+    KV::VisionQuery detected(uint32_t confirm_after)
+    {
+        auto query = appearance({});
+        query.track_objects->peaks = { .threshold = 0.05F, .nms_radius = 24 };
+        query.track_objects->appearance->confirm_after = confirm_after;
+        return query;
+    }
+
+    size_t visible_in(const std::vector<KV::TrackResult>& tracks)
+    {
+        return static_cast<size_t>(std::ranges::count_if(tracks, [](const auto& track) { return track.tracked; }));
     }
 
 }
@@ -242,6 +273,80 @@ TEST_F(TrackOnVisionLaneTest, TheMatrixFindsTheTrackerLaneAndNotTheDetectionThat
     ASSERT_TRUE(tracked);
     EXPECT_TRUE(std::holds_alternative<std::vector<KV::TrackResult>>(tracked->structured));
     EXPECT_FALSE(matrix->result(KV::VisionIntent::DetectFeatures));
+}
+
+TEST_F(TrackOnVisionLaneTest, PointsDetectedOnAFrameThatIsNotTheSceneArePickedAgainAfterTheirTrial)
+{
+    if (!TrackOn::present()) {
+        GTEST_SKIP() << "the Track-On2 weights are not present";
+    }
+    constexpr uint32_t trial = 4;
+    const auto scene = clip_image(0);
+    VisionAnalyzer analyzer(analyzer_config(detected(trial)));
+    static_cast<void>(analyzer.analyze_vision(noise_image(1)));
+
+    for (uint32_t n = 1; n < trial; ++n) {
+        const auto tracks = tracks_of(analyzer.analyze_vision(scene));
+        ASSERT_FALSE(tracks.empty()) << n;
+        EXPECT_LT(visible_in(tracks) * 2, tracks.size()) << "points picked on noise should not be found in the scene";
+    }
+    static_cast<void>(analyzer.analyze_vision(scene));
+    const auto again = tracks_of(analyzer.analyze_vision(scene));
+    ASSERT_FALSE(again.empty());
+    EXPECT_GT(visible_in(again) * 2, again.size());
+    EXPECT_EQ(again.front().id, 1U);
+}
+
+TEST_F(TrackOnVisionLaneTest, APickThatHeldItsTrialIsKeptThroughALaterTotalOcclusion)
+{
+    if (!TrackOn::present()) {
+        GTEST_SKIP() << "the Track-On2 weights are not present";
+    }
+    constexpr uint32_t trial = 3;
+    const auto scene = clip_image(0);
+    VisionAnalyzer analyzer(analyzer_config(detected(trial)));
+    std::vector<KV::TrackResult> held;
+    for (uint32_t n = 0; n <= trial; ++n) {
+        held = tracks_of(analyzer.analyze_vision(scene));
+    }
+    ASSERT_FALSE(held.empty());
+    ASSERT_GT(visible_in(held) * 2, held.size());
+
+    for (uint32_t n = 0; n < 3 * trial; ++n) {
+        ASSERT_EQ(tracks_of(analyzer.analyze_vision(noise_image(10 + n))).size(), held.size()) << n;
+    }
+    const auto back = tracks_of(analyzer.analyze_vision(scene));
+    ASSERT_EQ(back.size(), held.size());
+    EXPECT_GT(visible_in(back) * 2, back.size());
+    EXPECT_GE(back.front().age, held.front().age);
+}
+
+TEST_F(TrackOnVisionLaneTest, NamedPointsAndADetectionWithNoTrialAreNeverPickedAgain)
+{
+    if (!TrackOn::present()) {
+        GTEST_SKIP() << "the Track-On2 weights are not present";
+    }
+    const auto scene = clip_image(0);
+
+    VisionAnalyzer kept(analyzer_config(detected(0)));
+    const size_t picked = tracks_of(kept.analyze_vision(noise_image(1))).size();
+    ASSERT_GT(picked, 0U);
+
+    auto query = appearance(TrackOn::normalised_points(0, 3));
+    query.track_objects->appearance->confirm_after = 2;
+    VisionAnalyzer named(analyzer_config(query));
+    static_cast<void>(named.analyze_vision(noise_image(2)));
+
+    std::vector<KV::TrackResult> from_noise;
+    std::vector<KV::TrackResult> from_names;
+    for (uint32_t n = 0; n < 6; ++n) {
+        from_noise = tracks_of(kept.analyze_vision(scene));
+        from_names = tracks_of(named.analyze_vision(scene));
+    }
+    EXPECT_EQ(from_noise.size(), picked);
+    EXPECT_LT(visible_in(from_noise) * 2, from_noise.size());
+    ASSERT_EQ(from_names.size(), 3U);
+    EXPECT_LT(visible_in(from_names), 2U);
 }
 
 } // namespace MayaFlux::Test::Vision
