@@ -26,7 +26,11 @@ dinov2_reference_imagenet.f32 (1000 scores), dinov2_reference_ade20k.f32 and
 dinov2_reference_voc2012.f32 (a row for each class, one value for each of the 96
 patches), and the same two from the multi-scale heads, which read the last four
 blocks each put through the final layer norm and stacked: dinov2_reference_ade20k_ms.f32
-and dinov2_reference_voc2012_ms.f32. dinov2_reference_grid37_tokens.f32 holds tokens 0, 1, 37, 38,
+and dinov2_reference_voc2012_ms.f32. dinov2_reference_depth.f32 is the NYU linear depth
+head's map, 32 rows of 48 cells: the last block's tokens before the final layer norm, each
+patch joined with the class token, resized 4 times bilinearly without aligned corners,
+through the 1 by 1 convolution, and the depth its 256 bins from 0.001 to 10 expect, each
+weighing relu plus 0.1, as BNHead does at the commit above. dinov2_reference_grid37_tokens.f32 holds tokens 0, 1, 37, 38,
 700 and 1369 of a 518 by 518 image, the learned 37 by 37 grid, whose pixels are
 ((7x + 13y + 31c) mod 256) / 255 before normalising; there the position table is
 used as it is, as the original code does.
@@ -94,7 +98,7 @@ def positions(table, h0, w0):
     return torch.cat([cls, resized.permute(0, 2, 3, 1).reshape(1, h0 * w0, WIDTH_CH)], 1)
 
 
-def forward(x, w, stacked=False):
+def forward(x, w, stacked=False, before_norm=False):
     h0, w0 = x.shape[2] // PATCH, x.shape[3] // PATCH
     t = F.conv2d(x, w['embeddings.patch_embeddings.projection.weight'], w['embeddings.patch_embeddings.projection.bias'], stride=PATCH)
     t = t.flatten(2).transpose(1, 2)
@@ -117,6 +121,8 @@ def forward(x, w, stacked=False):
             last.append(F.layer_norm(t, (WIDTH_CH,), w['layernorm.weight'], w['layernorm.bias'], 1e-6))
     if stacked:
         return torch.cat(last, -1)
+    if before_norm:
+        return t
     return F.layer_norm(t, (WIDTH_CH,), w['layernorm.weight'], w['layernorm.bias'], 1e-6)
 
 
@@ -127,6 +133,18 @@ def segmentation_scores(tokens, head):
     patches = tokens[:, 1:].transpose(1, 2).reshape(1, channels, HEIGHT // PATCH, WIDTH // PATCH)
     bn = F.batch_norm(patches, sd[g + 'bn.running_mean'], sd[g + 'bn.running_var'], sd[g + 'bn.weight'], sd[g + 'bn.bias'], False, 0.0, 1e-5)
     return F.conv2d(bn, sd[g + 'conv_seg.weight'], sd[g + 'conv_seg.bias'])[0].flatten(1)
+
+
+def depth_map(tokens, head):
+    sd = head['state_dict']
+    patches = tokens[:, 1:].transpose(1, 2).reshape(1, WIDTH_CH, HEIGHT // PATCH, WIDTH // PATCH)
+    cls = tokens[:, 0, :, None, None].expand_as(patches)
+    joined = torch.cat((patches, cls), 1)
+    fine = F.interpolate(joined, size=[4 * s for s in patches.shape[2:]], mode='bilinear', align_corners=False)
+    logit = torch.relu(F.conv2d(fine, sd['decode_head.conv_depth.weight'], sd['decode_head.conv_depth.bias'])) + 0.1
+    logit = logit / logit.sum(dim=1, keepdim=True)
+    bins = torch.linspace(0.001, 10.0, logit.shape[1])
+    return torch.einsum('ikmn,k->imn', [logit, bins])[0]
 
 
 GRID_TOKENS = (0, 1, 37, 38, 700, 1369)
@@ -159,6 +177,10 @@ def main(asset, out):
         voc = segmentation_scores(tokens, torch.load(asset / 'dinov2_vits14_voc2012_linear_head.pth', map_location='cpu', weights_only=True))
         ade_ms = segmentation_scores(stacked, torch.load(asset / 'dinov2_vits14_ade20k_ms_head.pth', map_location='cpu', weights_only=True))
         voc_ms = segmentation_scores(stacked, torch.load(asset / 'dinov2_vits14_voc2012_ms_head.pth', map_location='cpu', weights_only=True))
+        safe = [(np._core.multiarray.scalar, 'numpy.core.multiarray.scalar'), np.dtype, np.dtypes.Float32DType, np.dtypes.Float64DType]
+        with torch.serialization.safe_globals(safe):
+            nyu = torch.load(asset / 'dinov2_vits14_nyu_linear_head.pth', map_location='cpu', weights_only=True)
+        depth = depth_map(forward(torch.from_numpy(normalised)[None], w, before_norm=True), nyu)
         grid = grid_image()
         grid_normalised = ((grid - mean) / std).astype(np.float32)
         grid_tokens = forward(torch.from_numpy(grid_normalised)[None], w)[0, list(GRID_TOKENS)]
@@ -171,6 +193,7 @@ def main(asset, out):
     voc.numpy().astype(np.float32).tofile(out / 'dinov2_reference_voc2012.f32')
     ade_ms.numpy().astype(np.float32).tofile(out / 'dinov2_reference_ade20k_ms.f32')
     voc_ms.numpy().astype(np.float32).tofile(out / 'dinov2_reference_voc2012_ms.f32')
+    depth.numpy().astype(np.float32).tofile(out / 'dinov2_reference_depth.f32')
     print('tokens', tuple(tokens.shape), 'imagenet', tuple(scores.shape), 'ade20k', tuple(ade.shape), 'voc2012', tuple(voc.shape))
     print('token magnitude max', float(tokens.abs().max()), 'imagenet top', int(scores.argmax()))
 

@@ -50,4 +50,100 @@ namespace {
     }
 
 }
+
+namespace {
+
+    constexpr double k_turn = 2.0 * std::numbers::pi;
+
+    std::vector<Eigen::VectorXd> samples_of(std::initializer_list<double> values)
+    {
+        std::vector<Eigen::VectorXd> out;
+        for (const double value : values) {
+            out.push_back(Eigen::VectorXd::Constant(1, value));
+        }
+        return out;
+    }
+
+    Eigen::VectorXd one(double value)
+    {
+        return Eigen::VectorXd::Constant(1, value);
+    }
+
+}
+
+TEST(FeatureExtentTest, ADemonstrationAcrossTheSeamCentresOnTheSeam)
+{
+    const auto samples = samples_of({ 3.1, -3.1 });
+    const Kinesis::FeatureMetric metric { .weights = one(1.0), .periods = one(k_turn) };
+    const auto extent = Kinesis::fit_ellipsoid(samples, 2.0, 0.5, one(k_turn));
+
+    EXPECT_DOUBLE_EQ(Kinesis::membership(extent, one(std::numbers::pi), metric), 1.0);
+    EXPECT_DOUBLE_EQ(Kinesis::membership(extent, one(-std::numbers::pi), metric), 1.0);
+    EXPECT_DOUBLE_EQ(Kinesis::membership(extent, one(0.0), metric), 0.0);
+}
+
+TEST(FeatureExtentTest, ABoxFittedAcrossTheSeamDoesNotCoverTheRestOfTheCircle)
+{
+    const auto samples = samples_of({ 3.1, -3.1 });
+    const Kinesis::FeatureMetric metric { .weights = one(1.0), .periods = one(k_turn) };
+    const auto extent = Kinesis::fit_box(samples, 1.0, 0.15, one(k_turn));
+
+    EXPECT_DOUBLE_EQ(Kinesis::membership(extent, one(std::numbers::pi), metric), 1.0);
+    EXPECT_DOUBLE_EQ(Kinesis::membership(extent, one(-3.12), metric), 1.0);
+    EXPECT_DOUBLE_EQ(Kinesis::membership(extent, one(0.0), metric), 0.0);
+    EXPECT_DOUBLE_EQ(Kinesis::membership(extent, one(2.0), metric), 0.0);
+}
+
+TEST(FeatureExtentTest, SpreadOnAWrappingAxisIsMeasuredRoundTheCircle)
+{
+    const auto samples = samples_of({ 3.1, -3.1 });
+    EXPECT_GT(Kinesis::fit_metric(samples, one(k_turn)).weights(0), 20.0);
+    EXPECT_LT(Kinesis::fit_metric(samples).weights(0), 1.0);
+}
+
+TEST(FeatureExtentTest, AnExtentFittedFromNothingHoldsNothing)
+{
+    const std::vector<Eigen::VectorXd> nothing;
+    const auto metric = Kinesis::FeatureMetric::uniform(2);
+    const Eigen::VectorXd point = Eigen::VectorXd::Zero(2);
+
+    EXPECT_DOUBLE_EQ(Kinesis::membership(Kinesis::fit_box(nothing), point, metric), 0.0);
+    EXPECT_DOUBLE_EQ(Kinesis::membership(Kinesis::fit_ellipsoid(nothing), point, metric), 0.0);
+}
+
+TEST(FeatureExtentTest, TheAxisFurthestOutGovernsABox)
+{
+    const Kinesis::BoxExtent soft { .lower = Eigen::Vector2d(0.0, 0.0), .upper = Eigen::Vector2d(1.0, 1.0), .softness = Eigen::Vector2d(1.0, 1.0) };
+    const Kinesis::BoxExtent hard { .lower = soft.lower, .upper = soft.upper, .softness = {} };
+    const auto metric = Kinesis::FeatureMetric::uniform(2);
+
+    EXPECT_NEAR(Kinesis::membership(soft, Eigen::Vector2d(0.5, 1.5), metric), 0.5, 1e-12);
+    EXPECT_DOUBLE_EQ(Kinesis::membership(soft, Eigen::Vector2d(0.5, 3.0), metric), 0.0);
+    EXPECT_DOUBLE_EQ(Kinesis::membership(hard, Eigen::Vector2d(0.5, 1.0001), metric), 0.0);
+}
+
+TEST(FeatureExtentTest, AnAxisThatNeverVariedStaysFinite)
+{
+    const auto extent = Kinesis::fit_ellipsoid(samples_of({ 0.0, 0.0, 0.0 }));
+    const auto metric = Kinesis::FeatureMetric::uniform(1);
+
+    EXPECT_DOUBLE_EQ(Kinesis::membership(extent, one(0.0), metric), 1.0);
+    EXPECT_DOUBLE_EQ(Kinesis::membership(extent, one(0.1), metric), 0.0);
+}
+
+TEST(FeatureExtentTest, ALatchHoldsBetweenItsLevelsAndForgetsOnReset)
+{
+    Kinesis::ThresholdLatch latch(0.8, 0.2);
+
+    EXPECT_FALSE(latch.update(0.79));
+    EXPECT_TRUE(latch.update(0.8));
+    EXPECT_TRUE(latch.update(0.5));
+    EXPECT_FALSE(latch.update(0.2));
+    EXPECT_FALSE(latch.update(0.5));
+    EXPECT_TRUE(latch.update(1.0));
+    latch.reset();
+    EXPECT_FALSE(latch.engaged());
+    EXPECT_FALSE(latch.update(0.5));
+}
+
 }

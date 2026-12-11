@@ -29,6 +29,7 @@ namespace {
     const fs::path k_backbone = "data/tensors/dinov2_vits14/dinov2_vits14.safetensors";
     const fs::path k_classifier = "data/tensors/dinov2_vits14/dinov2_vits14_linear_head.pth";
     const fs::path k_voc_head = "data/tensors/dinov2_vits14/dinov2_vits14_voc2012_linear_head.pth";
+    const fs::path k_depth_head = "data/tensors/dinov2_vits14/dinov2_vits14_nyu_linear_head.pth";
 
     class DinoV2VisionLaneTest : public VisionGpuFixture { };
 
@@ -87,6 +88,21 @@ namespace {
         query.intents = KV::VisionIntent::Classify | KV::VisionIntent::Embed;
         query.classify = KV::ClassifyParams { .top_k = 3 };
         query.embed = KV::EmbedParams { .keep_patches = keep_patches };
+        return query;
+    }
+
+    std::vector<float> depth_values(const std::shared_ptr<Kakshya::TextureContainer>& depth)
+    {
+        const auto& layers = depth->get_data();
+        const auto* values = layers.empty() ? nullptr : std::get_if<std::vector<float>>(&layers.front());
+        return values ? *values : std::vector<float> {};
+    }
+
+    KV::VisionQuery depth_query()
+    {
+        KV::VisionQuery query;
+        query.intents = KV::VisionIntent::EstimateDepth;
+        query.estimate_depth = KV::EstimateDepthParams {};
         return query;
     }
 
@@ -544,6 +560,105 @@ TEST_F(DinoV2VisionLaneTest, LabelClassesOfAnExecutorThatHasNotRunIsEmpty)
     EXPECT_TRUE(executor.label_classes(frame, 0, 21, k_frame_size, k_frame_size).empty());
     EXPECT_TRUE(executor.label_classes(frame, 3, 0, k_frame_size, k_frame_size).empty());
     EXPECT_TRUE(executor.label_classes(nullptr, 3, 21, k_frame_size, k_frame_size).empty());
+}
+
+TEST_F(DinoV2VisionLaneTest, DepthComesAtTheModelsSizeAsTheModelItselfGivesIt)
+{
+    if (!lane_weights_present() || !fs::exists(k_depth_head)) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    const auto frame = lane_frame();
+    DinoV2Model reference(lane_tensors<IO::SafetensorsReader>(k_backbone));
+    reference.attach_depth_head(lane_tensors<IO::TorchCheckpointReader>(k_depth_head), 0.001F, 10.0F);
+    static_cast<void>(reference.process(normalised_planes(frame), k_frame_size, k_frame_size));
+    const auto cells = reference.depth();
+    const auto [least, most] = std::ranges::minmax(cells);
+
+    VisionAnalyzer analyzer(lane_config(depth_query()));
+    const auto analysis = analyzer.analyze_vision(frame);
+
+    ASSERT_NE(analysis.depth, nullptr);
+    const auto image = analysis.depth->to_image(0);
+    ASSERT_EQ(image->get_width(), k_frame_size);
+    ASSERT_EQ(image->get_height(), k_frame_size);
+    const auto map = depth_values(analysis.depth);
+    ASSERT_EQ(map.size(), static_cast<size_t>(k_frame_size) * k_frame_size);
+    for (const float value : map) {
+        ASSERT_GE(value, least - 1.0e-3F);
+        ASSERT_LE(value, most + 1.0e-3F);
+    }
+    const auto side = static_cast<size_t>(k_frame_size / DinoV2Model::patch_size) * DinoV2Model::depth_upsample;
+    ASSERT_EQ(cells.size(), side * side);
+    EXPECT_NEAR(map.front(), cells.front(), 1.0e-2F);
+    EXPECT_NEAR(map.back(), cells.back(), 1.0e-2F);
+}
+
+TEST_F(DinoV2VisionLaneTest, DepthClassMaskAndClassifyShareRunAfterRunAndTheirResultsStayReadable)
+{
+    if (!lane_weights_present() || !fs::exists(k_depth_head)) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    auto query = class_mask_query({}, KV::VisionIntent::EstimateDepth | KV::VisionIntent::Classify | KV::VisionIntent::Embed);
+    query.estimate_depth = KV::EstimateDepthParams {};
+    query.classify = KV::ClassifyParams {};
+    query.embed = KV::EmbedParams {};
+    VisionAnalyzer analyzer(lane_config(query));
+    const auto frame = lane_frame();
+
+    const auto first = analyzer.analyze_vision(frame);
+    ASSERT_NE(first.depth, nullptr);
+    ASSERT_NE(first.class_map, nullptr);
+    ASSERT_TRUE(first.classify.has_value());
+    ASSERT_TRUE(first.embed.has_value());
+    const auto depth = depth_values(first.depth);
+    const auto classes = read_floats(first.class_map->to_image(0));
+    const auto label = first.classify->top[0].first;
+    const auto embedding = embedding_values(*first.embed);
+
+    for (int run = 0; run < 3; ++run) {
+        const auto again = analyzer.analyze_vision(frame);
+        ASSERT_NE(again.depth, nullptr) << run;
+        ASSERT_NE(again.class_map, nullptr) << run;
+        const auto depth_again = depth_values(again.depth);
+        const auto classes_again = read_floats(again.class_map->to_image(0));
+        ASSERT_EQ(depth_again.size(), depth.size());
+        ASSERT_EQ(classes_again.size(), classes.size());
+        for (size_t n = 0; n < depth.size(); ++n) {
+            ASSERT_NEAR(depth_again[n], depth[n], 1.0e-3F) << run << " at " << n;
+        }
+        for (size_t n = 0; n < classes.size(); ++n) {
+            ASSERT_NEAR(classes_again[n], classes[n], 1.0e-3F) << run << " at " << n;
+        }
+        EXPECT_EQ(again.classify->top[0].first, label);
+        const auto patches = again.embed->patches->get_data().to_vector<float>();
+        ASSERT_TRUE(patches.has_value());
+        const size_t tokens = patches->size() / k_width;
+        for (size_t feature = 0; feature < k_width; ++feature) {
+            ASSERT_NEAR((*patches)[feature * tokens], embedding[feature], 5.0e-3F + 2.0e-3F * std::abs(embedding[feature])) << run;
+        }
+    }
+}
+
+TEST_F(DinoV2VisionLaneTest, DepthStepsWithoutWaitingAndSurvivesAResetInFlight)
+{
+    if (!lane_weights_present() || !fs::exists(k_depth_head)) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    const auto frame = lane_frame();
+    VisionAnalyzer analyzer(lane_config(depth_query()));
+
+    static_cast<void>(analyzer.advance(frame));
+    analyzer.reset();
+    std::optional<KV::VisionAnalysis> got;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    while (!got && std::chrono::steady_clock::now() < deadline) {
+        got = analyzer.advance(frame);
+        std::this_thread::yield();
+    }
+
+    ASSERT_TRUE(got.has_value());
+    ASSERT_NE(got->depth, nullptr);
+    EXPECT_FALSE(got->classify.has_value());
 }
 
 } // namespace MayaFlux::Test::Vision

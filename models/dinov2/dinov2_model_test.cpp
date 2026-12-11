@@ -83,6 +83,17 @@ namespace {
         return out;
     }
 
+    const std::optional<TensorSet>& dinov2_depth_head()
+    {
+        static const std::optional<TensorSet> weights = read_set<TorchCheckpointReader>(k_asset_directory / "dinov2_vits14_nyu_linear_head.pth");
+        return weights;
+    }
+
+    bool dinov2_depth_ready()
+    {
+        return dinov2_backbone() && dinov2_depth_head();
+    }
+
     bool dinov2_ms_ready()
     {
         return dinov2_backbone() && dinov2_ms_head(LabelVocabulary::Ade20k) && dinov2_ms_head(LabelVocabulary::Voc2012);
@@ -416,6 +427,74 @@ namespace {
         const auto why = DinoV2Model::diagnose_head(LabelVocabulary::Ade20k, k_width, broken);
         EXPECT_FALSE(why.empty());
         EXPECT_NE(why.find("bn.running_var"), std::string::npos) << why;
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, DinoV2ModelHostTest, DiagnoseDepthHeadRefusesAnotherWidthAMissingTensorAndAnotherHead, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets>() }))
+    {
+        if (!dinov2_depth_ready() || !dinov2_ready()) {
+            GTEST_SKIP() << "the DINOv2 weights are not present";
+        }
+        EXPECT_TRUE(DinoV2Model::diagnose_depth_head(k_width, *dinov2_depth_head()).empty());
+        EXPECT_FALSE(DinoV2Model::diagnose_depth_head(768, *dinov2_depth_head()).empty());
+        EXPECT_FALSE(DinoV2Model::diagnose_depth_head(k_width, TensorSet {}).empty());
+        EXPECT_FALSE(DinoV2Model::diagnose_depth_head(k_width, *dinov2_head(LabelVocabulary::Ade20k)).empty());
+
+        TensorSet damaged = *dinov2_depth_head();
+        std::erase_if(damaged.tensors, [](const auto& tensor) { return tensor.spec().name.ends_with("conv_depth.bias"); });
+        const auto why = DinoV2Model::diagnose_depth_head(k_width, damaged);
+        EXPECT_NE(why.find("conv_depth.bias"), std::string::npos) << why;
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, DepthMatchesTheOriginalReadingAndStaysInItsRange, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        const auto want = dinov2_floats("dinov2_reference_depth.f32");
+        const auto tokens = dinov2_floats("dinov2_reference_tokens.f32");
+        if (!dinov2_depth_ready() || image.empty() || want.empty() || tokens.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        DinoV2Model model(*dinov2_backbone());
+        model.attach_depth_head(*dinov2_depth_head(), 0.001F, 10.0F);
+
+        expect_close(model.process(image, k_image_width, k_image_height), tokens, "tokens beside the depth head");
+        const auto got = model.depth();
+
+        expect_close(got, want, "depth");
+        EXPECT_GE(*std::ranges::min_element(got), 0.001F);
+        EXPECT_LE(*std::ranges::max_element(got), 10.0F);
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, DepthIsRefusedWithoutAHeadARunOrARangeAndFollowsTheImageSize, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        if (!dinov2_depth_ready() || image.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        DinoV2Model model(*dinov2_backbone());
+        EXPECT_FALSE(model.has_depth_head());
+        EXPECT_THROW(static_cast<void>(model.depth()), std::logic_error);
+        EXPECT_THROW(model.attach_depth_head(*dinov2_depth_head(), 10.0F, 10.0F), std::invalid_argument);
+        EXPECT_THROW(model.attach_depth_head(*dinov2_depth_head(), 0.001F, std::numeric_limits<float>::infinity()), std::invalid_argument);
+        EXPECT_FALSE(model.has_depth_head());
+
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+        model.attach_depth_head(*dinov2_depth_head(), 0.001F, 10.0F);
+        EXPECT_THROW(static_cast<void>(model.depth()), std::logic_error);
+
+        constexpr size_t cells_per_patch = static_cast<size_t>(DinoV2Model::depth_upsample) * DinoV2Model::depth_upsample;
+        static_cast<void>(model.process(top_left_crop(image, 56, 84), 84, 56));
+        EXPECT_EQ(model.depth().size(), static_cast<size_t>(DinoV2Model::tokens(84, 56) - 1) * cells_per_patch);
+
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+        const auto full = model.depth();
+        ASSERT_EQ(full.size(), static_cast<size_t>(DinoV2Model::tokens(k_image_width, k_image_height) - 1) * cells_per_patch);
+
+        model.attach_depth_head(*dinov2_depth_head(), 0.001F, 20.0F);
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+        const auto farther = model.depth();
+        for (size_t n = 0; n < full.size(); ++n) {
+            ASSERT_NEAR((farther[n] - 0.001F) / (20.0F - 0.001F), (full[n] - 0.001F) / (10.0F - 0.001F), 1.0e-4F) << n;
+        }
     }
 
 } // namespace

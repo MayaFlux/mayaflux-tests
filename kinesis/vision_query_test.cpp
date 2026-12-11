@@ -102,6 +102,29 @@ TEST(VisionQueryResolveTest, UnbackedIntentsContributeNoSteps)
     EXPECT_EQ(ops_of(resolved[0].sequence), (std::vector<VisionOp> { VisionOp::RgbaToGray, VisionOp::Canny }));
 }
 
+TEST(VisionQueryResolveTest, DepthJoinsTheOneModelLaneAndNeedsItsParams)
+{
+    VisionQuery query;
+    query.intents = VisionIntent::EstimateDepth;
+    EXPECT_TRUE(Kinesis::Vision::resolve(query).empty());
+
+    query.estimate_depth = Kinesis::Vision::EstimateDepthParams {};
+    const auto alone = Kinesis::Vision::resolve(query);
+    ASSERT_EQ(alone.size(), 1U);
+    ASSERT_TRUE(alone[0].model.has_value());
+    EXPECT_TRUE(alone[0].model->depth.has_value());
+    EXPECT_FALSE(alone[0].model->classify.has_value());
+
+    query.intents = VisionIntent::EstimateDepth | VisionIntent::Classify | VisionIntent::DetectEdges;
+    query.classify = ClassifyParams {};
+    query.detect_edges = DetectEdgesParams {};
+    const auto beside = Kinesis::Vision::resolve(query);
+    ASSERT_EQ(beside.size(), 2U);
+    ASSERT_TRUE(beside.back().model.has_value());
+    EXPECT_TRUE(beside.back().model->depth.has_value());
+    EXPECT_TRUE(beside.back().model->classify.has_value());
+}
+
 // ---------------------------------------------------------------------------
 // Single-intent chains
 // ---------------------------------------------------------------------------
