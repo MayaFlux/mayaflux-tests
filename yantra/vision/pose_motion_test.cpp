@@ -210,6 +210,39 @@ namespace {
         EXPECT_EQ(shrunk.pose->motion[0].velocity.size(), joint_count);
     }
 
+    TEST(PoseMotion, AFingerBendsAtEachOfItsJointsAndAHiddenTipTakesOnlyItsOwnAngle)
+    {
+        constexpr size_t index_finger = Kinesis::Vision::angle_count + 3;
+        PoseMotionAnalyzer motion(smoothed(1));
+        auto whole = standing(1);
+        whole.joints.resize(Kinesis::Vision::wholebody_joint_count);
+        const auto place = [&](size_t joint, float x, float y) {
+            whole.joints[joint] = { .position = glm::vec2 { x, y } / glm::vec2 { k_frame }, .confidence = 0.9F, .visible = true };
+        };
+        place(91, 500.0F, 500.0F);
+        place(96, 500.0F, 450.0F);
+        place(97, 500.0F, 420.0F);
+        place(98, 530.0F, 420.0F);
+        place(99, 560.0F, 420.0F);
+
+        const auto first = motion.analyze_motion(holding({ whole, standing(2) }));
+        const auto& angle = first.pose->motion[0].angle;
+        ASSERT_EQ(angle.size(), Kinesis::Vision::wholebody_angle_count);
+        EXPECT_EQ(first.pose->motion[1].angle.size(), Kinesis::Vision::angle_count);
+        ASSERT_TRUE(angle[index_finger] && angle[index_finger + 1] && angle[index_finger + 2]);
+        EXPECT_NEAR(std::abs(*angle[index_finger]), std::numbers::pi_v<float>, 1e-3F);
+        EXPECT_NEAR(std::abs(*angle[index_finger + 1]), std::numbers::pi_v<float> / 2.0F, 1e-3F);
+        EXPECT_NEAR(std::abs(*angle[index_finger + 2]), std::numbers::pi_v<float>, 1e-3F);
+
+        whole.joints[99].visible = false;
+        const auto second = motion.analyze_motion(holding({ whole }));
+        EXPECT_TRUE(second.pose->motion[0].angle[index_finger]);
+        EXPECT_TRUE(second.pose->motion[0].angle[index_finger + 1]);
+        EXPECT_FALSE(second.pose->motion[0].angle[index_finger + 2]);
+        ASSERT_TRUE(second.pose->motion[0].angle_rate[index_finger + 1]);
+        EXPECT_NEAR(*second.pose->motion[0].angle_rate[index_finger + 1], 0.0F, 1e-3F);
+    }
+
     TEST(PoseMotion, NoPoseAndNoPeopleAreLeftAlone)
     {
         PoseMotionAnalyzer motion(smoothed());
