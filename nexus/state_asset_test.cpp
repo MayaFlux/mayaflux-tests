@@ -166,6 +166,42 @@ namespace {
         EXPECT_TRUE(std::ranges::equal(shown->vertices, frame->vertices, {}, &Kakshya::Vertex::position, &Kakshya::Vertex::position));
     }
 
+    TEST_F(NexusStateAssetTest, ARecordedGeometrySnapshotKeepsTheColumnsOnlyItsVerticesHold)
+    {
+        auto buffer = std::make_shared<Buffers::RecordedGeometryBuffer>(
+            4, Portal::Graphics::PrimitiveTopology::POINT_LIST, Kinesis::SamplerBounds {});
+        auto frame = std::make_shared<Kakshya::SpatialData>();
+        frame->topology = Portal::Graphics::PrimitiveTopology::POINT_LIST;
+        frame->vertices = { { .position = { 0.0F, 0.0F, 0.0F }, .color = { 1.0F, 0.0F, 0.0F, 1.0F }, .scalar = 0.5F },
+            { .position = { 1.0F, 2.0F, 3.0F }, .color = { 0.0F, 1.0F, 0.0F, 1.0F }, .scalar = 0.25F } };
+        frame->layout = Kakshya::VertexLayout::for_raw();
+        std::erase_if(frame->layout.attributes,
+            [](const auto& column) { return column.name != "color" && column.name != "scalar"; });
+        frame->layout.attributes[1].name = "width";
+        buffer->write_frame(frame);
+        auto bindings = std::make_shared<Nexus::State::Bindings>();
+        bindings->buffers["dust"] = buffer;
+        source.wire(std::make_shared<Nexus::Emitter>()).finalise();
+        Nexus::StateEncoder encoder(bindings);
+        ASSERT_TRUE(encoder.encode(source, base)) << encoder.last_error();
+
+        Nexus::StateDecoder decoder;
+        const auto result = decoder.reconstruct(target, base);
+
+        ASSERT_TRUE(result.buffers.contains("dust"))
+            << (result.warnings.empty() ? std::string {} : result.warnings.front());
+        const auto loaded = std::dynamic_pointer_cast<Buffers::RecordedGeometryBuffer>(result.buffers.at("dust"));
+        ASSERT_NE(loaded, nullptr);
+        const auto shown = loaded->current_frame();
+        ASSERT_NE(shown, nullptr);
+        ASSERT_EQ(shown->vertices.size(), 2U);
+        EXPECT_EQ(shown->layout.attributes.size(), 2U);
+        for (size_t i = 0; i < 2; ++i) {
+            EXPECT_EQ(shown->vertices[i].color, frame->vertices[i].color);
+            EXPECT_EQ(shown->vertices[i].scalar, frame->vertices[i].scalar);
+        }
+    }
+
     TEST_F(NexusStateAssetTest, AnInstanceSnapshotLoadsBackWithEverySlot)
     {
         auto node = std::make_shared<Nodes::GpuSync::MeshWriterNode>(3U);

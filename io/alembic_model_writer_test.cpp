@@ -6,6 +6,7 @@
 
 #include "MayaFlux/IO/Model/AlembicModelWriter.hpp"
 #include "MayaFlux/IO/Spatial/SpatialReader.hpp"
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
@@ -402,6 +403,58 @@ TEST_F(AlembicModelWriterTest, CurvesWithoutCountsWriteOnlyTheirVertexPositions)
     ASSERT_NE(read_strip, nullptr);
     EXPECT_EQ(read_strip->vertex_counts_per_curve, (std::vector<int32_t> { 3 }));
     EXPECT_EQ(positions_of(*read_strip), positions_of(strip));
+}
+
+TEST_F(AlembicModelWriterTest, ColumnsOnlyTheVerticesHoldComeBackInTheVertices)
+{
+    const auto frame_of = [](Portal::Graphics::PrimitiveTopology topology) {
+        Kakshya::SpatialData data;
+        data.topology = topology;
+        for (size_t i = 0; i < 3; ++i) {
+            const auto f = static_cast<float>(i);
+            data.vertices.push_back({ .position = { f, 0.0F, 0.0F },
+                .color = { 0.25F * f, 0.5F, 0.75F, 0.5F },
+                .scalar = 0.125F * (f + 1.0F),
+                .uv = { 0.25F * f, 0.25F },
+                .normal = { 0.0F, 1.0F, 0.0F },
+                .tangent = { 1.0F, 0.0F, 0.0F, -1.0F },
+                .group = static_cast<uint32_t>(i) + 5U });
+        }
+        data.layout = Kakshya::VertexLayout::for_raw();
+        data.layout.attributes[2].name = "width";
+        return data;
+    };
+
+    const auto dots = frame_of(Portal::Graphics::PrimitiveTopology::POINT_LIST);
+    auto strand = frame_of(Portal::Graphics::PrimitiveTopology::LINE_STRIP);
+    strand.vertex_counts_per_curve = { 3 };
+
+    auto assembly = std::make_shared<MeshAssemblyContainer>();
+    const auto first = assembly->add_source(source_of(dots, "dots"));
+    const auto second = assembly->add_source(source_of(strand, "strand"));
+    ASSERT_TRUE(assembly->add_placement({ .name = "dots", .source = first }));
+    ASSERT_TRUE(assembly->add_placement({ .name = "strand", .source = second }));
+
+    const auto read = round_trip(assembly);
+    ASSERT_NE(read, nullptr);
+
+    for (uint64_t row = 0; row < 2; ++row) {
+        const auto* held = read->spatial(*read->placement(row)->source);
+        ASSERT_NE(held, nullptr);
+        ASSERT_EQ(held->vertices.size(), 3U);
+        EXPECT_EQ(held->layout.attributes.size(), 6U);
+        EXPECT_TRUE(Kakshya::spatial_widths_are_extents(*held));
+        for (size_t i = 0; i < 3; ++i) {
+            const auto& got = held->vertices[i];
+            const auto& wrote = dots.vertices[i];
+            EXPECT_EQ(got.color, wrote.color) << "row " << row << " vertex " << i;
+            EXPECT_EQ(got.scalar, wrote.scalar) << "row " << row << " vertex " << i;
+            EXPECT_EQ(got.uv, wrote.uv) << "row " << row << " vertex " << i;
+            EXPECT_EQ(got.normal, wrote.normal) << "row " << row << " vertex " << i;
+            EXPECT_EQ(got.tangent, wrote.tangent) << "row " << row << " vertex " << i;
+            EXPECT_EQ(got.group, wrote.group) << "row " << row << " vertex " << i;
+        }
+    }
 }
 
 TEST_F(AlembicModelWriterTest, ASharedSourceIsWrittenOnceAndInstanced)

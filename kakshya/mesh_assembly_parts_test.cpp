@@ -480,6 +480,28 @@ namespace {
         EXPECT_EQ(Kakshya::MeshRefinement::restore(std::move(stray)), nullptr);
     }
 
+    TEST(MeshAssemblyCurveTest, ATracedCurveInterpolatesItsListedColumns)
+    {
+        Kakshya::SpatialData curve;
+        curve.topology = PrimitiveTopology::LINE_STRIP;
+        curve.vertices = { { .position = { 0.0F, 0.0F, 0.0F }, .scalar = 0.0F }, { .position = { 0.0F, 1.0F, 0.0F }, .scalar = 10.0F },
+            { .position = { 1.0F, 1.0F, 0.0F }, .scalar = 20.0F }, { .position = { 1.0F, 0.0F, 0.0F }, .scalar = 30.0F } };
+        curve.vertex_counts_per_curve = { 4 };
+        curve.layout = Kakshya::VertexLayout::for_raw();
+        std::erase_if(curve.layout.attributes, [](const auto& column) { return column.name != "scalar"; });
+
+        const auto traced = Kakshya::trace_curves(curve,
+            { .type = Kakshya::MeshAssemblyCurveType::Cubic, .basis = Kakshya::MeshAssemblyCurveBasis::Bezier,
+                .periodic = false, .orders = {}, .knots = {} },
+            4);
+
+        ASSERT_EQ(traced.vertices.size(), 5U);
+        EXPECT_EQ(traced.layout.attributes.size(), 1U);
+        EXPECT_NEAR(traced.vertices[0].scalar, 0.0F, 1e-5F);
+        EXPECT_NEAR(traced.vertices[2].scalar, 15.0F, 1e-5F);
+        EXPECT_NEAR(traced.vertices[4].scalar, 30.0F, 1e-5F);
+    }
+
     TEST(MeshAssemblyCurveTest, ALinearCurveKeepsItsPoints)
     {
         Kakshya::SpatialData curve;

@@ -2,6 +2,7 @@
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
@@ -258,6 +259,29 @@ TEST(PointCloudAssemblyWidthTest, WidthsOfSomeRowsOnlyAreLeftOutOfAll)
         EXPECT_EQ(vertex.scalar, fallback);
     }
     EXPECT_EQ(assembly->spatial(sized)->attributes.size(), 1U);
+}
+
+TEST(PointCloudAssemblyWidthTest, AWidthColumnOfSomeRowsOnlyIsLeftOutTooAndTheSourceKeepsIt)
+{
+    auto with_column = sized_points({ 0.01F, 0.01F });
+    Kakshya::fill_spatial_columns(with_column);
+
+    auto assembly = std::make_shared<MeshAssemblyContainer>();
+    const auto sized = assembly->add_source({ .geometry = with_column, .name = "sized" });
+    const auto bare = assembly->add_source({ .geometry = sized_points(), .name = "bare" });
+    ASSERT_TRUE(assembly->add_placement({ .source = sized }).has_value());
+    ASSERT_TRUE(assembly->add_placement({ .source = bare }).has_value());
+    const std::array<uint64_t, 2> rows { 0, 1 };
+
+    const auto cloud = Nodes::Network::make_point_cloud_network(assembly, rows);
+
+    ASSERT_NE(cloud, nullptr);
+    const auto vertices = cloud_vertices(cloud);
+    ASSERT_EQ(vertices.size(), 4U);
+    for (const auto& vertex : vertices) {
+        EXPECT_EQ(vertex.scalar, Kakshya::VertexAccessConfig {}.default_size);
+    }
+    EXPECT_EQ(assembly->spatial(sized)->layout.attributes.size(), 1U);
 }
 
 }

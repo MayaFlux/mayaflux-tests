@@ -667,6 +667,40 @@ namespace {
                 { 10.0F, 11.0F }, { 12.0F, 13.0F }, { 20.0F, 21.0F }, { 21.0F, 22.0F }, { 23.0F, 24.0F } }));
     }
 
+    TEST_F(ModelFileTest, ObjPointsKeepAColourColumnOnlyTheVerticesHold)
+    {
+        Kakshya::SpatialData dots;
+        dots.topology = Portal::Graphics::PrimitiveTopology::POINT_LIST;
+        dots.vertices = { { .position = { 0.0F, 0.0F, 0.0F }, .color = { 1.0F, 0.0F, 0.0F, 1.0F } },
+            { .position = { 1.0F, 0.0F, 0.0F }, .color = { 0.0F, 0.5F, 0.25F, 1.0F } } };
+        dots.layout = Kakshya::VertexLayout::for_raw();
+        std::erase_if(dots.layout.attributes, [](const auto& column) { return column.name != "color"; });
+
+        auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
+        const auto source = assembly->add_source({ .geometry = dots, .name = "dots" });
+        ASSERT_TRUE(assembly->add_placement({ .name = "dots", .source = source }).has_value());
+
+        const auto path = path_in_cwd("dots.obj");
+        IO::AssimpModelWriter writer;
+        ASSERT_TRUE(writer.write(path, std::shared_ptr<const Kakshya::MeshAssemblyContainer>(assembly)))
+            << writer.get_last_error();
+
+        IO::ModelReader reader;
+        ASSERT_TRUE(reader.open(path)) << reader.get_last_error();
+        const auto read = reader.create_mesh_assembly();
+        ASSERT_NE(read, nullptr);
+        ASSERT_EQ(read->get_data().sources.size(), 1U);
+        const auto* held = read->spatial(0);
+        ASSERT_NE(held, nullptr);
+        ASSERT_EQ(held->vertices.size(), 2U);
+        EXPECT_TRUE(std::ranges::contains(held->layout.attributes, static_cast<uint32_t>(offsetof(Kakshya::Vertex, color)),
+            &Kakshya::VertexAttributeLayout::offset_in_vertex));
+        for (const auto& vertex : held->vertices) {
+            const size_t from = vertex.position.x > 0.5F ? 1 : 0;
+            EXPECT_EQ(vertex.color, dots.vertices[from].color);
+        }
+    }
+
     TEST_F(ModelFileTest, EmptyMeshListIsRejected)
     {
         IO::AssimpModelWriter writer;

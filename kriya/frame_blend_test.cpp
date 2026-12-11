@@ -225,6 +225,34 @@ namespace {
         EXPECT_EQ(std::get<std::vector<uint32_t>>(result->attributes[1].values), (std::vector<uint32_t> { 0, 1 }));
     }
 
+    TEST(FrameBlendTest, ColumnsEveryPointFrameListsAreBlendedAndOthersStayTheHeaviestFrames)
+    {
+        const auto frame = [](std::vector<uint64_t> ids, glm::vec4 color, float scalar, bool lists_scalar) {
+            SpatialData data;
+            data.topology = PrimitiveTopology::POINT_LIST;
+            for (size_t i = 0; i < ids.size(); ++i) {
+                const auto f = static_cast<float>(ids[i]);
+                data.vertices.push_back({ .position = glm::vec3(f), .color = color * f, .scalar = scalar });
+            }
+            data.ids = std::move(ids);
+            data.layout = Kakshya::VertexLayout::for_raw();
+            std::erase_if(data.layout.attributes, [lists_scalar](const auto& column) {
+                return column.name != "color" && !(lists_scalar && column.name == "scalar");
+            });
+            return std::make_shared<const SpatialData>(std::move(data));
+        };
+
+        const auto result = blend_of(Kriya::spatial_blend(),
+            { weighted(frame({ 1, 2 }, { 1, 0, 0, 0 }, 2.0F, true), 3.0),
+                weighted(frame({ 2, 1 }, { 0, 1, 0, 0 }, 6.0F, false), 1.0) });
+
+        ASSERT_NE(result, nullptr);
+        EXPECT_EQ(result->vertices[0].color, glm::vec4(0.75F, 0.25F, 0.0F, 0.0F));
+        EXPECT_EQ(result->vertices[1].color, glm::vec4(1.5F, 0.5F, 0.0F, 0.0F));
+        EXPECT_EQ(result->vertices[0].scalar, 2.0F);
+        EXPECT_EQ(result->vertices[1].scalar, 2.0F);
+    }
+
     TEST(FrameBlendTest, PointFramesThatCannotBeMatchedGiveTheHeaviestFrame)
     {
         const auto heavy = points_of({ glm::vec3(1.0F), glm::vec3(2.0F), glm::vec3(3.0F) });

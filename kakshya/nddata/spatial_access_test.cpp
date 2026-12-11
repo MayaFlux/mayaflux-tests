@@ -363,5 +363,150 @@ namespace {
         EXPECT_FALSE(Kakshya::spatial_widths_are_extents(SpatialData {}));
     }
 
+    Kakshya::VertexLayout listing(std::initializer_list<std::string_view> names)
+    {
+        auto layout = Kakshya::VertexLayout::for_raw();
+        std::erase_if(layout.attributes, [&](const auto& column) {
+            return !std::ranges::contains(names, std::string_view(column.name));
+        });
+        return layout;
+    }
+
+    const Kakshya::VertexAttributeLayout* column_at(const SpatialData& frame, size_t offset)
+    {
+        const auto it = std::ranges::find(
+            frame.layout.attributes, offset, &Kakshya::VertexAttributeLayout::offset_in_vertex);
+        return it == frame.layout.attributes.end() ? nullptr : &*it;
+    }
+
+    SpatialData dressed_points()
+    {
+        auto frame = points(2);
+        for (auto& vertex : frame.vertices) {
+            vertex.color = { 0.5F, 0.25F, 0.125F, 1.0F };
+            vertex.scalar = 12.0F;
+            vertex.uv = { 0.5F, 0.5F };
+            vertex.normal = { 1.0F, 0.0F, 0.0F };
+            vertex.tangent = { 0.0F, 1.0F, 0.0F, -1.0F };
+            vertex.group = 9;
+        }
+        return frame;
+    }
+
+    TEST(SpatialColumnsTest, AListedColumnIsTheVertexsAndAnUnlistedOneTheConfigs)
+    {
+        const auto config = distinct_defaults();
+        auto frame = dressed_points();
+        frame.layout = listing({ "color", "scalar", "group" });
+
+        const auto access = Kakshya::as_spatial_vertex_access(frame, config);
+
+        ASSERT_TRUE(access.has_value());
+        for (const auto& record : records_of(*access)) {
+            EXPECT_EQ(record.color, frame.vertices[0].color);
+            EXPECT_EQ(record.scalar, 12.0F);
+            EXPECT_EQ(record.group, 9U);
+            EXPECT_EQ(record.uv, config.default_uv);
+            EXPECT_EQ(record.normal, config.default_normal);
+            EXPECT_EQ(record.tangent, glm::vec4(config.default_tangent, 1.0F));
+        }
+    }
+
+    TEST(SpatialColumnsTest, AnAttributeThatFitsTakesThePlaceOfItsColumnAndOneThatDoesNotLeavesIt)
+    {
+        auto frame = dressed_points();
+        frame.layout = listing({ "color", "scalar" });
+        frame.attributes.push_back(attribute<glm::vec4>("color", SpatialScope::Constant, { { 0, 0, 1, 1 } }));
+        frame.attributes.push_back(attribute<float>("scalar", SpatialScope::Varying, { 3.0F }));
+
+        const auto access = Kakshya::as_spatial_vertex_access(frame);
+
+        ASSERT_TRUE(access.has_value());
+        for (const auto& record : records_of(*access)) {
+            EXPECT_EQ(record.color, glm::vec4(0, 0, 1, 1));
+            EXPECT_EQ(record.scalar, 12.0F);
+        }
+    }
+
+    TEST(SpatialColumnsTest, AListedWidthColumnIsAWidth)
+    {
+        auto frame = dressed_points();
+        frame.layout = listing({ "scalar" });
+        EXPECT_FALSE(Kakshya::spatial_widths_are_extents(frame));
+
+        frame.layout.attributes[0].name = "width";
+        EXPECT_TRUE(Kakshya::spatial_widths_are_extents(frame));
+
+        frame.attributes.push_back(attribute<float>("scalar", SpatialScope::Varying, { 1.0F, 2.0F }));
+        EXPECT_FALSE(Kakshya::spatial_widths_are_extents(frame));
+    }
+
+    TEST(SpatialColumnsTest, FillingWritesEachFittingAttributeIntoTheVerticesAndListsItsColumn)
+    {
+        auto frame = strips({ 2, 1 });
+        frame.attributes.push_back(attribute<glm::vec3>("color", SpatialScope::Varying, { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }));
+        frame.attributes.push_back(attribute<float>("width", SpatialScope::Uniform, { 0.5F, 0.25F }));
+        frame.attributes.push_back(attribute<uint32_t>("group", SpatialScope::Varying, { 4U, 5U, 6U }));
+        frame.attributes.push_back(attribute<glm::vec2>("uv", SpatialScope::Varying, { { 1, 1 } }));
+
+        Kakshya::fill_spatial_columns(frame);
+
+        EXPECT_EQ(frame.attributes.size(), 4U);
+        EXPECT_EQ(frame.layout.attributes.size(), 3U);
+        EXPECT_EQ(frame.vertices[1].color, glm::vec4(0, 1, 0, 1));
+        EXPECT_EQ(frame.vertices[1].scalar, 0.5F);
+        EXPECT_EQ(frame.vertices[2].scalar, 0.25F);
+        EXPECT_EQ(frame.vertices[2].group, 6U);
+        EXPECT_EQ(frame.vertices[2].uv, Vertex {}.uv);
+
+        const auto* color = column_at(frame, offsetof(Vertex, color));
+        const auto* width = column_at(frame, offsetof(Vertex, scalar));
+        ASSERT_NE(color, nullptr);
+        ASSERT_NE(width, nullptr);
+        EXPECT_EQ(color->component_modality, Kakshya::DataModality::VERTEX_COLORS_RGB);
+        EXPECT_EQ(width->name, "width");
+        EXPECT_EQ(column_at(frame, offsetof(Vertex, uv)), nullptr);
+
+        Kakshya::fill_spatial_columns(frame);
+        EXPECT_EQ(frame.layout.attributes.size(), 3U);
+    }
+
+    TEST(SpatialColumnsTest, OnlyListedColumnsNoAttributeNamesBecomeAttributes)
+    {
+        auto frame = dressed_points();
+        EXPECT_TRUE(Kakshya::spatial_attributes(frame).empty());
+
+        frame.layout = listing({ "color", "scalar", "uv" });
+        frame.layout.attributes[0].component_modality = Kakshya::DataModality::VERTEX_COLORS_RGB;
+        frame.layout.attributes[1].name = "width";
+        frame.attributes.push_back(attribute<glm::vec2>("uv", SpatialScope::Constant, { { 1, 1 } }));
+
+        const auto attributes = Kakshya::spatial_attributes(frame);
+
+        ASSERT_EQ(attributes.size(), 3U);
+        EXPECT_EQ(attributes[0].name, "uv");
+        EXPECT_EQ(attributes[0].scope, SpatialScope::Constant);
+        EXPECT_EQ(attributes[1].name, "color");
+        EXPECT_EQ(std::get<std::vector<glm::vec3>>(attributes[1].values),
+            (std::vector<glm::vec3>(2, { 0.5F, 0.25F, 0.125F })));
+        EXPECT_EQ(attributes[2].name, "width");
+        EXPECT_EQ(std::get<std::vector<float>>(attributes[2].values), (std::vector<float> { 12.0F, 12.0F }));
+    }
+
+    TEST(SpatialColumnsTest, BlendingLeavesPositionGroupAndUnlistedColumnsAlone)
+    {
+        const Vertex first { .position = glm::vec3(2.0F), .color = { 1, 0, 0, 1 }, .scalar = 4.0F, .uv = { 1, 1 }, .group = 7 };
+        const Vertex second { .position = glm::vec3(8.0F), .color = { 0, 0, 1, 1 }, .scalar = 8.0F, .uv = { 0, 0 }, .group = 3 };
+        const std::array<std::pair<const Vertex*, float>, 2> sources { { { &first, 0.25F }, { &second, 0.75F } } };
+
+        const auto blended = Kakshya::blend_spatial_columns(listing({ "color", "scalar", "group" }), first, sources);
+
+        EXPECT_EQ(blended.position, first.position);
+        EXPECT_EQ(blended.color, glm::vec4(0.25F, 0.0F, 0.75F, 1.0F));
+        EXPECT_EQ(blended.scalar, 7.0F);
+        EXPECT_EQ(blended.uv, first.uv);
+        EXPECT_EQ(blended.group, 7U);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
