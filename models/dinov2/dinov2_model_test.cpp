@@ -497,5 +497,159 @@ namespace {
         }
     }
 
+    constexpr uint32_t k_columns = k_image_width / DinoV2Model::patch_size;
+    constexpr uint32_t k_rows = k_image_height / DinoV2Model::patch_size;
+    constexpr uint32_t k_patches = k_columns * k_rows;
+
+    /** The reference image with a block of it, four patches by four from the top left, replaced by mid grey. */
+    std::vector<float> with_a_block_covered(std::vector<float> image)
+    {
+        for (uint32_t plane = 0; plane < 3; ++plane) {
+            for (uint32_t y = 0; y < 4 * DinoV2Model::patch_size; ++y) {
+                float* row = image.data() + (static_cast<size_t>(plane) * k_image_height + y) * k_image_width;
+                std::fill_n(row, 4 * DinoV2Model::patch_size, 0.0F);
+            }
+        }
+        return image;
+    }
+
+    /** The unit direction of every patch of a run's tokens, token after token with the class token first. */
+    std::vector<double> patch_directions(const std::vector<float>& tokens)
+    {
+        std::vector<double> out(static_cast<size_t>(k_patches) * k_width);
+        for (uint32_t p = 0; p < k_patches; ++p) {
+            const float* token = tokens.data() + static_cast<size_t>(p + 1) * k_width;
+            double squared = 0.0;
+            for (uint32_t c = 0; c < k_width; ++c) {
+                squared += static_cast<double>(token[c]) * token[c];
+            }
+            for (uint32_t c = 0; c < k_width; ++c) {
+                out[static_cast<size_t>(p) * k_width + c] = token[c] / std::sqrt(squared);
+            }
+        }
+        return out;
+    }
+
+    /** What departures() should give for a frame against the sum of the baseline's patch directions. */
+    std::vector<float> departures_by_host(const std::vector<double>& sum, const std::vector<double>& frame, int reach)
+    {
+        std::vector<float> out(k_patches);
+        for (int y = 0; y < static_cast<int>(k_rows); ++y) {
+            for (int x = 0; x < static_cast<int>(k_columns); ++x) {
+                const size_t own = static_cast<size_t>(y) * k_columns + x;
+                double best = -1.0;
+                for (int v = std::max(y - reach, 0); v <= std::min(y + reach, static_cast<int>(k_rows) - 1); ++v) {
+                    for (int u = std::max(x - reach, 0); u <= std::min(x + reach, static_cast<int>(k_columns) - 1); ++u) {
+                        const size_t cell = static_cast<size_t>(v) * k_columns + u;
+                        double dot = 0.0;
+                        double squared = 0.0;
+                        for (uint32_t c = 0; c < k_width; ++c) {
+                            dot += frame[own * k_width + c] * sum[cell * k_width + c];
+                            squared += sum[cell * k_width + c] * sum[cell * k_width + c];
+                        }
+                        best = std::max(best, dot / std::sqrt(squared));
+                    }
+                }
+                out[own] = static_cast<float>(std::clamp(1.0 - best, 0.0, 2.0));
+            }
+        }
+        return out;
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, DeparturesAreTheCosineDistanceFromTheAveragedBaselineWithinReach, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        if (!dinov2_ready() || image.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        const auto covered = with_a_block_covered(image);
+        DinoV2Model model(*dinov2_backbone());
+        const auto plain = patch_directions(model.process(image, k_image_width, k_image_height));
+        const auto hidden = patch_directions(model.process(covered, k_image_width, k_image_height));
+        auto sum = plain;
+        for (size_t n = 0; n < sum.size(); ++n) {
+            sum[n] += hidden[n];
+        }
+
+        for (const int reach : { 0, 1 }) {
+            model.learn_baseline(2, 0, static_cast<uint32_t>(reach));
+            static_cast<void>(model.process(image, k_image_width, k_image_height));
+            EXPECT_TRUE(model.departures().empty());
+            EXPECT_FALSE(model.has_baseline());
+            static_cast<void>(model.process(covered, k_image_width, k_image_height));
+            EXPECT_TRUE(model.departures().empty());
+            ASSERT_TRUE(model.has_baseline());
+
+            static_cast<void>(model.process(covered, k_image_width, k_image_height));
+            const auto got = model.departures();
+            expect_close(got, departures_by_host(sum, hidden, reach), reach == 0 ? "departures in place" : "departures with reach");
+        }
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, WhatChangedDepartsFartherThanWhatStayed, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        if (!dinov2_ready() || image.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        DinoV2Model model(*dinov2_backbone());
+        model.learn_baseline(1);
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+        const auto same = model.departures();
+        ASSERT_EQ(same.size(), k_patches);
+        EXPECT_LT(*std::ranges::max_element(same), 1.0e-3F);
+
+        static_cast<void>(model.process(with_a_block_covered(image), k_image_width, k_image_height));
+        const auto changed = model.departures();
+        const float inside = changed[k_columns + 1];
+        const float far_away = changed[(k_rows - 1) * k_columns + k_columns - 1];
+        EXPECT_GT(inside, far_away);
+        EXPECT_GT(inside, 0.05F);
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, DinoV2ModelGpuTest, WarmupIsPassedOverAndAnotherGridStartsTheLearningAgain, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto image = dinov2_floats("dinov2_reference_image.f32");
+        if (!dinov2_ready() || image.empty()) {
+            GTEST_SKIP() << "the DINOv2 weights or the reference fixture are not present";
+        }
+        DinoV2Model model(*dinov2_backbone());
+        EXPECT_THROW(model.learn_baseline(0), std::invalid_argument);
+        EXPECT_THROW(model.learn_baseline(1, 0, DinoV2Model::max_baseline_reach + 1), std::invalid_argument);
+        EXPECT_FALSE(model.learns_baseline());
+
+        model.learn_baseline(1, 2);
+        static_cast<void>(model.process(with_a_block_covered(image), k_image_width, k_image_height));
+        static_cast<void>(model.process(with_a_block_covered(image), k_image_width, k_image_height));
+        EXPECT_FALSE(model.has_baseline());
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+        ASSERT_TRUE(model.has_baseline());
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+        EXPECT_LT(std::ranges::max(model.departures()), 1.0e-3F);
+
+        const auto smaller = top_left_crop(image, 56, 84);
+        static_cast<void>(model.process(smaller, 84, 56));
+        EXPECT_TRUE(model.departures().empty());
+        ASSERT_TRUE(model.has_baseline());
+        static_cast<void>(model.process(smaller, 84, 56));
+        EXPECT_EQ(model.departures().size(), static_cast<size_t>(DinoV2Model::tokens(84, 56) - 1));
+
+        ASSERT_TRUE(model.submit(image, k_image_width, k_image_height));
+        EXPECT_THROW(model.forget_baseline(), std::logic_error);
+        EXPECT_THROW(model.learn_baseline(1), std::logic_error);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!model.ready() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        static_cast<void>(model.collect());
+
+        model.forget_baseline();
+        EXPECT_FALSE(model.learns_baseline());
+        static_cast<void>(model.process(image, k_image_width, k_image_height));
+        EXPECT_TRUE(model.departures().empty());
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

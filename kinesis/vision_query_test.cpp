@@ -125,6 +125,22 @@ TEST(VisionQueryResolveTest, DepthJoinsTheOneModelLaneAndNeedsItsParams)
     EXPECT_TRUE(beside.back().model->classify.has_value());
 }
 
+TEST(VisionQueryResolveTest, AnomalyJoinsTheModelLaneWithItsSettingsAndNeedsThem)
+{
+    VisionQuery query;
+    query.intents = VisionIntent::DetectAnomaly;
+    EXPECT_TRUE(Kinesis::Vision::resolve(query).empty());
+
+    query.detect_anomaly = Kinesis::Vision::DetectAnomalyParams { .warmup_frames = 2, .baseline_frames = 7, .reach = 0 };
+    const auto alone = Kinesis::Vision::resolve(query);
+    ASSERT_EQ(alone.size(), 1U);
+    ASSERT_TRUE(alone[0].model.has_value());
+    ASSERT_TRUE(alone[0].model->anomaly.has_value());
+    EXPECT_EQ(alone[0].model->anomaly->baseline_frames, 7U);
+    EXPECT_EQ(alone[0].model->anomaly->reach, 0U);
+    EXPECT_FALSE(alone[0].model->depth.has_value());
+}
+
 // ---------------------------------------------------------------------------
 // Single-intent chains
 // ---------------------------------------------------------------------------

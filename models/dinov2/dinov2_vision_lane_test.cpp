@@ -98,6 +98,14 @@ namespace {
         return values ? *values : std::vector<float> {};
     }
 
+    KV::VisionQuery anomaly_query()
+    {
+        KV::VisionQuery query;
+        query.intents = KV::VisionIntent::DetectAnomaly;
+        query.detect_anomaly = KV::DetectAnomalyParams { .warmup_frames = 1, .baseline_frames = 2 };
+        return query;
+    }
+
     KV::VisionQuery depth_query()
     {
         KV::VisionQuery query;
@@ -659,6 +667,74 @@ TEST_F(DinoV2VisionLaneTest, DepthStepsWithoutWaitingAndSurvivesAResetInFlight)
     ASSERT_TRUE(got.has_value());
     ASSERT_NE(got->depth, nullptr);
     EXPECT_FALSE(got->classify.has_value());
+}
+
+TEST_F(DinoV2VisionLaneTest, AnomalyAppearsOnceTheBaselineIsLearnedAndIsLearnedAgainWhenAsked)
+{
+    if (!lane_weights_present()) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    VisionAnalyzer analyzer(lane_config(anomaly_query()));
+    const auto frame = lane_frame();
+
+    const auto learns_then_compares = [&] {
+        for (int run = 0; run < 3; ++run) {
+            const auto learning = analyzer.analyze_vision(frame);
+            EXPECT_EQ(learning.anomaly, nullptr) << run;
+            EXPECT_FALSE(learning.anomaly_peak.has_value()) << run;
+        }
+        const auto compared = analyzer.analyze_vision(frame);
+        ASSERT_NE(compared.anomaly, nullptr);
+        ASSERT_TRUE(compared.anomaly_peak.has_value());
+        EXPECT_LT(*compared.anomaly_peak, 1.0e-3F);
+        EXPECT_EQ(compared.anomaly->to_image(0)->get_width(), k_frame_size);
+        const auto map = depth_values(compared.anomaly);
+        ASSERT_EQ(map.size(), static_cast<size_t>(k_frame_size) * k_frame_size);
+        EXPECT_LT(*std::ranges::max_element(map), 1.0e-3F);
+    };
+
+    learns_then_compares();
+    analyzer.reset_baseline();
+    learns_then_compares();
+    analyzer.reset();
+    learns_then_compares();
+}
+
+TEST_F(DinoV2VisionLaneTest, AnomalyRunsBesideDepthAndAClassMaskAndStepsWithoutWaiting)
+{
+    if (!lane_weights_present() || !fs::exists(k_depth_head)) {
+        GTEST_SKIP() << "the DINOv2 weights are not present";
+    }
+    auto query = class_mask_query({}, KV::VisionIntent::DetectAnomaly | KV::VisionIntent::EstimateDepth);
+    query.detect_anomaly = anomaly_query().detect_anomaly;
+    query.estimate_depth = KV::EstimateDepthParams {};
+    VisionAnalyzer analyzer(lane_config(query));
+    const auto frame = lane_frame();
+
+    const auto step = [&] {
+        std::optional<KV::VisionAnalysis> got;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+        while (!got && std::chrono::steady_clock::now() < deadline) {
+            got = analyzer.advance(frame);
+            std::this_thread::yield();
+        }
+        return got;
+    };
+
+    for (int run = 0; run < 3; ++run) {
+        const auto learning = step();
+        ASSERT_TRUE(learning.has_value()) << run;
+        EXPECT_EQ(learning->anomaly, nullptr) << run;
+        EXPECT_NE(learning->depth, nullptr) << run;
+    }
+    for (int run = 0; run < 3; ++run) {
+        const auto compared = step();
+        ASSERT_TRUE(compared.has_value()) << run;
+        ASSERT_NE(compared->anomaly, nullptr) << run;
+        ASSERT_NE(compared->depth, nullptr) << run;
+        ASSERT_NE(compared->class_map, nullptr) << run;
+        EXPECT_LT(*compared->anomaly_peak, 1.0e-3F) << run;
+    }
 }
 
 } // namespace MayaFlux::Test::Vision
