@@ -85,8 +85,8 @@ namespace {
 
 TEST_F(TrackOnVisionLaneTest, TheLaneTracksAFrameImageAsTheTorchReadingDoesAndAppendedPointsJoin)
 {
-    const auto want = TrackOn::fixture("trackon2_reference_tracks.f32");
-    if (!TrackOn::present() || want.empty()) {
+    const auto want = TrackOn::trackon_fixture("trackon2_reference_tracks.f32");
+    if (!TrackOn::trackon_present() || want.empty()) {
         GTEST_SKIP() << "the Track-On2 weights or the reference fixture are not present";
     }
     VisionAnalyzer analyzer(analyzer_config(appearance(TrackOn::normalised_points(0, TrackOn::k_early))));
@@ -102,8 +102,8 @@ TEST_F(TrackOnVisionLaneTest, TheLaneTracksAFrameImageAsTheTorchReadingDoesAndAp
 
 TEST_F(TrackOnVisionLaneTest, ChangingTheSupportGridStartsAgainAndTheLaneFollowsTheReadingThatHasIt)
 {
-    const auto want = TrackOn::fixture("trackon2_reference_support.f32");
-    if (!TrackOn::present() || want.empty()) {
+    const auto want = TrackOn::trackon_fixture("trackon2_reference_support.f32");
+    if (!TrackOn::trackon_present() || want.empty()) {
         GTEST_SKIP() << "the Track-On2 weights or the reference fixture are not present";
     }
     VisionAnalyzer analyzer(analyzer_config(appearance(TrackOn::normalised_points(0, TrackOn::k_early))));
@@ -127,7 +127,7 @@ TEST_F(TrackOnVisionLaneTest, ChangingTheSupportGridStartsAgainAndTheLaneFollows
 
 TEST_F(TrackOnVisionLaneTest, AListThatDoesNotExtendTheOldOneStartsAgainAndSoDoesReset)
 {
-    if (!TrackOn::present()) {
+    if (!TrackOn::trackon_present()) {
         GTEST_SKIP() << "the Track-On2 weights are not present";
     }
     const auto frame = clip_image(0);
@@ -152,7 +152,7 @@ TEST_F(TrackOnVisionLaneTest, AListThatDoesNotExtendTheOldOneStartsAgainAndSoDoe
 
 TEST_F(TrackOnVisionLaneTest, WithoutPointsItFollowsDetectedKeypointsAndReportsNoDetection)
 {
-    if (!TrackOn::present()) {
+    if (!TrackOn::trackon_present()) {
         GTEST_SKIP() << "the Track-On2 weights are not present";
     }
     VisionAnalyzer analyzer(analyzer_config(appearance({})));
@@ -175,7 +175,7 @@ TEST_F(TrackOnVisionLaneTest, WithoutPointsItFollowsDetectedKeypointsAndReportsN
 
 TEST_F(TrackOnVisionLaneTest, SteppedAnalysisGivesWhatABlockingOneGives)
 {
-    if (!TrackOn::present()) {
+    if (!TrackOn::trackon_present()) {
         GTEST_SKIP() << "the Track-On2 weights are not present";
     }
     const auto points = TrackOn::normalised_points(0, 4);
@@ -200,8 +200,8 @@ TEST_F(TrackOnVisionLaneTest, SteppedAnalysisGivesWhatABlockingOneGives)
 
 TEST_F(TrackOnVisionLaneTest, ClassifyAndEmbedJoiningMidClipShareTheInputWithoutDisturbingEitherLane)
 {
-    const auto want = TrackOn::fixture("trackon2_reference_tracks.f32");
-    if (!TrackOn::present() || want.empty()
+    const auto want = TrackOn::trackon_fixture("trackon2_reference_tracks.f32");
+    if (!TrackOn::trackon_present() || want.empty()
         || !std::filesystem::exists("data/tensors/dinov2_vits14/dinov2_vits14_linear_head.pth")) {
         GTEST_SKIP() << "the Track-On2 weights, the classifier head or the reference fixture are not present";
     }
@@ -248,7 +248,7 @@ TEST_F(TrackOnVisionLaneTest, ClassifyAndEmbedJoiningMidClipShareTheInputWithout
 
 TEST_F(TrackOnVisionLaneTest, NamingPointsAfterDetectionStartsAgainFromTheNamedOnes)
 {
-    if (!TrackOn::present()) {
+    if (!TrackOn::trackon_present()) {
         GTEST_SKIP() << "the Track-On2 weights are not present";
     }
     const auto frame = clip_image(0);
@@ -267,7 +267,7 @@ TEST_F(TrackOnVisionLaneTest, NamingPointsAfterDetectionStartsAgainFromTheNamedO
 
 TEST_F(TrackOnVisionLaneTest, SteppingDetectedPointsKeepsTheirIdentitiesOnceDetectionStopsRunning)
 {
-    if (!TrackOn::present()) {
+    if (!TrackOn::trackon_present()) {
         GTEST_SKIP() << "the Track-On2 weights are not present";
     }
     VisionAnalyzer analyzer(analyzer_config(appearance({})));
@@ -291,7 +291,7 @@ TEST_F(TrackOnVisionLaneTest, SteppingDetectedPointsKeepsTheirIdentitiesOnceDete
 
 TEST_F(TrackOnVisionLaneTest, TheMatrixFindsTheTrackerLaneAndNotTheDetectionThatSeedsIt)
 {
-    if (!TrackOn::present()) {
+    if (!TrackOn::trackon_present()) {
         GTEST_SKIP() << "the Track-On2 weights are not present";
     }
     auto query = appearance({});
@@ -308,7 +308,7 @@ TEST_F(TrackOnVisionLaneTest, TheMatrixFindsTheTrackerLaneAndNotTheDetectionThat
 
 TEST_F(TrackOnVisionLaneTest, PointsDetectedOnAFrameThatIsNotTheSceneArePickedAgainAfterTheirTrial)
 {
-    if (!TrackOn::present()) {
+    if (!TrackOn::trackon_present()) {
         GTEST_SKIP() << "the Track-On2 weights are not present";
     }
     constexpr uint32_t trial = 4;
@@ -330,7 +330,7 @@ TEST_F(TrackOnVisionLaneTest, PointsDetectedOnAFrameThatIsNotTheSceneArePickedAg
 
 TEST_F(TrackOnVisionLaneTest, APickThatHeldItsTrialIsKeptThroughALaterTotalOcclusion)
 {
-    if (!TrackOn::present()) {
+    if (!TrackOn::trackon_present()) {
         GTEST_SKIP() << "the Track-On2 weights are not present";
     }
     constexpr uint32_t trial = 3;
@@ -354,7 +354,7 @@ TEST_F(TrackOnVisionLaneTest, APickThatHeldItsTrialIsKeptThroughALaterTotalOcclu
 
 TEST_F(TrackOnVisionLaneTest, NamedPointsAndADetectionWithNoTrialAreNeverPickedAgain)
 {
-    if (!TrackOn::present()) {
+    if (!TrackOn::trackon_present()) {
         GTEST_SKIP() << "the Track-On2 weights are not present";
     }
     const auto scene = clip_image(0);
@@ -382,7 +382,7 @@ TEST_F(TrackOnVisionLaneTest, NamedPointsAndADetectionWithNoTrialAreNeverPickedA
 
 TEST_F(TrackOnVisionLaneTest, TheFeaturePlanesOfTheLatestFrameAreInTheAnalysisAndOnlyForTheAppearanceTracker)
 {
-    if (!TrackOn::present()) {
+    if (!TrackOn::trackon_present()) {
         GTEST_SKIP() << "the Track-On2 weights are not present";
     }
     VisionAnalyzer analyzer(analyzer_config(appearance({ { 0.5F, 0.5F } })));

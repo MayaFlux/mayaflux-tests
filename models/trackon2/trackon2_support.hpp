@@ -34,7 +34,7 @@ inline const std::array<glm::vec2, k_points> k_pixels { {
     { 230.0F, 120.0F },
 } };
 
-inline bool present()
+inline bool trackon_present()
 {
     return fs::exists(k_backbone) && fs::exists(k_checkpoint);
 }
@@ -61,7 +61,7 @@ inline const std::optional<Kakshya::TensorSet>& checkpoint()
     return weights;
 }
 
-inline std::vector<float> fixture(const std::string& name)
+inline std::vector<float> trackon_fixture(const std::string& name)
 {
     std::ifstream file(k_fixtures / name, std::ios::binary | std::ios::ate);
     if (!file) {

@@ -24,7 +24,7 @@ namespace {
     protected:
         void SetUp() override
         {
-            if (!VitPose::present()) {
+            if (!VitPose::vitpose_present()) {
                 GTEST_SKIP() << "the ViTPose weights are not present";
             }
             VisionGpuFixture::SetUp();
@@ -103,7 +103,7 @@ namespace {
 
     TEST_F(PoseAnalyzerGpuTest, JointsMatchTheModelsOwnCoordinatesThroughTheCropShader)
     {
-        const auto reference = VitPose::fixture("vitpose_reference_joints.f32");
+        const auto reference = VitPose::vitpose_fixture("vitpose_reference_joints.f32");
         ASSERT_EQ(reference.size(), VitPose::k_boxes * KV::joint_count * 4);
 
         Yantra::VitPoseModel model(VitPose::weights().value());

@@ -38,7 +38,7 @@ namespace {
 
     TEST(VitPoseReference, HostCropMatchesTheTorchReading)
     {
-        const auto want = fixture("vitpose_reference_input.f32");
+        const auto want = vitpose_fixture("vitpose_reference_input.f32");
         ASSERT_FALSE(want.empty());
         size_t at = 0;
         for (size_t index = 0; index < k_boxes; ++index) {
@@ -54,8 +54,8 @@ namespace {
 
     TEST_F(VitPoseModelGpuTest, HeatmapsMatchTheTorchReading)
     {
-        const auto want = fixture("vitpose_reference_heatmaps.f32");
-        if (!present() || want.empty()) {
+        const auto want = vitpose_fixture("vitpose_reference_heatmaps.f32");
+        if (!vitpose_present() || want.empty()) {
             GTEST_SKIP() << "the ViTPose weights or the reference fixture are not present";
         }
         VitPoseModel model(weights().value());
@@ -76,8 +76,8 @@ namespace {
 
     TEST_F(VitPoseModelGpuTest, StableJointsMatchTheTorchReading)
     {
-        const auto want = fixture("vitpose_reference_joints.f32");
-        if (!present() || want.empty()) {
+        const auto want = vitpose_fixture("vitpose_reference_joints.f32");
+        if (!vitpose_present() || want.empty()) {
             GTEST_SKIP() << "the ViTPose weights or the reference fixture are not present";
         }
         ASSERT_EQ(want.size(), k_boxes * 17 * 4);
@@ -102,7 +102,7 @@ namespace {
 
     TEST_F(VitPoseModelGpuTest, TwoPeopleGiveWhatEachGivesAlone)
     {
-        if (!present()) {
+        if (!vitpose_present()) {
             GTEST_SKIP() << "the ViTPose weights are not present";
         }
         VitPoseModel model(weights().value());
@@ -123,8 +123,8 @@ namespace {
 
     TEST_F(VitPoseModelGpuTest, WholeBodyStableJointsMatchTheTorchReading)
     {
-        const auto want = fixture("vitpose_reference_wholebody_joints.f32");
-        if (!present() || want.empty() || !fs::exists(k_wholebody_head)) {
+        const auto want = vitpose_fixture("vitpose_reference_wholebody_joints.f32");
+        if (!vitpose_present() || want.empty() || !fs::exists(k_wholebody_head)) {
             GTEST_SKIP() << "the ViTPose weights, the whole body head or the reference fixture are not present";
         }
         constexpr size_t joints = Kinesis::Vision::wholebody_joint_count;
@@ -157,7 +157,7 @@ namespace {
 
     TEST_F(VitPoseModelGpuTest, NoPeopleCompletesWithNothing)
     {
-        if (!present()) {
+        if (!vitpose_present()) {
             GTEST_SKIP() << "the ViTPose weights are not present";
         }
         VitPoseModel model(weights().value());
@@ -172,7 +172,7 @@ namespace {
 
     TEST_F(VitPoseModelGpuTest, SecondSubmitIsRefusedUntilCollected)
     {
-        if (!present()) {
+        if (!vitpose_present()) {
             GTEST_SKIP() << "the ViTPose weights are not present";
         }
         VitPoseModel model(weights().value());
@@ -189,7 +189,7 @@ namespace {
 
     TEST_F(VitPoseModelGpuTest, WrongPixelCountThrows)
     {
-        if (!present()) {
+        if (!vitpose_present()) {
             GTEST_SKIP() << "the ViTPose weights are not present";
         }
         VitPoseModel model(weights().value());
@@ -201,7 +201,7 @@ namespace {
 
     TEST(VitPoseDiagnose, NamesAMissingTensorAndRefusesAnotherNetwork)
     {
-        if (!present()) {
+        if (!vitpose_present()) {
             GTEST_SKIP() << "the ViTPose weights are not present";
         }
         auto broken = weights().value();

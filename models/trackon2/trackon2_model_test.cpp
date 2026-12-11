@@ -46,8 +46,8 @@ namespace {
 
     TEST_F(TrackOnModelGpuTest, FeaturePlanesMatchTheTorchReading)
     {
-        const auto want = fixture("trackon2_reference_features.f32");
-        if (!present() || want.empty()) {
+        const auto want = trackon_fixture("trackon2_reference_features.f32");
+        if (!trackon_present() || want.empty()) {
             GTEST_SKIP() << "the Track-On2 weights or the reference fixture are not present";
         }
         DinoV2Model trunk(*backbone());
@@ -70,7 +70,7 @@ namespace {
 
     TEST_F(TrackOnModelGpuTest, EveryFeaturePlaneIsATensorHeldOnTheDeviceThatReadsAsFeaturesDoes)
     {
-        if (!present()) {
+        if (!trackon_present()) {
             GTEST_SKIP() << "the Track-On2 weights are not present";
         }
         DinoV2Model trunk(*backbone());
@@ -98,8 +98,8 @@ namespace {
 
     TEST_F(TrackOnModelGpuTest, TracksThroughAHiddenFrameAndALateJoinAsTheTorchReadingDoes)
     {
-        const auto want = fixture("trackon2_reference_tracks.f32");
-        if (!present() || want.empty()) {
+        const auto want = trackon_fixture("trackon2_reference_tracks.f32");
+        if (!trackon_present() || want.empty()) {
             GTEST_SKIP() << "the Track-On2 weights or the reference fixture are not present";
         }
         DinoV2Model trunk(*backbone());
@@ -122,8 +122,8 @@ namespace {
 
     TEST_F(TrackOnModelGpuTest, SupportPointsAreTrackedAsTheTorchReadingTracksThemAndNeverReturned)
     {
-        const auto want = fixture("trackon2_reference_support.f32");
-        if (!present() || want.empty()) {
+        const auto want = trackon_fixture("trackon2_reference_support.f32");
+        if (!trackon_present() || want.empty()) {
             GTEST_SKIP() << "the Track-On2 weights or the reference fixture are not present";
         }
         ASSERT_EQ(want.size(), static_cast<size_t>(k_frames) * k_early * 3);
@@ -148,7 +148,7 @@ namespace {
 
     TEST_F(TrackOnModelGpuTest, SupportPointsTakeNothingFromTheLimitAndAreChosenBeforeAnyPoint)
     {
-        if (!present()) {
+        if (!trackon_present()) {
             GTEST_SKIP() << "the Track-On2 weights are not present";
         }
         DinoV2Model trunk(*backbone());
@@ -174,7 +174,7 @@ namespace {
 
     TEST_F(TrackOnModelGpuTest, AfterAResetNothingOfTheEarlierClipIsRemembered)
     {
-        if (!present()) {
+        if (!trackon_present()) {
             GTEST_SKIP() << "the Track-On2 weights are not present";
         }
         DinoV2Model trunk(*backbone());
@@ -201,7 +201,7 @@ namespace {
 
     TEST_F(TrackOnModelGpuTest, RefusesWhatItCannotRunAndKeepsItsPoints)
     {
-        if (!present()) {
+        if (!trackon_present()) {
             GTEST_SKIP() << "the Track-On2 weights are not present";
         }
         DinoV2Model trunk(*backbone());
@@ -238,7 +238,7 @@ namespace {
 
     TEST_F(TrackOnModelGpuTest, ACheckpointMissingATensorOrOfAnotherShapeIsNamed)
     {
-        if (!present()) {
+        if (!trackon_present()) {
             GTEST_SKIP() << "the Track-On2 weights are not present";
         }
         const auto& weights = *checkpoint();

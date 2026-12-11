@@ -23,7 +23,7 @@ namespace {
     protected:
         void SetUp() override
         {
-            if (!VitPose::present()) {
+            if (!VitPose::vitpose_present()) {
                 GTEST_SKIP() << "the ViTPose weights are not present";
             }
             VisionGpuFixture::SetUp();

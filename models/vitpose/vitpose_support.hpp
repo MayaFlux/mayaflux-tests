@@ -34,7 +34,7 @@ inline Kinesis::AABB2D box(size_t index)
     return { .min = { static_cast<float>(v[0]), static_cast<float>(v[1]) }, .max = { static_cast<float>(v[0]) + static_cast<float>(v[2]), static_cast<float>(v[1]) + static_cast<float>(v[3]) } };
 }
 
-inline bool present()
+inline bool vitpose_present()
 {
     return fs::exists(k_weights);
 }
@@ -44,7 +44,7 @@ inline const std::optional<Kakshya::TensorSet>& weights()
     static const auto set = [] {
         std::optional<Kakshya::TensorSet> out;
         IO::SafetensorsReader reader;
-        if (present() && reader.open(k_weights.string())) {
+        if (vitpose_present() && reader.open(k_weights.string())) {
             out = reader.read_tensors();
         }
         return out;
@@ -52,7 +52,7 @@ inline const std::optional<Kakshya::TensorSet>& weights()
     return set;
 }
 
-inline std::vector<float> fixture(const std::string& name)
+inline std::vector<float> vitpose_fixture(const std::string& name)
 {
     std::ifstream file(k_fixtures / name, std::ios::binary | std::ios::ate);
     if (!file) {
