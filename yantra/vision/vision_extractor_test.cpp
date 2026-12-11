@@ -198,7 +198,7 @@ TEST_F(VisionExtractorTest, PatchesHoldOneTilePerKeypointInOrder)
 
     std::vector<KV::Keypoint> keypoints;
     for (const auto& c : centers)
-        keypoints.push_back({ .position = c, .response = 1.0F, .scale = 1.0F, .angle = 0.0F });
+        keypoints.push_back({ .position = c, .response = 1.0F });
 
     KV::VisionAnalysis analysis;
     analysis.assembly = keypoints_of(keypoints);

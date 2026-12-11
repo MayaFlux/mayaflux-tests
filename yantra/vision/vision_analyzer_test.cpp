@@ -96,7 +96,7 @@ TEST_F(VisionAnalyzerTest, TrackVelocityMatchesTheShiftOfTheFrame)
     EXPECT_GE(tracks.size(), 4U);
 }
 
-TEST_F(VisionAnalyzerTest, TrackCountsAgeAndSpeedMatchTheHostReference)
+TEST_F(VisionAnalyzerTest, TrackSummaryMatchesTheHostReferenceAndLeavesLostTracksOutOfWhereTheSubjectIs)
 {
     constexpr uint32_t size = 256;
     constexpr float dx = 3.0F;
@@ -121,24 +121,46 @@ TEST_F(VisionAnalyzerTest, TrackCountsAgeAndSpeedMatchTheHostReference)
     uint32_t expected_lost = 0;
     float age_sum = 0.0F;
     uint32_t expected_max_age = 0;
+    glm::vec2 position_sum { 0.0F };
+    glm::vec2 velocity_sum { 0.0F };
+    glm::vec2 low { 1.0F };
+    glm::vec2 high { 0.0F };
+    float speed_sum = 0.0F;
     for (const auto& t : tracks) {
         if (t.tracked) {
             ++expected_tracked;
+            position_sum += t.position;
+            velocity_sum += t.position - t.previous;
+            low = glm::min(low, t.position);
+            high = glm::max(high, t.position);
+            speed_sum += glm::length((t.position - t.previous) * fsize);
         } else {
             ++expected_lost;
         }
         age_sum += static_cast<float>(t.age);
         expected_max_age = std::max(expected_max_age, t.age);
     }
+    ASSERT_GT(expected_tracked, 0U);
+    ASSERT_GT(expected_lost, 0U) << "the lost tracks are what the motion measures leave out";
     const float expected_mean_age = age_sum / static_cast<float>(tracks.size());
-    const float expected_speed_px = glm::length(glm::vec2 { to.velocity.x * fsize, to.velocity.y * fsize });
+    const auto moving = static_cast<float>(expected_tracked);
 
     EXPECT_EQ(to.tracked_count, expected_tracked);
     EXPECT_EQ(to.lost_count, expected_lost);
     EXPECT_EQ(to.tracked_count + to.lost_count, tracks.size());
     EXPECT_NEAR(to.mean_age, expected_mean_age, tolerance);
     EXPECT_EQ(to.max_age, expected_max_age);
-    EXPECT_NEAR(to.mean_speed_px, expected_speed_px, tolerance);
+
+    EXPECT_NEAR(to.centroid.x, position_sum.x / moving, 1.0e-4F);
+    EXPECT_NEAR(to.centroid.y, position_sum.y / moving, 1.0e-4F);
+    EXPECT_NEAR(to.velocity.x, velocity_sum.x / moving, 1.0e-4F);
+    EXPECT_NEAR(to.velocity.y, velocity_sum.y / moving, 1.0e-4F);
+    EXPECT_NEAR(to.bounds.x, low.x, 1.0e-5F);
+    EXPECT_NEAR(to.bounds.y, low.y, 1.0e-5F);
+    EXPECT_NEAR(to.bounds.w, high.x - low.x, 1.0e-5F);
+    EXPECT_NEAR(to.bounds.h, high.y - low.y, 1.0e-5F);
+    EXPECT_NEAR(to.mean_speed_px, speed_sum / moving, tolerance);
+    EXPECT_GE(to.mean_speed_px + tolerance, glm::length(glm::vec2 { to.velocity.x * fsize, to.velocity.y * fsize }));
 }
 
 TEST_F(VisionAnalyzerTest, FindElementsSortsContoursLargestFirstAndJoinsEachToABox)
