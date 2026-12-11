@@ -4,6 +4,7 @@
 #include "../../support/gpu_dispatch_test_support.hpp"
 #include "vitpose_support.hpp"
 
+#include "MayaFlux/Yantra/Analyzers/WeightFile.hpp"
 #include "MayaFlux/Yantra/Executors/Vision/VitPoseModel.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vitpose_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -118,6 +119,40 @@ namespace {
             }
         }
         EXPECT_THROW(static_cast<void>(model.heatmaps(2)), std::out_of_range);
+    }
+
+    TEST_F(VitPoseModelGpuTest, WholeBodyStableJointsMatchTheTorchReading)
+    {
+        const auto want = fixture("vitpose_reference_wholebody_joints.f32");
+        if (!present() || want.empty() || !fs::exists(k_wholebody_head)) {
+            GTEST_SKIP() << "the ViTPose weights, the whole body head or the reference fixture are not present";
+        }
+        constexpr size_t joints = Kinesis::Vision::wholebody_joint_count;
+        ASSERT_EQ(want.size(), k_boxes * joints * 4);
+
+        const auto head = Yantra::read_weight_file(k_wholebody_head.string(), "VitPoseModelGpuTest");
+        VitPoseModel model(weights().value(), &head);
+        ASSERT_EQ(model.joint_count(), joints);
+
+        const auto people = run(model, crops({ 0, 1 }), 2);
+        ASSERT_EQ(people.size(), 2U);
+        ASSERT_EQ(people[1].size(), joints);
+        ASSERT_EQ(model.heatmaps(1).size(), joints * 64 * 48);
+
+        size_t compared = 0;
+        for (size_t index = 0; index < k_boxes; ++index) {
+            for (size_t joint = 0; joint < joints; ++joint) {
+                const float* reference = want.data() + (index * joints + joint) * 4;
+                if (reference[3] == 0.0F) {
+                    continue;
+                }
+                ++compared;
+                EXPECT_NEAR(people[index][joint].x, reference[0], 0.05F) << "box " << index << " joint " << joint;
+                EXPECT_NEAR(people[index][joint].y, reference[1], 0.05F) << "box " << index << " joint " << joint;
+                EXPECT_NEAR(people[index][joint].z, reference[2], 1e-3F) << "box " << index << " joint " << joint;
+            }
+        }
+        EXPECT_GT(compared, 40U);
     }
 
     TEST_F(VitPoseModelGpuTest, NoPeopleCompletesWithNothing)

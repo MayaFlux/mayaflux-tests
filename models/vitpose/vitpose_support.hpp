@@ -10,6 +10,7 @@ namespace MayaFlux::Test::VitPose {
 namespace fs = std::filesystem;
 
 inline const fs::path k_weights = "data/tensors/vitpose_plus_small/vitpose_plus_small.safetensors";
+inline const fs::path k_wholebody_head = "data/tensors/vitpose_plus_small_wholebody/vitpose_plus_small_wholebody.pth";
 inline const fs::path k_fixtures = "tests/models/vitpose";
 
 constexpr uint32_t k_frame_w = 640;

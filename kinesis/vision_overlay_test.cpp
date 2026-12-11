@@ -198,4 +198,21 @@ TEST(VisionOverlayTest, AFrameWithNoPixelsDoesNotDivideByZero)
     }
 }
 
+TEST(VisionOverlayTest, AWholeBodyHandIsJoinedAsWellAsCrossed)
+{
+    People::Pose pose { .id = 1 };
+    pose.joints.resize(MayaFlux::Kinesis::Vision::wholebody_joint_count);
+    pose.joints[91] = { .position = { 0.2F, 0.2F }, .confidence = 0.9F, .visible = true };
+    pose.joints[92] = { .position = { 0.4F, 0.4F }, .confidence = 0.9F, .visible = true };
+
+    KV::VisionAnalysis analysis;
+    analysis.assembly = KV::make_vision_assembly();
+    KV::add_vision_poses(*analysis.assembly, People::people_of({ pose }));
+
+    const auto lines = KV::vision_overlay(analysis, { 100, 100 });
+    ASSERT_EQ(lines->vertices.size(), 10U);
+    EXPECT_FLOAT_EQ(lines->vertices[0].position.x, 0.2F);
+    EXPECT_FLOAT_EQ(lines->vertices[1].position.x, 0.4F);
+}
+
 } // namespace MayaFlux::Test

@@ -188,6 +188,28 @@ namespace {
         EXPECT_EQ(back.angle[k_left_elbow], analysis.pose->motion[0].angle[k_left_elbow]);
     }
 
+    TEST(PoseMotion, AHandOfAWholeBodyMovesAndIdsKeepTheirOwnJointCount)
+    {
+        constexpr size_t fingertip = 132;
+        PoseMotionAnalyzer motion(smoothed(1));
+        auto whole = standing(1);
+        whole.joints.resize(Kinesis::Vision::wholebody_joint_count);
+        whole.joints[fingertip] = { .position = { 0.5F, 0.5F }, .confidence = 0.9F, .visible = true };
+
+        static_cast<void>(motion.analyze_motion(holding({ whole, standing(2) })));
+        whole.joints[fingertip].position.x += 0.01F;
+        const auto out = motion.analyze_motion(holding({ whole, standing(2) }));
+
+        ASSERT_EQ(out.pose->motion.size(), 2U);
+        ASSERT_EQ(out.pose->motion[0].velocity.size(), Kinesis::Vision::wholebody_joint_count);
+        ASSERT_EQ(out.pose->motion[1].velocity.size(), joint_count);
+        ASSERT_TRUE(out.pose->motion[0].velocity[fingertip]);
+        EXPECT_NEAR(out.pose->motion[0].velocity[fingertip]->x, 0.01F, 0.001F);
+
+        const auto shrunk = motion.analyze_motion(holding({ standing(1) }));
+        EXPECT_EQ(shrunk.pose->motion[0].velocity.size(), joint_count);
+    }
+
     TEST(PoseMotion, NoPoseAndNoPeopleAreLeftAlone)
     {
         PoseMotionAnalyzer motion(smoothed());

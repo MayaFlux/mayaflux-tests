@@ -202,6 +202,19 @@ namespace {
         expect_box(chosen[0].box, search_windows(k_wide)[1]);
     }
 
+    TEST(PoseFollow, AFaceAndHandsWithoutABodyAreNobody)
+    {
+        PoseFollower follower;
+        const auto chosen = follower.choose({}, {}, k_wide, 1);
+
+        Pose headless { .joints = std::vector<Joint>(MayaFlux::Kinesis::Vision::wholebody_joint_count) };
+        for (size_t i = joint_count; i < headless.joints.size(); ++i) {
+            headless.joints[i] = { .position = { 0.4F + 0.001F * static_cast<float>(i), 0.5F }, .confidence = 0.9F, .visible = true };
+        }
+        const std::array<Body, 1> found { person_of(headless) };
+        EXPECT_TRUE(accept(follower, chosen, found, 4, 0.1F).empty());
+    }
+
     TEST(PoseFollow, TwoFollowedPeopleOnOneBodyBecomeTheMoreConfidentOne)
     {
         PoseFollower follower;

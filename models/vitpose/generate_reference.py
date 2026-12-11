@@ -7,6 +7,10 @@ modeling_vitpose_backbone.py, modeling_vitpose.py and image_processing_vitpose.p
 of Hugging Face transformers; neither that package nor scipy is needed. The
 expert read is 0, the one trained on COCO.
 
+When the whole body head is there, in vitpose_plus_small_wholebody beside the
+weights' folder, the 133 joint reading is written too: the same backbone with
+expert 5, the one trained on COCO-WholeBody, and the keypoint_head of that file.
+
 Usage, from the project root:
     python3 -I tests/models/vitpose/generate_reference.py data/tensors/vitpose_plus_small tests/models/vitpose
 
@@ -26,6 +30,7 @@ Writes, box after box:
       u and v in heatmap cells after DARK, stable 1 when the peak is above
       0.001, beats everything outside its 3 by 3 by more than 0.001 and the
       refinement moved it less than 2 cells
+  vitpose_reference_wholebody_joints.f32  the same for each of the 133 joints
 """
 
 import json
@@ -150,7 +155,7 @@ def read_safetensors(path):
         return out
 
 
-def backbone(w, image):
+def backbone(w, image, expert=0):
     x = F.conv2d(image, w['backbone.embeddings.patch_embeddings.projection.weight'],
                  w['backbone.embeddings.patch_embeddings.projection.bias'], stride=16, padding=2)
     x = x.flatten(2).transpose(1, 2)
@@ -176,7 +181,7 @@ def backbone(w, image):
         mixed = (attention @ v).transpose(1, 2).reshape(batch, tokens, width)
         x = x + dense(p + 'attention.output.dense', mixed)
         h = F.gelu(dense(p + 'mlp.fc1', norm(p + 'layernorm_after', x)))
-        x = x + torch.cat([dense(p + 'mlp.fc2', h), dense(p + 'mlp.experts.0', h)], dim=-1)
+        x = x + torch.cat([dense(p + 'mlp.fc2', h), dense(p + f'mlp.experts.{expert}', h)], dim=-1)
     x = norm('backbone.layernorm', x)
     return x.permute(0, 2, 1).reshape(batch, width, IN_H // 16, IN_W // 16)
 
@@ -189,6 +194,32 @@ def head(w, features):
         x = F.batch_norm(x, w[n + 'running_mean'], w[n + 'running_var'], w[n + 'weight'], w[n + 'bias'], False, 0.0, 1e-5)
         x = F.relu(x)
     return F.conv2d(x, w['head.conv.weight'], w['head.conv.bias'])
+
+
+def wholebody_head(w, features):
+    x = features
+    for deconv, norm in ((0, 1), (3, 4)):
+        x = F.conv_transpose2d(x, w[f'keypoint_head.deconv_layers.{deconv}.weight'], stride=2, padding=1)
+        n = f'keypoint_head.deconv_layers.{norm}.'
+        x = F.batch_norm(x, w[n + 'running_mean'], w[n + 'running_var'], w[n + 'weight'], w[n + 'bias'], False, 0.0, 1e-5)
+        x = F.relu(x)
+    return F.conv2d(x, w['keypoint_head.final_layer.weight'], w['keypoint_head.final_layer.bias'])
+
+
+def write_wholebody(w, frame, path, out):
+    held = torch.load(path, weights_only=True, map_location='cpu')
+    head_weights = {k: (v.float() if v.is_floating_point() else v) for k, v in held.get('state_dict', held).items()}
+    joints = []
+    for index, box in enumerate(BOXES):
+        with torch.no_grad():
+            maps = wholebody_head(head_weights, backbone(w, torch.from_numpy(crop(frame, box))[None], 5))[0].numpy()
+        assert maps.shape == (133, MAP_H, MAP_W), maps.shape
+        decoded = [decode(maps[j]) for j in range(maps.shape[0])]
+        joints.extend(decoded)
+        print(f'box {index}: {int(sum(d[3] for d in decoded))} of {len(decoded)} whole body joints stable')
+    data = np.array(joints, dtype=np.float32).ravel()
+    data.astype('<f4').tofile(out / 'vitpose_reference_wholebody_joints.f32')
+    print(f'vitpose_reference_wholebody_joints.f32: {data.size} values')
 
 
 def fold_transposed(weight):
@@ -268,6 +299,10 @@ def main(source, out):
                        ('joints', np.array(joints, dtype=np.float32).ravel())):
         data.astype('<f4').tofile(out / f'vitpose_reference_{name}.f32')
         print(f'vitpose_reference_{name}.f32: {data.size} values')
+
+    wholebody = source.parent / 'vitpose_plus_small_wholebody' / 'vitpose_plus_small_wholebody.pth'
+    if wholebody.is_file():
+        write_wholebody(w, frame, wholebody, out)
 
 
 if __name__ == '__main__':

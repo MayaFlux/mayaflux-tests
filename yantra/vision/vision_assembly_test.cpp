@@ -320,27 +320,48 @@ TEST(VisionAssemblyTest, ANullAssemblyReadsAsEmpty)
     EXPECT_NE(Kinesis::Vision::without_vision_poses(none), nullptr);
 }
 
+TEST(VisionAssemblyTest, AWholeBodyKeepsAllItsPointsAndItsHandBonesNeedBothEnds)
+{
+    const auto assembly = Kinesis::Vision::make_vision_assembly();
+    auto whole = person(1, { 5, 7 });
+    whole.joints.resize(Kinesis::Vision::wholebody_joint_count);
+    for (const size_t joint : { 91U, 92U, 132U }) {
+        whole.joints[joint] = { .position = { 0.5F, 0.25F }, .confidence = 0.8F, .visible = true };
+    }
+    Kinesis::Vision::add_vision_poses(*assembly, People::people_of({ whole, person(2, { 5, 7 }) }));
+
+    EXPECT_EQ(bone_vertices(assembly), 6U);
+
+    const auto read = People::poses_in(assembly);
+    ASSERT_EQ(read.size(), 2U);
+    ASSERT_EQ(read[0].joints.size(), Kinesis::Vision::wholebody_joint_count);
+    ASSERT_EQ(read[1].joints.size(), Kinesis::Vision::joint_count);
+    EXPECT_TRUE(read[0].joints[132].visible);
+    EXPECT_FLOAT_EQ(read[0].joints[132].position.y, 0.25F);
+}
+
 TEST(VisionAssemblyTest, APersonIsNamedJointRowsUnderTheirParentsListedAsASkeleton)
 {
     const auto assembly = Kinesis::Vision::make_vision_assembly();
-    auto first_person = person(1, { 9 });
-    first_person.joints[9].position = { 0.75F, 0.25F };
-    Kinesis::Vision::add_vision_poses(*assembly, People::people_of({ first_person, person(2, {}) }));
+    auto whole = person(1, { 9 });
+    whole.joints.resize(Kinesis::Vision::wholebody_joint_count);
+    whole.joints[91] = { .position = { 0.75F, 0.25F }, .confidence = 0.8F, .visible = true };
+    Kinesis::Vision::add_vision_poses(*assembly, People::people_of({ whole, person(2, {}) }));
 
     const auto* first = assembly->skeleton(0);
     const auto* second = assembly->skeleton(1);
     ASSERT_TRUE(first && second);
-    ASSERT_EQ(first->size(), Kinesis::Vision::joint_count);
+    ASSERT_EQ(first->size(), Kinesis::Vision::wholebody_joint_count);
     ASSERT_EQ(second->size(), Kinesis::Vision::joint_count);
 
     const Kakshya::MeshAssemblyAccess access(*assembly);
-    const auto root = access.row((*first)[9]);
+    const auto root = access.row((*first)[91]);
     ASSERT_TRUE(root);
-    EXPECT_EQ(root->placement.name, "L_Wrist");
-    EXPECT_EQ(root->placement.parent, (*first)[7]);
+    EXPECT_EQ(root->placement.name, "L_Hand_0");
+    EXPECT_EQ(root->placement.parent, (*first)[9]);
 
     const auto world = assembly->world_transforms();
-    const glm::vec2 landed(world[(*first)[9]] * glm::vec4(0.0F, 0.0F, 0.0F, 1.0F));
+    const glm::vec2 landed(world[(*first)[91]] * glm::vec4(0.0F, 0.0F, 0.0F, 1.0F));
     EXPECT_NEAR(landed.x, 0.5F, 1e-5F);
     EXPECT_NEAR(landed.y, 0.5F, 1e-5F);
 }
