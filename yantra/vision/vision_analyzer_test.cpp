@@ -408,7 +408,7 @@ TEST_F(VisionAnalyzerTest, AppearanceAndEdgesAreReportedTogetherOnTheSameFrame)
     EXPECT_EQ(total, static_cast<uint64_t>(size) * size);
     EXPECT_NEAR(analysis.measure_appearance->mean_brightness, 0.5F, 0.05F);
 
-    const auto edge_pixels = read_normalised(analysis.detect_edges);
+    const auto edge_pixels = read_normalised(analysis.detect_edges->to_image(0));
     float edge_peak = 0.0F;
     for (uint32_t x = 30; x <= 33; ++x)
         edge_peak = std::max(edge_peak, red_at(edge_pixels, x, 32, size));
@@ -645,8 +645,8 @@ TEST_F(VisionAnalyzerTest, FlowInARegionStillCoversTheWholeFrame)
     const auto analysis = analyzer.analyze_vision(as_container(frame1), 0);
 
     ASSERT_NE(analysis.estimate_motion, nullptr);
-    EXPECT_EQ(analysis.estimate_motion->get_width(), size);
-    EXPECT_EQ(analysis.estimate_motion->get_height(), size);
+    EXPECT_EQ(analysis.estimate_motion->to_image(0)->get_width(), size);
+    EXPECT_EQ(analysis.estimate_motion->to_image(0)->get_height(), size);
 
     ASSERT_TRUE(analysis.track_objects.has_value());
     ASSERT_FALSE(Kinesis::Vision::vision_tracks(analysis.assembly).empty());
@@ -867,14 +867,17 @@ std::shared_ptr<Kakshya::SignalSourceContainer> two_layer_stack(uint32_t size, c
 
 } // namespace
 
-TEST_F(VisionAnalyzerTest, OperationWithAnImageFacetFillsTheAnalysisFacet)
+TEST_F(VisionAnalyzerTest, OperationOnAHeldImageFillsTheAnalysisFacetWhateverTheFrameIndex)
 {
     const auto frame = wave_frame(256, 0.0F, 0.0F);
     ASSERT_TRUE(frame);
 
-    VisionAnalyzer analyzer(analyzer_config(feature_query()));
-    Yantra::ContainerIO input;
-    input.facets.set(KV::vision_frame(), frame);
+    auto config = analyzer_config(feature_query());
+    config.frame_index = 3;
+    VisionAnalyzer analyzer(std::move(config));
+    const auto held = Kakshya::TextureContainer::holding(frame);
+    ASSERT_TRUE(held);
+    Yantra::ContainerIO input(held);
 
     const auto output = analyzer.apply_operation(input);
     const auto* analysis = output.facets.get<KV::VisionAnalysis>();

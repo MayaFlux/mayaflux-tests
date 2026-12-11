@@ -81,6 +81,23 @@ namespace {
         EXPECT_FLOAT_EQ(pose.box.h, VitPose::box(0).h);
         EXPECT_GE(std::ranges::count_if(pose.joints, [](const auto& joint) { return joint.visible; }), 10);
         EXPECT_TRUE(analysis.pose->motion.empty());
+
+        ASSERT_NE(analysis.pose->heatmaps, nullptr);
+        EXPECT_TRUE(analysis.pose->heatmaps->is_held());
+        const auto& maps = analysis.pose->heatmaps->get_data();
+        EXPECT_EQ(maps.spec().name, "heatmaps");
+        EXPECT_EQ(maps.spec().shape, (std::vector<uint64_t> { 1, KV::joint_count, Yantra::VitPoseModel::heatmap_height, Yantra::VitPoseModel::heatmap_width }));
+        const auto values = maps.to_vector<float>();
+        ASSERT_TRUE(values.has_value());
+        const size_t cells = static_cast<size_t>(Yantra::VitPoseModel::heatmap_height) * Yantra::VitPoseModel::heatmap_width;
+        for (size_t joint = 0; joint < KV::joint_count; ++joint) {
+            if (!pose.joints[joint].visible) {
+                continue;
+            }
+            const auto peak = *std::max_element(values->begin() + static_cast<std::ptrdiff_t>(joint * cells),
+                values->begin() + static_cast<std::ptrdiff_t>((joint + 1) * cells));
+            EXPECT_GT(peak, 0.0F) << joint;
+        }
     }
 
     TEST_F(PoseAnalyzerGpuTest, JointsMatchTheModelsOwnCoordinatesThroughTheCropShader)

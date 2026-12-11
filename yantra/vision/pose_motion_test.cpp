@@ -1,7 +1,9 @@
 #include "../../support/test_metadata.hpp"
 #include "gtest/gtest.h"
 
+#include "MayaFlux/Kakshya/NDData/CompositeDescribe.hpp"
 #include "MayaFlux/Yantra/Analyzers/PoseMotionAnalyzer.hpp"
+#include "MayaFlux/Yantra/ComputeMatrix.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
 
@@ -25,10 +27,9 @@ namespace {
     constexpr size_t k_elbow = 7;
     constexpr size_t k_left_elbow = 0;
 
-    PoseMotionAnalyzerConfig every(double seconds, uint32_t window = 5)
+    PoseMotionAnalyzerConfig smoothed(uint32_t window = 5)
     {
         PoseMotionAnalyzerConfig config;
-        config.frame_interval = seconds;
         config.window = window;
         return config;
     }
@@ -58,7 +59,7 @@ namespace {
 
     TEST(PoseMotion, FirstSightHasAnglesButNoVelocity)
     {
-        PoseMotionAnalyzer motion(every(0.1));
+        PoseMotionAnalyzer motion(smoothed());
         const auto out = motion.analyze_motion(holding({ standing() }));
         ASSERT_EQ(out.pose->motion.size(), 1U);
         for (const auto& velocity : out.pose->motion[0].velocity) {
@@ -71,7 +72,7 @@ namespace {
 
     TEST(PoseMotion, StillJointReadsStillFromTheSecondFrame)
     {
-        PoseMotionAnalyzer motion(every(0.1));
+        PoseMotionAnalyzer motion(smoothed());
         static_cast<void>(motion.analyze_motion(holding({ standing() })));
         for (int frame = 0; frame < 3; ++frame) {
             const auto out = motion.analyze_motion(holding({ standing() }));
@@ -83,7 +84,7 @@ namespace {
 
     TEST(PoseMotion, ConstantMoveGivesConstantVelocity)
     {
-        PoseMotionAnalyzer motion(every(0.1));
+        PoseMotionAnalyzer motion(smoothed());
         auto pose = standing();
         VisionAnalysis out;
         for (int frame = 0; frame < 8; ++frame) {
@@ -91,13 +92,13 @@ namespace {
             pose.joints[k_wrist].position.x += 0.01F;
         }
         ASSERT_TRUE(out.pose->motion[0].velocity[k_wrist]);
-        EXPECT_NEAR(out.pose->motion[0].velocity[k_wrist]->x, 0.1F, 0.01F);
+        EXPECT_NEAR(out.pose->motion[0].velocity[k_wrist]->x, 0.01F, 0.001F);
         EXPECT_NEAR(out.pose->motion[0].velocity[k_wrist]->y, 0.0F, 1e-4F);
     }
 
     TEST(PoseMotion, RateTakesTheShortWayAcrossTheWrap)
     {
-        PoseMotionAnalyzer motion(every(0.1, 1));
+        PoseMotionAnalyzer motion(smoothed(1));
         const auto bent = [](float angle) {
             auto pose = standing();
             const glm::vec2 extent { k_frame };
@@ -110,12 +111,12 @@ namespace {
         EXPECT_NEAR(*first.pose->motion[0].angle[k_left_elbow], 3.10F, 1e-3F);
         const auto second = motion.analyze_motion(holding({ bent(-3.10F) }));
         ASSERT_TRUE(second.pose->motion[0].angle_rate[k_left_elbow]);
-        EXPECT_NEAR(*second.pose->motion[0].angle_rate[k_left_elbow], 0.832F, 0.05F);
+        EXPECT_NEAR(*second.pose->motion[0].angle_rate[k_left_elbow], 0.0832F, 0.005F);
     }
 
     TEST(PoseMotion, HiddenJointHasNoMotionAndStartsAgain)
     {
-        PoseMotionAnalyzer motion(every(0.1));
+        PoseMotionAnalyzer motion(smoothed());
         auto pose = standing();
         static_cast<void>(motion.analyze_motion(holding({ pose })));
         pose.joints[k_wrist].visible = false;
@@ -133,7 +134,7 @@ namespace {
 
     TEST(PoseMotion, NewIdStartsFreshAndAVanishedOneIsForgotten)
     {
-        PoseMotionAnalyzer motion(every(0.1));
+        PoseMotionAnalyzer motion(smoothed());
         static_cast<void>(motion.analyze_motion(holding({ standing(1) })));
         auto out = motion.analyze_motion(holding({ standing(2) }));
         EXPECT_FALSE(out.pose->motion[0].velocity[k_wrist]);
@@ -143,19 +144,52 @@ namespace {
         EXPECT_TRUE(out.pose->motion[1].velocity[k_wrist]);
     }
 
-    TEST(PoseMotion, NegativeIntervalMeasuresNoMotion)
+    TEST(PoseMotion, MotionIsPerFrameWhateverTheTimeBetweenCalls)
     {
-        PoseMotionAnalyzer motion(every(-1.0));
-        static_cast<void>(motion.analyze_motion(holding({ standing() })));
-        const auto out = motion.analyze_motion(holding({ standing() }));
-        EXPECT_FALSE(out.pose->motion[0].velocity[k_wrist]);
-        EXPECT_FALSE(out.pose->motion[0].angle_rate[k_left_elbow]);
-        EXPECT_TRUE(out.pose->motion[0].angle[k_left_elbow]);
+        const auto run = [](std::chrono::milliseconds wait) {
+            PoseMotionAnalyzer motion(smoothed(1));
+            auto pose = standing();
+            VisionAnalysis out;
+            for (int frame = 0; frame < 4; ++frame) {
+                out = motion.analyze_motion(holding({ pose }));
+                pose.joints[k_wrist].position.x += 0.01F;
+                std::this_thread::sleep_for(wait);
+            }
+            return out;
+        };
+        const auto quick = run(std::chrono::milliseconds { 0 });
+        const auto slow = run(std::chrono::milliseconds { 30 });
+        ASSERT_TRUE(quick.pose->motion[0].velocity[k_wrist]);
+        ASSERT_TRUE(slow.pose->motion[0].velocity[k_wrist]);
+        EXPECT_EQ(*quick.pose->motion[0].velocity[k_wrist], *slow.pose->motion[0].velocity[k_wrist]);
+        EXPECT_NEAR(slow.pose->motion[0].velocity[k_wrist]->x, 0.01F, 0.001F);
+    }
+
+    TEST(PoseMotion, MotionComesOutOfAChainAsRecordsOnePerPerson)
+    {
+        PoseMotionAnalyzer motion(smoothed(1));
+        auto pose = standing();
+        static_cast<void>(motion.analyze_motion(holding({ pose, standing(2) })));
+        pose.joints[k_wrist].position.x += 0.02F;
+        const auto analysis = motion.analyze_motion(holding({ pose, standing(2) }));
+
+        Yantra::DataIO input { std::vector<Kakshya::DataVariant> {} };
+        input.facets.set(analysis);
+        auto chain = std::make_shared<Yantra::ComputeMatrix>()->with(input);
+        const auto records = chain.take(&VisionAnalysis::pose, &PoseAnalysis::motion);
+
+        ASSERT_EQ(records.get().size(), 2U);
+        std::string failed;
+        Kinesis::Vision::PoseMotion back;
+        ASSERT_TRUE(Kakshya::overlay_described(*records.get().at(0), back, failed)) << failed;
+        ASSERT_TRUE(back.velocity[k_wrist]);
+        EXPECT_NEAR(back.velocity[k_wrist]->x, 0.02F, 0.002F);
+        EXPECT_EQ(back.angle[k_left_elbow], analysis.pose->motion[0].angle[k_left_elbow]);
     }
 
     TEST(PoseMotion, NoPoseAndNoPeopleAreLeftAlone)
     {
-        PoseMotionAnalyzer motion(every(0.1));
+        PoseMotionAnalyzer motion(smoothed());
         EXPECT_FALSE(motion.analyze_motion({}).pose);
         const auto out = motion.analyze_motion(holding({}));
         ASSERT_TRUE(out.pose);

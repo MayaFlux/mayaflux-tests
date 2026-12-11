@@ -124,7 +124,7 @@ TEST_F(VisionImageOwnershipTest, AnExecutorReleasesItsFlowImagesOnANewFrameSizeA
     EXPECT_FALSE(resident(large));
 }
 
-TEST_F(VisionImageOwnershipTest, AnAnalyzersResultImagesLastWhileItDoesUnlessRetained)
+TEST_F(VisionImageOwnershipTest, AnAnalysisHoldsItsResultImagesAfterTheAnalyzerIsGone)
 {
     KV::VisionQuery query;
     query.intents = KV::VisionIntent::DetectEdges;
@@ -132,16 +132,15 @@ TEST_F(VisionImageOwnershipTest, AnAnalyzersResultImagesLastWhileItDoesUnlessRet
     auto analyzer = std::make_unique<VisionAnalyzer>(VisionAnalyzerConfig { .method = query.intents, .query = query });
 
     const auto frame = ownership_squares(64);
-    const auto analysis = analyzer->analyze_vision(frame);
-    const auto edges = analysis.detect_edges;
+    auto analysis = analyzer->analyze_vision(frame);
+    ASSERT_TRUE(analysis.detect_edges);
+    const auto edges = analysis.detect_edges->to_image(0);
     ASSERT_TRUE(resident(edges));
-    const auto kept = analysis.detect_edges;
-    ownership_loom().retain_image(kept);
 
     analyzer.reset();
-    EXPECT_TRUE(resident(kept));
+    EXPECT_TRUE(resident(edges));
 
-    ownership_loom().release_image(kept);
+    analysis.detect_edges.reset();
     EXPECT_FALSE(resident(edges));
     EXPECT_TRUE(resident(frame));
 }

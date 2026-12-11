@@ -141,9 +141,31 @@ TEST_F(DinoV2VisionLaneTest, TheModelLaneAgreesWithTheModelRunOnTheSameFrame)
     EXPECT_EQ(analysis.embed->width, k_width);
     EXPECT_EQ(analysis.embed->grid_w, k_frame_size / DinoV2Model::patch_size);
     EXPECT_EQ(analysis.embed->grid_h, k_frame_size / DinoV2Model::patch_size);
-    EXPECT_NE(analysis.embed->patches, nullptr);
+    ASSERT_NE(analysis.embed->patches, nullptr);
+
+    const uint64_t tokens = static_cast<uint64_t>(analysis.embed->grid_w) * analysis.embed->grid_h + 1;
+    EXPECT_TRUE(analysis.embed->patches->is_held());
+    const auto& patches = analysis.embed->patches->get_data();
+    EXPECT_EQ(patches.spec().name, "patches");
+    EXPECT_EQ(patches.spec().shape, (std::vector<uint64_t> { k_width, tokens }));
+    const auto features = patches.to_vector<float>();
+    ASSERT_TRUE(features.has_value());
+    const auto class_token = embedding_values(*analysis.embed);
+    for (uint32_t feature = 0; feature < k_width; ++feature) {
+        ASSERT_NEAR((*features)[feature * tokens], class_token[feature], 5.0e-3F + 2.0e-3F * std::abs(class_token[feature])) << feature;
+    }
 
     ASSERT_TRUE(analysis.classify.has_value());
+    ASSERT_NE(analysis.classify->scores, nullptr);
+    EXPECT_TRUE(analysis.classify->scores->is_held());
+    const auto& held_scores = analysis.classify->scores->get_data();
+    EXPECT_EQ(held_scores.spec().name, "class_scores");
+    EXPECT_EQ(held_scores.spec().shape, (std::vector<uint64_t> { scores.size() }));
+    const auto read_scores = held_scores.to_vector<float>();
+    ASSERT_TRUE(read_scores.has_value());
+    for (size_t n = 0; n < scores.size(); ++n) {
+        ASSERT_NEAR((*read_scores)[n], scores[n], 5.0e-3F + 2.0e-3F * std::abs(scores[n])) << n;
+    }
     ASSERT_EQ(analysis.classify->top.size(), 3U);
     EXPECT_EQ(analysis.classify->top[0].first, static_cast<uint32_t>(std::ranges::max_element(scores) - scores.begin()));
     float previous = 1.0F;
@@ -346,7 +368,21 @@ TEST_F(DinoV2VisionLaneTest, TheClassMapNamesTheClassTheHeadScoresHighestOnMostO
     const auto analysis = analyzer.analyze_vision(frame);
 
     ASSERT_NE(analysis.class_map, nullptr);
-    const auto map = read_floats(analysis.class_map);
+    ASSERT_NE(analysis.class_scores, nullptr);
+    EXPECT_TRUE(analysis.class_scores->is_held());
+    const auto& held = analysis.class_scores->get_data();
+    EXPECT_EQ(held.spec().name, "class_scores");
+    EXPECT_EQ(held.spec().shape, (std::vector<uint64_t> { classes, static_cast<uint64_t>(cells) + 1 }));
+    const auto rows = held.to_vector<float>();
+    ASSERT_TRUE(rows.has_value());
+    for (uint32_t k = 0; k < classes; ++k) {
+        for (uint32_t cell = 0; cell < cells; ++cell) {
+            const float want = scores[static_cast<size_t>(k) * cells + cell];
+            ASSERT_NEAR((*rows)[static_cast<size_t>(k) * (cells + 1) + cell + 1], want, 5.0e-3F + 2.0e-3F * std::abs(want));
+        }
+    }
+
+    const auto map = read_floats(analysis.class_map->to_image(0));
     ASSERT_EQ(map.size(), static_cast<size_t>(k_frame_size) * k_frame_size * 4);
     uint32_t agreeing = 0;
     for (uint32_t cell = 0; cell < cells; ++cell) {
@@ -420,7 +456,7 @@ TEST_F(DinoV2VisionLaneTest, ElementsOfAClassMaskCarryTheirMostFrequentClassAndI
     ASSERT_EQ(class_confidence.size(), boxes.size());
     ASSERT_NE(analysis.class_map, nullptr);
 
-    const auto map = read_floats(analysis.class_map);
+    const auto map = read_floats(analysis.class_map->to_image(0));
     const size_t texels = map.size() / 4;
     std::map<uint32_t, size_t> counts;
     double probability = 0.0;
@@ -490,10 +526,10 @@ TEST_F(DinoV2VisionLaneTest, FramesOfAnotherShapeThroughOneAnalyzerEachGetTheirO
     EXPECT_EQ(other.embed->grid_h, 4U);
     ASSERT_NE(first.class_map, nullptr);
     ASSERT_NE(other.class_map, nullptr);
-    EXPECT_EQ(first.class_map->get_width(), k_frame_size);
-    EXPECT_EQ(first.class_map->get_height(), k_frame_size);
-    EXPECT_EQ(other.class_map->get_width(), k_frame_size);
-    EXPECT_EQ(other.class_map->get_height(), k_frame_size / 2);
+    EXPECT_EQ(first.class_map->to_image(0)->get_width(), k_frame_size);
+    EXPECT_EQ(first.class_map->to_image(0)->get_height(), k_frame_size);
+    EXPECT_EQ(other.class_map->to_image(0)->get_width(), k_frame_size);
+    EXPECT_EQ(other.class_map->to_image(0)->get_height(), k_frame_size / 2);
     ASSERT_TRUE(other.assembly);
     EXPECT_EQ(Kinesis::Vision::vision_box_values<uint32_t>(other.assembly, "class_id").size(), Kinesis::Vision::vision_boxes(other.assembly).size());
     expect_same_embedding(*again.embed, embedding_values(*first.embed));

@@ -248,5 +248,49 @@ namespace {
             std::runtime_error);
     }
 
+    TEST(ChainTakeTest, VisionSummariesAreRecordsWhoseBoxesAreDescribedToo)
+    {
+        using Kinesis::Vision::TrackObjectsAnalysis;
+        using Kinesis::Vision::VisionAnalysis;
+        VisionAnalysis vision;
+        vision.track_objects = TrackObjectsAnalysis {
+            .centroid = { 0.5F, 0.25F },
+            .velocity = { 0.01F, -0.02F },
+            .bounds = { .x = 0.1F, .y = 0.2F, .w = 0.3F, .h = 0.4F },
+            .mean_speed_px = 2.0F,
+            .mean_age = 3.0F,
+            .max_age = 7,
+            .tracked_count = 5,
+            .lost_count = 1,
+        };
+        vision.measure_appearance.emplace();
+        vision.measure_appearance->gradient.mean = { 1.0F, 2.0F, 3.0F, 4.0F };
+        vision.measure_appearance->mean_brightness = 0.4F;
+        DataIO input { std::vector<Kakshya::DataVariant> {} };
+        input.facets.set(vision);
+        auto chain = std::make_shared<ComputeMatrix>()->with(input);
+
+        const auto tracks = chain.take(&VisionAnalysis::track_objects);
+        ASSERT_EQ(tracks.get().size(), 1U);
+        TrackObjectsAnalysis back;
+        std::string failed;
+        ASSERT_TRUE(Kakshya::overlay_described(*tracks.get().at(0), back, failed)) << failed;
+        EXPECT_EQ(back.centroid, vision.track_objects->centroid);
+        EXPECT_EQ(back.velocity, vision.track_objects->velocity);
+        EXPECT_FLOAT_EQ(back.bounds.x, 0.1F);
+        EXPECT_FLOAT_EQ(back.bounds.h, 0.4F);
+        EXPECT_EQ(back.max_age, 7U);
+        EXPECT_EQ(back.tracked_count, 5U);
+
+        const auto appearance = chain.take(&VisionAnalysis::measure_appearance);
+        ASSERT_EQ(appearance.get().size(), 1U);
+        Kinesis::Vision::MeasureAppearanceAnalysis measured;
+        ASSERT_TRUE(Kakshya::overlay_described(*appearance.get().at(0), measured, failed)) << failed;
+        EXPECT_EQ(measured.gradient.mean, glm::vec4(1.0F, 2.0F, 3.0F, 4.0F));
+        EXPECT_FLOAT_EQ(measured.mean_brightness, 0.4F);
+
+        EXPECT_THROW((void)chain.take(&VisionAnalysis::detect_features), std::runtime_error);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

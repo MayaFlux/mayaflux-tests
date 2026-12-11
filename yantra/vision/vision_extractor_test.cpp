@@ -466,7 +466,7 @@ TEST_F(VisionExtractorTest, EdgesKeepTheSourceOnlyWhereAnEdgeWasDetected)
     ASSERT_TRUE(edge_image);
 
     KV::VisionAnalysis analysis;
-    analysis.detect_edges = edge_image;
+    analysis.detect_edges = Kakshya::TextureContainer::holding(edge_image);
 
     VisionExtractor extractor;
     const auto kept = extractor.edges(frame, analysis, size, size);
@@ -492,7 +492,7 @@ TEST_F(VisionExtractorTest, MotionMaskKeepsFastConfidentPixelsAndGatesOnActivity
     ASSERT_TRUE(flow);
 
     KV::VisionAnalysis analysis;
-    analysis.estimate_motion = flow;
+    analysis.estimate_motion = Kakshya::TextureContainer::holding(flow);
     analysis.motion_activity = 0.5F;
 
     VisionExtractor extractor;
@@ -867,7 +867,7 @@ TEST_F(VisionExtractorTest, OperationWithAnImageFacetCropsTheSuppliedFrame)
     analysis.assembly = elements_of({ region });
 
     AssemblyIO input;
-    input.facets.set(KV::vision_frame(), frame);
+    input.set_container(Kakshya::TextureContainer::holding(frame));
     input.facets.set(analysis);
 
     const auto output = extractor.apply_operation(input);
@@ -934,7 +934,6 @@ TEST_F(VisionExtractorTest, AnImageModeAnswersItsImageAsHeldData)
     EXPECT_TRUE(held->is_held(0));
     EXPECT_EQ(held->to_image().get(), output.facets.get<VisionExtraction>()->image.get());
     EXPECT_EQ(output.get_container(), output.data);
-    EXPECT_FALSE(output.facets.get(KV::vision_frame()));
     EXPECT_FALSE(output.facets.get<KV::VisionAnalysis>()->layer);
 }
 
@@ -961,13 +960,11 @@ TEST_F(VisionExtractorTest, AnImageModeWithNothingToMakeLeavesNoFrameBehind)
 
     VisionExtractor extractor(extractor_config(VisionExtractMode::Crop));
     auto input = framed(as_container(frame));
-    input.facets.set(KV::vision_frame(), frame);
     input.facets.set(KV::VisionAnalysis {});
 
     const auto output = extractor.apply_operation(input);
     EXPECT_FALSE(output.data);
     EXPECT_FALSE(output.get_container());
-    EXPECT_FALSE(output.facets.get(KV::vision_frame()));
 }
 
 TEST_F(VisionExtractorTest, TheNextOperationReadsWhatTheExtractorMadeAndNotTheFrame)
@@ -988,11 +985,11 @@ TEST_F(VisionExtractorTest, TheNextOperationReadsWhatTheExtractorMadeAndNotTheFr
 
     auto from_container = framed(as_container(frame));
     from_container.facets.set(found);
-    AssemblyIO from_facet;
-    from_facet.facets.set(KV::vision_frame(), frame);
-    from_facet.facets.set(found);
+    AssemblyIO from_held;
+    from_held.set_container(Kakshya::TextureContainer::holding(frame));
+    from_held.facets.set(found);
 
-    for (const auto& input : { from_container, from_facet }) {
+    for (const auto& input : { from_container, from_held }) {
         const auto output = matrix->with(input)
                                 .then<Yantra::VisionExtractor, Container>("extract")
                                 .then<Yantra::VisionAnalyzer, Assembly>("analyze")
