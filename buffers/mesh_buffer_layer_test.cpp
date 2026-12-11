@@ -450,6 +450,42 @@ namespace {
     }
 
     /**
+     * A tangent of handedness -1 is a mirrored frame like any other. A table that holds
+     * layered features must still draw such a mesh as the triangles it is.
+     */
+    TEST_F(MeshBufferLayerTest, AMirroredTangentIsDrawnAsGeometryUnderATableWithFeatures)
+    {
+        auto data = facing_square();
+        auto& bytes = std::get<std::vector<uint8_t>>(data.vertex_variant);
+        for (size_t at = 0; at + sizeof(Kakshya::MeshVertex) <= bytes.size(); at += sizeof(Kakshya::MeshVertex)) {
+            const glm::vec4 mirrored(1.0F, 0.0F, 0.0F, -1.0F);
+            std::memcpy(bytes.data() + at + offsetof(Kakshya::MeshVertex, tangent), &mirrored, sizeof(mirrored));
+        }
+        release(mesh);
+        mesh = make_square(std::move(data));
+
+        auto values = LayerDraw::surface_values();
+        values[0] = glm::vec4(1.0F);
+        values[1] = { 0.0F, 0.5F, 0.0F, 0.5F };
+        values[2] = { 0.0F, 1.0F, 0.0F, 0.0F };
+        values[17].w = 0.5F;
+        values[18].w = 0.9F;
+        const auto surfaces = LayerTable::create({ { LayerDraw::surface_images(), values } });
+        ASSERT_NE(surfaces, nullptr);
+        ASSERT_NE(surfaces->surface_features(), 0U);
+        mesh->set_layer_table(surfaces);
+        set_up_rendering("triangle_lit.frag.spv");
+        Nexus::InfluenceBlock dark;
+        dark.radius = 0.0F;
+        Nexus::bind_influence_block(mesh->get_render_processor())(dark);
+
+        const auto middle = middle_after_a_cycle();
+
+        EXPECT_GT(middle[1], 60U);
+        EXPECT_GT(middle[1], middle[0] + 40);
+    }
+
+    /**
      * A light beside a surface whose normal map leans up the image, which is -y here, under
      * a UV matrix and normal scale of the map.
      */
