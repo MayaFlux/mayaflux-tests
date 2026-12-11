@@ -1,6 +1,8 @@
 #include "../../support/test_metadata.hpp"
 #include "gtest/gtest.h"
 
+#include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
+
 #include "../../support/gpu_dispatch_test_support.hpp"
 #include "trackon2_support.hpp"
 
@@ -64,6 +66,34 @@ namespace {
             EXPECT_LT(worst, 1.0e-2F) << "plane " << plane;
         }
         EXPECT_EQ(at, want.size());
+    }
+
+    TEST_F(TrackOnModelGpuTest, EveryFeaturePlaneIsATensorHeldOnTheDeviceThatReadsAsFeaturesDoes)
+    {
+        if (!present()) {
+            GTEST_SKIP() << "the Track-On2 weights are not present";
+        }
+        DinoV2Model trunk(*backbone());
+        TrackOnModel model(trunk, *checkpoint());
+        EXPECT_EQ(model.feature_plane(0), nullptr);
+
+        model.add_points(normalised_points(0, 1));
+        static_cast<void>(step(model, 0));
+
+        for (uint32_t plane = 0; plane < TrackOnModel::feature_planes; ++plane) {
+            const auto held = model.feature_plane(plane);
+            ASSERT_NE(held, nullptr) << plane;
+            EXPECT_TRUE(held->is_held()) << plane;
+            const auto& spec = held->get_data().spec();
+            EXPECT_EQ(spec.name, "features_" + std::to_string(plane));
+            ASSERT_EQ(spec.shape.size(), 3U) << plane;
+            EXPECT_EQ(spec.shape[0], 256U) << plane;
+
+            const auto values = held->get_data().to_vector<float>();
+            ASSERT_TRUE(values.has_value()) << plane;
+            EXPECT_EQ(*values, model.features(plane)) << plane;
+        }
+        EXPECT_THROW(static_cast<void>(model.feature_plane(TrackOnModel::feature_planes)), std::invalid_argument);
     }
 
     TEST_F(TrackOnModelGpuTest, TracksThroughAHiddenFrameAndALateJoinAsTheTorchReadingDoes)

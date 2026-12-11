@@ -1,6 +1,8 @@
 #include "../../support/test_metadata.hpp"
 #include "gtest/gtest.h"
 
+#include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
+
 #include "../../support/vision_test_support.hpp"
 #include "trackon2_support.hpp"
 
@@ -376,6 +378,31 @@ TEST_F(TrackOnVisionLaneTest, NamedPointsAndADetectionWithNoTrialAreNeverPickedA
     EXPECT_LT(visible_in(from_noise) * 2, from_noise.size());
     ASSERT_EQ(from_names.size(), 3U);
     EXPECT_LT(visible_in(from_names), 2U);
+}
+
+TEST_F(TrackOnVisionLaneTest, TheFeaturePlanesOfTheLatestFrameAreInTheAnalysisAndOnlyForTheAppearanceTracker)
+{
+    if (!TrackOn::present()) {
+        GTEST_SKIP() << "the Track-On2 weights are not present";
+    }
+    VisionAnalyzer analyzer(analyzer_config(appearance({ { 0.5F, 0.5F } })));
+    const auto analysis = analyzer.analyze_vision(clip_image(0));
+
+    ASSERT_EQ(analysis.track_features.size(), 5U);
+    for (size_t plane = 0; plane < analysis.track_features.size(); ++plane) {
+        ASSERT_NE(analysis.track_features[plane], nullptr) << plane;
+        const auto& spec = analysis.track_features[plane]->get_data().spec();
+        EXPECT_EQ(spec.name, "features_" + std::to_string(plane));
+        ASSERT_EQ(spec.shape.size(), 3U) << plane;
+        EXPECT_EQ(spec.shape[0], 256U) << plane;
+    }
+    EXPECT_GT(analysis.track_features[0]->get_data().spec().shape[1], analysis.track_features[3]->get_data().spec().shape[1]);
+
+    KV::VisionQuery classical;
+    classical.intents = KV::VisionIntent::TrackObjects;
+    classical.track_objects = KV::TrackObjectsParams {};
+    VisionAnalyzer plain(analyzer_config(classical));
+    EXPECT_TRUE(plain.analyze_vision(clip_image(0)).track_features.empty());
 }
 
 } // namespace MayaFlux::Test::Vision

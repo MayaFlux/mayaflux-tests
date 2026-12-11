@@ -138,6 +138,27 @@ namespace {
         EXPECT_EQ(held->get_data().template to_vector<double>(), sent);
     }
 
+    TYPED_TEST(SharedSeriesGpuTest, ATensorThatIsPartOfABufferStartsWhereItIsAndReadsOnlyThat)
+    {
+        auto owner = make_owner();
+        owner->ensure_shared_buffer(0, k_result, 6, k_shared_series_word);
+        const std::vector<double> sent { 1.0, -2.0, 3.0, -4.0, 5.0, -6.0 };
+        owner->upload_shared_raw(0, k_result, reinterpret_cast<const uint8_t*>(sent.data()), sent.size() * sizeof(double));
+
+        const auto tail = Yantra::shared_tensor(*owner, 0, k_result, { 2, 2 }, "tail", 2);
+        ASSERT_NE(tail, nullptr);
+        EXPECT_EQ(tail->device_address(), owner->shared_buffer_address(0, k_result) + 2 * sizeof(double));
+        EXPECT_EQ(tail->get_data().template to_vector<double>(), (std::vector<double> { 3.0, -4.0, 5.0, -6.0 }));
+
+        const auto rest = Yantra::shared_tensor(*owner, 0, k_result, {}, "rest", 4);
+        ASSERT_NE(rest, nullptr);
+        EXPECT_EQ(rest->get_total_elements(), 2U);
+        EXPECT_EQ(rest->get_data().template to_vector<double>(), (std::vector<double> { 5.0, -6.0 }));
+
+        EXPECT_EQ(Yantra::shared_tensor(*owner, 0, k_result, { 5 }, "past", 2), nullptr);
+        EXPECT_EQ(Yantra::shared_tensor(*owner, 0, k_result, {}, "beyond", 7), nullptr);
+    }
+
     TYPED_TEST(SharedSeriesGpuTest, ASourceOutlivesItsOwner)
     {
         auto owner = make_owner();

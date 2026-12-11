@@ -163,7 +163,8 @@ TEST_F(VisionImageOwnershipTest, SteppedAnalysisKeepsWorkingAsTheFrameSizeChange
         ASSERT_TRUE(analysis.has_value()) << "size " << size;
         ASSERT_TRUE(analysis->assembly) << "size " << size;
         EXPECT_EQ(Kinesis::Vision::vision_boxes(analysis->assembly).size(), 1U) << "size " << size;
-        EXPECT_TRUE(resident(analyzer.get_frame()));
+        ASSERT_TRUE(analyzer.get_frame());
+        EXPECT_TRUE(resident(analyzer.get_frame()->to_image(0)));
     }
 }
 

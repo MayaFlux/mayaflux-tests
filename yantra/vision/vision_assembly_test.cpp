@@ -1,6 +1,7 @@
 #include "../../support/test_metadata.hpp"
 #include "gtest/gtest.h"
 
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyAccess.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "../../support/vision_test_support.hpp"
 
@@ -237,6 +238,68 @@ TEST(VisionAssemblyTest, SourcesAddedFromAnotherAssemblyKeepTheirDataAndShowUnde
         EXPECT_EQ(glm::vec2(placement * glm::vec4(0.0F, 0.0F, 0.0F, 1.0F)), glm::vec2(-1.0F, 1.0F));
     }
     EXPECT_EQ(from->get_data().sources.size(), 2U);
+}
+
+TEST(VisionAssemblyTest, ASourceIsTheFrameItWasWrittenAsAndKeepsTheAssemblyAlive)
+{
+    auto assembly = Kinesis::Vision::make_vision_assembly();
+    Kinesis::Vision::add_vision_keypoints(*assembly, std::vector<KV::Keypoint> { { .position = { 0.25F, 0.75F }, .response = 2.0F } });
+    Kinesis::Vision::add_vision_tracks(*assembly, {});
+
+    auto frame = Kinesis::Vision::vision_source(assembly, "keypoints");
+    ASSERT_TRUE(frame);
+    EXPECT_EQ(frame->topology, Portal::Graphics::PrimitiveTopology::POINT_LIST);
+    ASSERT_EQ(frame->vertices.size(), 1U);
+    EXPECT_EQ(glm::vec2(frame->vertices[0].position), glm::vec2(0.25F, 0.75F));
+    EXPECT_EQ(frame.get(), Kinesis::Vision::vision_source(assembly, "keypoints").get());
+
+    auto empty = Kinesis::Vision::vision_source(assembly, "tracks");
+    ASSERT_TRUE(empty);
+    EXPECT_TRUE(empty->vertices.empty());
+    empty.reset();
+
+    EXPECT_FALSE(Kinesis::Vision::vision_source(assembly, "contours"));
+    EXPECT_FALSE(Kinesis::Vision::vision_source(assembly, "boxes"));
+    EXPECT_FALSE(Kinesis::Vision::vision_source(Assembly {}, "keypoints"));
+
+    const std::weak_ptr<Kakshya::MeshAssemblyContainer> watch = assembly;
+    assembly.reset();
+    EXPECT_FALSE(watch.expired());
+    EXPECT_EQ(frame->vertices.size(), 1U);
+    frame.reset();
+    EXPECT_TRUE(watch.expired());
+}
+
+TEST(VisionAssemblyTest, WhatAStepLeftInAResultReadsAsItDoesInTheAssemblyAndNothingForAStepThatDidNotRun)
+{
+    KV::VisionResult result;
+    EXPECT_TRUE(Kinesis::Vision::vision_keypoints(result).empty());
+    EXPECT_TRUE(Kinesis::Vision::vision_contours(result).empty());
+    EXPECT_TRUE(Kinesis::Vision::vision_tracks(result).empty());
+    EXPECT_FALSE(Kinesis::Vision::vision_source(result, "keypoints"));
+
+    auto assembly = Kinesis::Vision::make_vision_assembly();
+    Kinesis::Vision::add_vision_tracks(*assembly, std::vector<KV::TrackResult> { { .position = { 0.5F, 0.5F }, .error = 0.0F, .tracked = true, .previous = { 0.4F, 0.5F }, .id = 9 } });
+    result.structured = assembly;
+
+    const auto tracks = Kinesis::Vision::vision_tracks(result);
+    ASSERT_EQ(tracks.size(), 1U);
+    EXPECT_EQ(tracks[0].id, 9U);
+    EXPECT_EQ(tracks[0].position, glm::vec2(0.5F, 0.5F));
+    EXPECT_TRUE(Kinesis::Vision::vision_keypoints(result).empty());
+    EXPECT_TRUE(Kinesis::Vision::vision_source(result, "tracks"));
+}
+
+TEST(VisionAssemblyTest, TheImageToViewMatrixIsTheOneTheFrameRowCarries)
+{
+    const auto to_view = Kinesis::Vision::vision_image_to_view();
+    EXPECT_EQ(glm::vec2(to_view * glm::vec4(0.0F, 0.0F, 0.0F, 1.0F)), glm::vec2(-1.0F, 1.0F));
+    EXPECT_EQ(glm::vec2(to_view * glm::vec4(1.0F, 1.0F, 0.0F, 1.0F)), glm::vec2(1.0F, -1.0F));
+
+    const auto assembly = Kinesis::Vision::make_vision_assembly();
+    const auto world = Kakshya::MeshAssemblyAccess(*assembly).world(0);
+    ASSERT_TRUE(world);
+    EXPECT_EQ(*world, to_view);
 }
 
 TEST(VisionAssemblyTest, ANullAssemblyReadsAsEmpty)

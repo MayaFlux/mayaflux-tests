@@ -1075,6 +1075,159 @@ TEST_F(VisionAnalyzerTest, SubjectTrackIdKeepsOnlyThatTrack)
     EXPECT_EQ(Kinesis::Vision::vision_tracks(one.assembly).front().id, subject);
 }
 
+namespace {
+
+void expect_same_tracks(const KV::TrackObjectsAnalysis& device, const KV::TrackObjectsAnalysis& host)
+{
+    EXPECT_EQ(device.tracked_count, host.tracked_count);
+    EXPECT_EQ(device.lost_count, host.lost_count);
+    EXPECT_EQ(device.max_age, host.max_age);
+    EXPECT_NEAR(device.mean_age, host.mean_age, 1.0e-4F);
+    EXPECT_NEAR(device.centroid.x, host.centroid.x, 1.0e-4F);
+    EXPECT_NEAR(device.centroid.y, host.centroid.y, 1.0e-4F);
+    EXPECT_NEAR(device.velocity.x, host.velocity.x, 1.0e-4F);
+    EXPECT_NEAR(device.velocity.y, host.velocity.y, 1.0e-4F);
+    EXPECT_NEAR(device.bounds.x, host.bounds.x, 1.0e-5F);
+    EXPECT_NEAR(device.bounds.y, host.bounds.y, 1.0e-5F);
+    EXPECT_NEAR(device.bounds.w, host.bounds.w, 1.0e-5F);
+    EXPECT_NEAR(device.bounds.h, host.bounds.h, 1.0e-5F);
+    EXPECT_NEAR(device.mean_speed_px, host.mean_speed_px, 1.0e-2F);
+}
+
+KV::VisionQuery exporting_track_query()
+{
+    auto query = track_query();
+    query.track_objects->track.export_tracks = true;
+    return query;
+}
+
+} // namespace
+
+TEST_F(VisionAnalyzerTest, TheTrackSummaryReducedOnTheDeviceIsTheOneReducedOnTheHost)
+{
+    constexpr uint32_t size = 256;
+    const auto frame0 = wave_frame(size, 0.0F, 0.0F);
+    const auto frame1 = wave_frame(size, 3.0F, -2.0F);
+    ASSERT_TRUE(frame0 && frame1);
+
+    VisionAnalyzer host(analyzer_config(track_query()));
+    (void)host.analyze_vision(as_container(frame0), 0);
+    const auto on_host = host.analyze_vision(as_container(frame1), 0);
+    ASSERT_TRUE(on_host.track_objects.has_value());
+    EXPECT_EQ(on_host.track_export, nullptr);
+
+    VisionAnalyzer device(analyzer_config(exporting_track_query()));
+    (void)device.analyze_vision(as_container(frame0), 0);
+    const auto on_device = device.analyze_vision(as_container(frame1), 0);
+    ASSERT_TRUE(on_device.track_objects.has_value());
+    EXPECT_GT(on_device.track_objects->tracked_count, 0U);
+
+    expect_same_tracks(*on_device.track_objects, *on_host.track_objects);
+}
+
+TEST_F(VisionAnalyzerTest, TheSubjectFilterIsAppliedOnTheDeviceAsOnTheHost)
+{
+    constexpr uint32_t size = 256;
+    const auto frame0 = wave_frame(size, 0.0F, 0.0F);
+    const auto frame1 = wave_frame(size, 3.0F, -2.0F);
+    ASSERT_TRUE(frame0 && frame1);
+
+    VisionAnalyzer all(analyzer_config(track_query()));
+    (void)all.analyze_vision(as_container(frame0), 0);
+    const auto everyone = all.analyze_vision(as_container(frame1), 0);
+    ASSERT_GE(Kinesis::Vision::vision_tracks(everyone.assembly).size(), 2U);
+    const uint32_t subject = Kinesis::Vision::vision_tracks(everyone.assembly).front().id;
+
+    const KV::BoundingBox quadrant { .x = 0.0F, .y = 0.0F, .w = 0.6F, .h = 0.6F };
+    for (const auto& chosen : { KV::TrackObjectsContext { .subject_track_id = subject }, KV::TrackObjectsContext { .subject_bounds = quadrant } }) {
+        KV::VisionAnalysisContext context;
+        context.track_objects = chosen;
+
+        VisionAnalyzer host(analyzer_config(track_query(), context));
+        (void)host.analyze_vision(as_container(frame0), 0);
+        const auto on_host = host.analyze_vision(as_container(frame1), 0);
+
+        VisionAnalyzer device(analyzer_config(exporting_track_query(), context));
+        (void)device.analyze_vision(as_container(frame0), 0);
+        const auto on_device = device.analyze_vision(as_container(frame1), 0);
+
+        ASSERT_TRUE(on_host.track_objects.has_value());
+        ASSERT_TRUE(on_device.track_objects.has_value());
+        EXPECT_GT(on_host.track_objects->tracked_count + on_host.track_objects->lost_count, 0U);
+        expect_same_tracks(*on_device.track_objects, *on_host.track_objects);
+    }
+}
+
+TEST_F(VisionAnalyzerTest, TheTrackExportIsATensorWithItsCountInTheHeaderRow)
+{
+    constexpr uint32_t size = 256;
+    const auto frame0 = wave_frame(size, 0.0F, 0.0F);
+    const auto frame1 = wave_frame(size, 3.0F, -2.0F);
+    ASSERT_TRUE(frame0 && frame1);
+
+    VisionAnalyzer analyzer(analyzer_config(exporting_track_query()));
+    (void)analyzer.analyze_vision(as_container(frame0), 0);
+    const auto analysis = analyzer.analyze_vision(as_container(frame1), 0);
+
+    ASSERT_NE(analysis.track_export, nullptr);
+    EXPECT_TRUE(analysis.track_export->is_held());
+    const auto& exported = analysis.track_export->get_data();
+    EXPECT_EQ(exported.spec().name, "track_export");
+    ASSERT_EQ(exported.spec().shape.size(), 2U);
+    EXPECT_EQ(exported.spec().shape[1], 4U);
+
+    const auto values = exported.to_vector<float>();
+    ASSERT_TRUE(values.has_value());
+    const auto tracks = Kinesis::Vision::vision_tracks(analysis.assembly);
+    ASSERT_FALSE(tracks.empty());
+    EXPECT_EQ(std::bit_cast<uint32_t>((*values)[0]), tracks.size());
+    for (size_t i = 0; i < tracks.size(); ++i) {
+        EXPECT_FLOAT_EQ((*values)[4 + 8 * i], tracks[i].position.x) << i;
+        EXPECT_FLOAT_EQ((*values)[5 + 8 * i], tracks[i].position.y) << i;
+        EXPECT_FLOAT_EQ((*values)[6 + 8 * i], tracks[i].previous.x) << i;
+        EXPECT_EQ(std::bit_cast<uint32_t>((*values)[10 + 8 * i]), tracks[i].id) << i;
+    }
+}
+
+TEST_F(VisionAnalyzerTest, TheKeypointSummaryAndExportComeFromTheDeviceToo)
+{
+    constexpr uint32_t size = 256;
+    const auto frame = wave_frame(size, 0.0F, 0.0F);
+    ASSERT_TRUE(frame);
+
+    auto exporting = feature_query();
+    exporting.detect_features->peaks.export_keypoints = true;
+    const KV::BoundingBox quadrant { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 0.5F };
+
+    for (const bool filtered : { false, true }) {
+        KV::VisionAnalysisContext context;
+        if (filtered)
+            context.detect_features_bounds = quadrant;
+
+        VisionAnalyzer host(analyzer_config(feature_query(), context));
+        const auto on_host = host.analyze_vision(as_container(frame), 0);
+        EXPECT_EQ(on_host.keypoint_export, nullptr);
+
+        VisionAnalyzer device(analyzer_config(exporting, context));
+        const auto on_device = device.analyze_vision(as_container(frame), 0);
+
+        ASSERT_TRUE(on_host.detect_features.has_value());
+        ASSERT_TRUE(on_device.detect_features.has_value());
+        ASSERT_FALSE(Kinesis::Vision::vision_keypoints(on_host.assembly).empty()) << filtered;
+        EXPECT_NEAR(on_device.detect_features->centroid.x, on_host.detect_features->centroid.x, 1.0e-4F);
+        EXPECT_NEAR(on_device.detect_features->centroid.y, on_host.detect_features->centroid.y, 1.0e-4F);
+        EXPECT_NEAR(on_device.detect_features->mean_response, on_host.detect_features->mean_response, 1.0e-4F);
+        EXPECT_NEAR(on_device.detect_features->bounds.x, on_host.detect_features->bounds.x, 1.0e-5F);
+        EXPECT_NEAR(on_device.detect_features->bounds.w, on_host.detect_features->bounds.w, 1.0e-5F);
+
+        ASSERT_NE(on_device.keypoint_export, nullptr);
+        EXPECT_EQ(on_device.keypoint_export->get_data().spec().name, "keypoint_export");
+        const auto values = on_device.keypoint_export->get_data().to_vector<float>();
+        ASSERT_TRUE(values.has_value());
+        EXPECT_GE(std::bit_cast<uint32_t>((*values)[0]), Kinesis::Vision::vision_keypoints(on_device.assembly).size());
+    }
+}
+
 TEST_F(VisionAnalyzerTest, DetectFeaturesBoundsKeepsOnlyKeypointsInsideThem)
 {
     constexpr uint32_t size = 256;
