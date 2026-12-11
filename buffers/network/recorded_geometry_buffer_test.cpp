@@ -5,6 +5,9 @@
 #include "MayaFlux/Buffers/Network/RecordedGeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Network/SpatialHashProcessor.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyAccess.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionOverlay.hpp"
 #include "MayaFlux/Kinesis/Tendency/DualField.hpp"
 #include "MayaFlux/Kinesis/Tendency/ShaderCompat.hpp"
 #include "MayaFlux/Nodes/Network/Operators/GpuFieldOperator.hpp"
@@ -580,6 +583,51 @@ namespace {
 
         EXPECT_EQ(recorded->get_render_config().unit_extents, std::optional<bool> { true });
         EXPECT_EQ(recorded->get_render_processor()->get_mill_spec().point_scale, 1.0F);
+    }
+
+    TEST_F(RecordedExtentTest, AVisionOverlayPlacedByTheFrameRowLandsWhereTheAnalysisFoundIt)
+    {
+        Kinesis::Vision::VisionAnalysis analysis;
+        analysis.assembly = Kinesis::Vision::make_vision_assembly();
+        Kinesis::Vision::add_vision_boxes(*analysis.assembly,
+            std::vector<Kinesis::AABB2D> { { .min = { 0.26F, 0.26F }, .max = { 0.76F, 0.76F } } });
+        const auto lines = Kinesis::Vision::vision_overlay(analysis, { LayerDraw::k_extent, LayerDraw::k_extent });
+
+        make(16, lines->topology);
+        recorded->write_frame(lines);
+        Portal::Graphics::RenderConfig config;
+        config.target_images = { target };
+        recorded->setup_rendering(config);
+        recorded->set_placement(*Kakshya::MeshAssemblyAccess(*analysis.assembly).world(0));
+        const auto pixels = draw();
+
+        const auto strongest = [&](uint32_t x_from, uint32_t x_to, uint32_t y_from, uint32_t y_to) {
+            std::array<uint8_t, 4> best {};
+            for (uint32_t y = y_from; y <= y_to; ++y) {
+                for (uint32_t x = x_from; x <= x_to; ++x) {
+                    const auto texel = LayerDraw::texel_at(pixels, x, y);
+                    if (texel[0] + texel[1] > best[0] + best[1]) {
+                        best = texel;
+                    }
+                }
+            }
+            return best;
+        };
+        const uint32_t quarter = LayerDraw::k_extent / 4;
+        const uint32_t middle = LayerDraw::k_extent / 2;
+
+        const auto left = strongest(quarter - 2, quarter + 2, middle, middle);
+        EXPECT_GT(left[0], 200U);
+        EXPECT_GT(left[1], 200U);
+        EXPECT_LT(left[2], 50U);
+
+        const auto top = strongest(middle, middle, quarter - 2, quarter + 2);
+        EXPECT_GT(top[0], 200U);
+        EXPECT_GT(top[1], 200U);
+
+        const auto inside = LayerDraw::texel_at(pixels, middle, middle);
+        EXPECT_LT(inside[0], 20U);
+        EXPECT_LT(inside[1], 20U);
     }
 
     TEST_F(RecordedExtentTest, AConfigThatRefusesExtentsOverridesTheFrame)
