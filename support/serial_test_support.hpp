@@ -212,6 +212,11 @@ public:
                 done += static_cast<size_t>(put);
                 continue;
             }
+#ifdef MAYAFLUX_PLATFORM_MACOS
+            if (put < 0 && errno == EIO) {
+                return;
+            }
+#endif
             pollfd waiting { .fd = fd, .events = POLLOUT, .revents = 0 };
             ::poll(&waiting, 1, 5);
         }

@@ -281,7 +281,9 @@ namespace {
 
         const auto element = chain.take(&Yantra::VisionExtraction::element);
         ASSERT_EQ(element.get().size(), 1U);
-        EXPECT_EQ(*element.get().at(0)->template get<uint64_t>("value"), 3U);
+        const auto element_value = element.get().at(0)->template get<size_t>("value");
+        ASSERT_TRUE(element_value.has_value());
+        EXPECT_EQ(*element_value, 3U);
 
         Yantra::VisionExtraction nothing;
         DataIO empty { std::vector<Kakshya::DataVariant> {} };

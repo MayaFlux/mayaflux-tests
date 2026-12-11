@@ -909,6 +909,9 @@ TEST(BackendWindowHandlerValidationTest, PresentingAcrossAResizeNeverReusesASema
     WindowManager manager(config);
     auto window = manager.create_window(native_window_info("window-handler-validation"));
     ASSERT_NE(window, nullptr);
+#ifdef MAYAFLUX_PLATFORM_MACOS
+    window->show();
+#endif
     ASSERT_TRUE(backend->register_window(window));
     auto* display = Registry::BackendRegistry::instance().get_service<DisplayService>();
     ASSERT_NE(display, nullptr);
