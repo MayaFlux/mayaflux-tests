@@ -46,7 +46,7 @@ namespace {
     using AssemblyIO = Yantra::Datum<Assembly>;
     using Container = std::shared_ptr<Kakshya::SignalSourceContainer>;
 
-    Assembly elements_of(const std::vector<KV::BoundingBox>& boxes,
+    Assembly elements_of(const std::vector<Kinesis::AABB2D>& boxes,
         const std::vector<KV::Contour>& contours = {},
         std::vector<Kakshya::SpatialAttribute> values = {})
     {
@@ -111,16 +111,10 @@ namespace {
             return glm::vec4 { 0.0F, 0.0F, 0.0F, 1.0F };
         });
 
-        std::vector<KV::BoundingBox> boxes;
+        std::vector<Kinesis::AABB2D> boxes;
         for (size_t i = 0; i < rects.size(); ++i) {
             const auto fs = static_cast<float>(size);
-            boxes.push_back({
-                .x = static_cast<float>(rects[i][0]) / fs,
-                .y = static_cast<float>(rects[i][1]) / fs,
-                .w = static_cast<float>(rects[i][2] - rects[i][0]) / fs,
-                .h = static_cast<float>(rects[i][3] - rects[i][1]) / fs,
-                .label_id = static_cast<uint32_t>(i + 1),
-            });
+            boxes.push_back({ .min = { static_cast<float>(rects[i][0]) / fs, static_cast<float>(rects[i][1]) / fs }, .max = { static_cast<float>(rects[i][0]) / fs + static_cast<float>(rects[i][2] - rects[i][0]) / fs, static_cast<float>(rects[i][1]) / fs + static_cast<float>(rects[i][3] - rects[i][1]) / fs } });
         }
         scene.analysis.assembly = elements_of(boxes);
         return scene;
@@ -142,7 +136,7 @@ TEST_F(VisionExtractorTest, CropReturnsTheFocusedRegionAtItsCentre)
 {
     constexpr uint32_t size = 256;
     constexpr uint32_t out_size = 32;
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.25F } };
     const glm::vec4 red { 1.0F, 0.0F, 0.0F, 1.0F };
 
     const auto frame = solid_region_frame(size, region, red);
@@ -161,7 +155,7 @@ TEST_F(VisionExtractorTest, CropReturnsTheFocusedRegionAtItsCentre)
 TEST_F(VisionExtractorTest, SampleReportsMeanMinAndMaxOfTheRegion)
 {
     constexpr uint32_t size = 256;
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.25F } };
     const glm::vec4 blue { 0.0F, 0.0F, 1.0F, 1.0F };
 
     const auto frame = solid_region_frame(size, region, blue);
@@ -336,7 +330,7 @@ TEST_F(VisionExtractorTest, SilhouetteFillsTheOuterContourAndLeavesTheHoleEmpty)
 
     KV::VisionAnalysis analysis;
     analysis.assembly = elements_of(
-        { { .x = 0.1F, .y = 0.1F, .w = 0.8F, .h = 0.8F, .label_id = 1 } },
+        { { .min = { 0.1F, 0.1F }, .max = { 0.1F + 0.8F, 0.1F + 0.8F } } },
         {
             { .points = square(0.2F, 0.8F), .area = 0.0F, .perimeter = 0.0F, .label_id = 1 },
             { .points = square(0.4F, 0.6F), .area = 0.0F, .perimeter = 0.0F, .parent_label = 1, .label_id = 0 },
@@ -363,9 +357,9 @@ TEST_F(VisionExtractorTest, SelectElementRanksByEachCriterion)
 
     scene.analysis.assembly = elements_of(
         {
-            { .x = 0.05F, .y = 0.05F, .w = 0.1F, .h = 0.1F, .label_id = 1 },
-            { .x = 0.4F, .y = 0.4F, .w = 0.2F, .h = 0.2F, .label_id = 2 },
-            { .x = 0.75F, .y = 0.8F, .w = 0.2F, .h = 0.2F, .label_id = 3 },
+            { .min = { 0.05F, 0.05F }, .max = { 0.05F + 0.1F, 0.05F + 0.1F } },
+            { .min = { 0.4F, 0.4F }, .max = { 0.4F + 0.2F, 0.4F + 0.2F } },
+            { .min = { 0.75F, 0.8F }, .max = { 0.75F + 0.2F, 0.8F + 0.2F } },
         },
         {
             { .area = 0.1F, .perimeter = 0.0F, .label_id = 1 },
@@ -520,13 +514,13 @@ TEST_F(VisionExtractorTest, AnnotateDrawsBoxesAndTrackArrowsInTheirColours)
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis analysis;
-    analysis.assembly = elements_of({ { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F, .label_id = 1 } });
+    analysis.assembly = elements_of({ { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } } });
     Kinesis::Vision::add_vision_tracks(*analysis.assembly,
         std::vector<KV::TrackResult> {
             { .position = { 0.9F, 0.1F }, .tracked = true, .previous = { 0.1F, 0.1F } },
             { .position = { 0.9F, 0.9F }, .tracked = false, .previous = { 0.1F, 0.9F } },
         });
-    analysis.track_objects = KV::TrackObjectsAnalysis { .bounds = { .x = 0.0F, .y = 0.0F, .w = 0.0F, .h = 0.0F } };
+    analysis.track_objects = KV::TrackObjectsAnalysis { .bounds = { .min = { 0.0F, 0.0F }, .max = { 0.0F, 0.0F } } };
 
     VisionExtractor extractor;
     const auto overlay = extractor.annotate(frame, analysis, size, size);
@@ -542,7 +536,7 @@ TEST_F(VisionExtractorTest, OperationPathStoresTheCropInTheExtractionFacet)
 {
     constexpr uint32_t size = 256;
     constexpr uint32_t out_size = 32;
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.25F } };
     const glm::vec4 green { 0.0F, 1.0F, 0.0F, 1.0F };
 
     const auto frame = solid_region_frame(size, region, green);
@@ -612,7 +606,7 @@ TEST_F(VisionExtractorTest, CropFallsBackToTrackBoundsWithoutElements)
 {
     constexpr uint32_t size = 256;
     constexpr uint32_t out_size = 32;
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.25F } };
     const glm::vec4 green { 0.0F, 1.0F, 0.0F, 1.0F };
 
     const auto frame = solid_region_frame(size, region, green);
@@ -631,7 +625,7 @@ TEST_F(VisionExtractorTest, CropFallsBackToKeypointBoundsWithoutTracksOrElements
 {
     constexpr uint32_t size = 256;
     constexpr uint32_t out_size = 32;
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.25F } };
     const glm::vec4 green { 0.0F, 1.0F, 0.0F, 1.0F };
 
     const auto frame = solid_region_frame(size, region, green);
@@ -659,8 +653,8 @@ TEST_F(VisionExtractorTest, CropFallsBackToTrackBoundsWhenTheElementIndexIsOutOf
 {
     constexpr uint32_t size = 256;
     constexpr uint32_t out_size = 32;
-    const KV::BoundingBox box { .x = 0.05F, .y = 0.05F, .w = 0.2F, .h = 0.2F };
-    const KV::BoundingBox track { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const Kinesis::AABB2D box { .min = { 0.05F, 0.05F }, .max = { 0.05F + 0.2F, 0.05F + 0.2F } };
+    const Kinesis::AABB2D track { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.25F } };
     const glm::vec4 green { 0.0F, 1.0F, 0.0F, 1.0F };
 
     const auto frame = solid_region_frame(size, track, green);
@@ -711,7 +705,7 @@ TEST_F(VisionExtractorTest, SilhouetteReturnsNothingForAnOutOfRangeElementIndex)
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis analysis;
-    analysis.assembly = elements_of({ { .x = 0.1F, .y = 0.1F, .w = 0.8F, .h = 0.8F, .label_id = 1 } });
+    analysis.assembly = elements_of({ { .min = { 0.1F, 0.1F }, .max = { 0.1F + 0.8F, 0.1F + 0.8F } } });
 
     VisionExtractor extractor;
     edit_config<VisionExtractorConfig>(extractor, [](auto& c) { c.element_index = 5; });
@@ -731,7 +725,7 @@ TEST_F(VisionExtractorTest, MaskReturnsNothingWithoutALabelledContour)
 
     KV::VisionAnalysis unlabelled;
     unlabelled.assembly = elements_of(
-        { { .x = 0.1F, .y = 0.1F, .w = 0.5F, .h = 0.5F, .label_id = 1 } },
+        { { .min = { 0.1F, 0.1F }, .max = { 0.1F + 0.5F, 0.1F + 0.5F } } },
         { { .area = 0.2F, .perimeter = 0.0F, .label_id = 0 } });
     EXPECT_FALSE(extractor.mask(executor, image, unlabelled, W, H));
 }
@@ -749,11 +743,11 @@ TEST_F(VisionExtractorTest, SelectElementReturnsNothingWithoutBoxes)
 TEST_F(VisionExtractorTest, LabelFocusPicksTheLargestElementOfThatClassAndNothingWhenNoElementHasIt)
 {
     KV::VisionAnalysis analysis;
-    const std::vector<KV::BoundingBox> boxes {
-        { .x = 0.0F, .y = 0.0F, .w = 0.2F, .h = 0.2F, .label_id = 1 },
-        { .x = 0.3F, .y = 0.0F, .w = 0.2F, .h = 0.2F, .label_id = 2 },
-        { .x = 0.0F, .y = 0.5F, .w = 0.2F, .h = 0.2F, .label_id = 3 },
-        { .x = 0.5F, .y = 0.5F, .w = 0.2F, .h = 0.2F, .label_id = 4 },
+    const std::vector<Kinesis::AABB2D> boxes {
+        { .min = { 0.0F, 0.0F }, .max = { 0.2F, 0.2F } },
+        { .min = { 0.3F, 0.0F }, .max = { 0.3F + 0.2F, 0.2F } },
+        { .min = { 0.0F, 0.5F }, .max = { 0.2F, 0.5F + 0.2F } },
+        { .min = { 0.5F, 0.5F }, .max = { 0.5F + 0.2F, 0.5F + 0.2F } },
     };
     const std::vector<KV::Contour> contours {
         { .area = 0.05F, .perimeter = 0.0F, .label_id = 1 },
@@ -793,7 +787,7 @@ TEST_F(VisionExtractorTest, SampleRegionsAndPointsAreEmptyWithoutRegionsOrPoints
 TEST_F(VisionExtractorTest, OperationWithoutAFrameOrContainerProducesNoExtraction)
 {
     KV::VisionAnalysis analysis;
-    analysis.assembly = elements_of({ { .x = 0.1F, .y = 0.1F, .w = 0.5F, .h = 0.5F, .label_id = 1 } });
+    analysis.assembly = elements_of({ { .min = { 0.1F, 0.1F }, .max = { 0.1F + 0.5F, 0.1F + 0.5F } } });
 
     VisionExtractor extractor(extractor_config(VisionExtractMode::Crop));
 
@@ -832,7 +826,7 @@ TEST_P(VisionExtractorFormatTest, OperationSamplesACameraFrameInItsOwnFormat)
     ASSERT_TRUE(camera);
 
     KV::VisionAnalysis analysis;
-    analysis.assembly = elements_of({ { .x = 9.0F / 32.0F, .y = 9.0F / 32.0F, .w = 6.0F / 32.0F, .h = 6.0F / 32.0F, .label_id = 1 } });
+    analysis.assembly = elements_of({ { .min = { 9.0F / 32.0F, 9.0F / 32.0F }, .max = { 9.0F / 32.0F + 6.0F / 32.0F, 9.0F / 32.0F + 6.0F / 32.0F } } });
 
     VisionExtractor extractor(extractor_config(VisionExtractMode::SampleRegions));
 
@@ -851,7 +845,7 @@ TEST_F(VisionExtractorTest, OperationWithAnImageFacetCropsTheSuppliedFrame)
 {
     constexpr uint32_t size = 256;
     constexpr uint32_t out_size = 32;
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.25F } };
     const glm::vec4 green { 0.0F, 1.0F, 0.0F, 1.0F };
 
     const auto frame = solid_region_frame(size, region, green);
@@ -881,7 +875,7 @@ TEST_F(VisionExtractorTest, OperationCropsTheStackLayerTheAnalysisNames)
 {
     constexpr uint32_t size = 256;
     constexpr uint32_t out_size = 32;
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.25F } };
     const glm::vec4 red { 1.0F, 0.0F, 0.0F, 1.0F };
 
     const auto black = pattern_frame(size, [](uint32_t, uint32_t) { return glm::vec4 { 0.0F, 0.0F, 0.0F, 1.0F }; });
@@ -912,7 +906,7 @@ TEST_F(VisionExtractorTest, OperationCropsTheStackLayerTheAnalysisNames)
 
 TEST_F(VisionExtractorTest, AnImageModeAnswersItsImageAsHeldData)
 {
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.25F } };
     const auto frame = solid_region_frame(256, region, glm::vec4 { 0.0F, 1.0F, 0.0F, 1.0F });
     ASSERT_TRUE(frame);
 
@@ -969,7 +963,7 @@ TEST_F(VisionExtractorTest, AnImageModeWithNothingToMakeLeavesNoFrameBehind)
 
 TEST_F(VisionExtractorTest, TheNextOperationReadsWhatTheExtractorMadeAndNotTheFrame)
 {
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.25F } };
     const auto frame = solid_region_frame(256, region, glm::vec4 { 1.0F });
     ASSERT_TRUE(frame);
 
@@ -1003,8 +997,8 @@ TEST_F(VisionExtractorTest, TheNextOperationReadsWhatTheExtractorMadeAndNotTheFr
 
 TEST_F(VisionExtractorTest, FedItsOwnImageAnExtractorDoesNotDrawOverIt)
 {
-    const KV::BoundingBox whole { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F };
-    const KV::BoundingBox left { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 1.0F };
+    const Kinesis::AABB2D whole { .min = { 0.0F, 0.0F }, .max = { 1.0F, 1.0F } };
+    const Kinesis::AABB2D left { .min = { 0.0F, 0.0F }, .max = { 0.5F, 1.0F } };
     const auto frame = solid_region_frame(64, left, glm::vec4 { 1.0F, 0.0F, 0.0F, 1.0F });
     ASSERT_TRUE(frame);
 
@@ -1038,7 +1032,7 @@ TEST_F(VisionExtractorTest, FedItsOwnImageAnExtractorDoesNotDrawOverIt)
 
 TEST_F(VisionExtractorTest, RepeatedImagesOfOneSizeKeepOneContainer)
 {
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } };
     const auto frame = solid_region_frame(64, region, glm::vec4 { 1.0F });
     ASSERT_TRUE(frame);
 
@@ -1067,7 +1061,7 @@ TEST_F(VisionExtractorTest, RepeatedImagesOfOneSizeKeepOneContainer)
 
 TEST_F(VisionExtractorTest, ACropWithoutASizeTakesTheRegionsPixels)
 {
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.5F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.5F } };
     const glm::vec4 green { 0.0F, 1.0F, 0.0F, 1.0F };
     const auto frame = solid_region_frame(256, region, green);
     ASSERT_TRUE(frame);
@@ -1100,23 +1094,23 @@ TEST_F(VisionExtractorTest, ACropWithoutASizeStaysWithinTheFrameAndNeedsAnArea)
     ASSERT_TRUE(frame);
 
     VisionExtractor extractor;
-    const auto cropped = [&](const KV::BoundingBox& box) {
+    const auto cropped = [&](const Kinesis::AABB2D& box) {
         KV::VisionAnalysis analysis;
         analysis.assembly = elements_of({ box });
         return extractor.crop(frame, analysis, 0, 0);
     };
 
-    const auto oversized = cropped({ .x = 0.5F, .y = 0.0F, .w = 40.0F, .h = 0.5F });
+    const auto oversized = cropped({ .min = { 0.5F, 0.0F }, .max = { 0.5F + 40.0F, 0.5F } });
     ASSERT_TRUE(oversized);
     EXPECT_EQ(oversized->get_width(), 64U);
     EXPECT_EQ(oversized->get_height(), 32U);
 
-    const auto speck = cropped({ .x = 0.5F, .y = 0.5F, .w = 0.001F, .h = 0.001F });
+    const auto speck = cropped({ .min = { 0.5F, 0.5F }, .max = { 0.5F + 0.001F, 0.5F + 0.001F } });
     ASSERT_TRUE(speck);
     EXPECT_EQ(speck->get_width(), 1U);
     EXPECT_EQ(speck->get_height(), 1U);
 
-    EXPECT_FALSE(cropped({ .x = 0.5F, .y = 0.5F, .w = 0.0F, .h = 0.5F }));
+    EXPECT_FALSE(cropped({ .min = { 0.5F, 0.5F }, .max = { 0.5F + 0.0F, 0.5F + 0.5F } }));
 }
 
 TEST_F(VisionExtractorTest, ARegionThatChangesSizeKeepsOnlyItsLatestImage)
@@ -1127,7 +1121,7 @@ TEST_F(VisionExtractorTest, ARegionThatChangesSizeKeepsOnlyItsLatestImage)
     VisionExtractor extractor;
     const auto cropped = [&](float side) {
         KV::VisionAnalysis analysis;
-        analysis.assembly = elements_of({ { .x = 0.0F, .y = 0.0F, .w = side, .h = side } });
+        analysis.assembly = elements_of({ { .min = { 0.0F, 0.0F }, .max = { side, side } } });
         return extractor.crop(frame, analysis, 0, 0);
     };
 
@@ -1148,13 +1142,13 @@ TEST_F(VisionExtractorTest, ARegionThatChangesSizeKeepsOnlyItsLatestImage)
 
 TEST_F(VisionExtractorTest, ACropWithoutASizeNeverDrawsIntoItsSource)
 {
-    const KV::BoundingBox left { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 1.0F };
+    const Kinesis::AABB2D left { .min = { 0.0F, 0.0F }, .max = { 0.5F, 1.0F } };
     const glm::vec4 red { 1.0F, 0.0F, 0.0F, 1.0F };
     const auto frame = solid_region_frame(64, left, red);
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis whole;
-    whole.assembly = elements_of({ { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F } });
+    whole.assembly = elements_of({ { .min = { 0.0F, 0.0F }, .max = { 1.0F, 1.0F } } });
     KV::VisionAnalysis half;
     half.assembly = elements_of({ left });
 
@@ -1176,7 +1170,7 @@ TEST_F(VisionExtractorTest, ACropWithoutASizeNeverDrawsIntoItsSource)
 
 TEST_F(VisionExtractorTest, TheDefaultCropOperationAnswersTheRegion)
 {
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.25F } };
     const auto frame = solid_region_frame(256, region, glm::vec4 { 1.0F });
     ASSERT_TRUE(frame);
 
@@ -1194,8 +1188,8 @@ TEST_F(VisionExtractorTest, TheDefaultCropOperationAnswersTheRegion)
 
 TEST_F(VisionExtractorTest, TheAssemblyGivenAsDataOutranksTheOneTheAnalysisRemembers)
 {
-    const KV::BoundingBox red_side { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 1.0F };
-    const KV::BoundingBox black_side { .x = 0.5F, .y = 0.0F, .w = 0.5F, .h = 1.0F };
+    const Kinesis::AABB2D red_side { .min = { 0.0F, 0.0F }, .max = { 0.5F, 1.0F } };
+    const Kinesis::AABB2D black_side { .min = { 0.5F, 0.0F }, .max = { 0.5F + 0.5F, 1.0F } };
     const auto frame = solid_region_frame(64, red_side, glm::vec4 { 1.0F, 0.0F, 0.0F, 1.0F });
     ASSERT_TRUE(frame);
 

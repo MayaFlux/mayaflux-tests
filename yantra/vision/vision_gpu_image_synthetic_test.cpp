@@ -370,7 +370,7 @@ void expect_confine_centre_quarter(VisionGpuExecutor& exec, bool resize_to_sourc
 
     const auto sequence = VisionSequence::Builder {}
                               .confine({
-                                  .bounds = { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F },
+                                  .bounds = { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } },
                                   .resize_to_source = resize_to_source,
                               })
                               .build();

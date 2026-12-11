@@ -301,7 +301,7 @@ TEST_F(VisionExecutorSelectLabelTest, SelectLabelKeepsOnlyTheChosenComponentOpaq
     const auto label_at = [&](uint32_t x, uint32_t y) -> uint32_t {
         for (size_t i = 0; i < result.component_boxes.size(); ++i) {
             const auto& rect = result.component_boxes[i];
-            const auto b = pixel_box({ .x = rect.min.x, .y = rect.min.y, .w = rect.width(), .h = rect.height() }, size, size);
+            const auto b = pixel_box({ .min = { rect.min.x, rect.min.y }, .max = { rect.min.x + rect.width(), rect.min.y + rect.height() } }, size, size);
             if (x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]) {
                 return static_cast<uint32_t>(i + 1);
             }

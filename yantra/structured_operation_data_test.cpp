@@ -297,7 +297,7 @@ namespace {
         vision.track_objects = TrackObjectsAnalysis {
             .centroid = { 0.5F, 0.25F },
             .velocity = { 0.01F, -0.02F },
-            .bounds = { .x = 0.1F, .y = 0.2F, .w = 0.3F, .h = 0.4F },
+            .bounds = { .min = { 0.1F, 0.2F }, .max = { 0.1F + 0.3F, 0.2F + 0.4F } },
             .mean_speed_px = 2.0F,
             .mean_age = 3.0F,
             .max_age = 7,
@@ -318,8 +318,8 @@ namespace {
         ASSERT_TRUE(Kakshya::overlay_described(*tracks.get().at(0), back, failed)) << failed;
         EXPECT_EQ(back.centroid, vision.track_objects->centroid);
         EXPECT_EQ(back.velocity, vision.track_objects->velocity);
-        EXPECT_FLOAT_EQ(back.bounds.x, 0.1F);
-        EXPECT_FLOAT_EQ(back.bounds.h, 0.4F);
+        EXPECT_FLOAT_EQ(back.bounds.min.x, 0.1F);
+        EXPECT_FLOAT_EQ(back.bounds.height(), 0.4F);
         EXPECT_EQ(back.max_age, 7U);
         EXPECT_EQ(back.tracked_count, 5U);
 

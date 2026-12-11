@@ -3,6 +3,7 @@
 
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyAccess.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
+#include "../../support/pose_test_support.hpp"
 #include "../../support/vision_test_support.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
@@ -19,9 +20,9 @@ namespace {
         return { .points = std::move(points), .area = static_cast<float>(label), .perimeter = 2.0F, .parent_label = parent, .label_id = label };
     }
 
-    KV::Pose person(uint32_t id, std::initializer_list<size_t> visible)
+    People::Pose person(uint32_t id, std::initializer_list<size_t> visible)
     {
-        KV::Pose pose { .id = id, .box = { .x = 0.1F, .y = 0.2F, .w = 0.3F, .h = 0.4F } };
+        People::Pose pose { .id = id, .box = { .min = { 0.1F, 0.2F }, .max = { 0.1F + 0.3F, 0.2F + 0.4F } } };
         for (size_t joint = 0; joint < KV::joint_count; ++joint) {
             pose.joints[joint] = { .position = { 0.01F * static_cast<float>(joint), 0.5F }, .confidence = 0.2F, .visible = false };
         }
@@ -75,31 +76,30 @@ TEST(VisionAssemblyTest, ContoursSurviveWhenThereAreNoBoxes)
     EXPECT_EQ(Kinesis::Vision::vision_contours(assembly).size(), 1U);
 }
 
-TEST(VisionAssemblyTest, BoxesKeepTheirOrderAndAreNumberedFromOne)
+TEST(VisionAssemblyTest, BoxesKeepTheirOrder)
 {
     const auto assembly = Kinesis::Vision::make_vision_assembly();
-    const std::vector<KV::BoundingBox> boxes {
-        { .x = 0.5F, .y = 0.25F, .w = 0.25F, .h = 0.5F },
-        { .x = 0.0F, .y = 0.0F, .w = 0.0F, .h = 0.0F },
-        { .x = 0.125F, .y = 0.75F, .w = 0.5F, .h = 0.25F },
+    const std::vector<Kinesis::AABB2D> boxes {
+        { .min = { 0.5F, 0.25F }, .max = { 0.5F + 0.25F, 0.25F + 0.5F } },
+        { .min = { 0.0F, 0.0F }, .max = { 0.0F, 0.0F } },
+        { .min = { 0.125F, 0.75F }, .max = { 0.125F + 0.5F, 0.75F + 0.25F } },
     };
     MayaFlux::Test::Vision::add_elements(*assembly, boxes, {});
 
     const auto read = Kinesis::Vision::vision_boxes(assembly);
     ASSERT_EQ(read.size(), boxes.size());
     for (size_t i = 0; i < boxes.size(); ++i) {
-        EXPECT_FLOAT_EQ(read[i].x, boxes[i].x) << i;
-        EXPECT_FLOAT_EQ(read[i].y, boxes[i].y) << i;
-        EXPECT_FLOAT_EQ(read[i].w, boxes[i].w) << i;
-        EXPECT_FLOAT_EQ(read[i].h, boxes[i].h) << i;
-        EXPECT_EQ(read[i].label_id, i + 1) << i;
+        EXPECT_FLOAT_EQ(read[i].min.x, boxes[i].min.x) << i;
+        EXPECT_FLOAT_EQ(read[i].min.y, boxes[i].min.y) << i;
+        EXPECT_FLOAT_EQ(read[i].width(), boxes[i].width()) << i;
+        EXPECT_FLOAT_EQ(read[i].height(), boxes[i].height()) << i;
     }
 }
 
 TEST(VisionAssemblyTest, BoxValuesAreGivenOnlyUnderTheirNameAndType)
 {
     const auto assembly = Kinesis::Vision::make_vision_assembly();
-    MayaFlux::Test::Vision::add_elements(*assembly, std::vector<KV::BoundingBox> { { .w = 1.0F, .h = 1.0F } }, {},
+    MayaFlux::Test::Vision::add_elements(*assembly, std::vector<Kinesis::AABB2D> { { .min = { 0.0F, 0.0F }, .max = { 1.0F, 1.0F } } }, {},
         { { .name = "class_id", .scope = Kakshya::SpatialScope::Uniform, .values = std::vector<uint32_t> { 7 } } });
 
     EXPECT_EQ(Kinesis::Vision::vision_box_values<uint32_t>(assembly, "class_id"), std::vector<uint32_t> { 7 });
@@ -128,15 +128,15 @@ TEST(VisionAssemblyTest, ATrackKeepsWhereItWasAndWhetherItWasLost)
 TEST(VisionAssemblyTest, ABoneNeedsBothItsEndsAndHiddenJointsAreStillHeld)
 {
     const auto assembly = Kinesis::Vision::make_vision_assembly();
-    Kinesis::Vision::add_vision_poses(*assembly, std::vector { person(3, { 5, 7 }), person(8, {}) });
+    Kinesis::Vision::add_vision_poses(*assembly, People::people_of({ person(3, { 5, 7 }), person(8, {}) }));
 
     EXPECT_EQ(bone_vertices(assembly), 2U);
 
-    const auto read = Kinesis::Vision::vision_poses(assembly);
+    const auto read = People::poses_in(assembly);
     ASSERT_EQ(read.size(), 2U);
     EXPECT_EQ(read[0].id, 3U);
     EXPECT_EQ(read[1].id, 8U);
-    EXPECT_FLOAT_EQ(read[0].box.h, 0.4F);
+    EXPECT_FLOAT_EQ(read[0].box.height(), 0.4F);
     EXPECT_TRUE(read[0].joints[5].visible);
     EXPECT_FALSE(read[0].joints[6].visible);
     EXPECT_FLOAT_EQ(read[0].joints[6].position.x, 0.06F);
@@ -147,7 +147,7 @@ TEST(VisionAssemblyTest, DroppingThePeopleKeepsTheRestAndLeavesTheOriginalAlone)
 {
     const auto assembly = Kinesis::Vision::make_vision_assembly();
     Kinesis::Vision::add_vision_keypoints(*assembly, std::vector<KV::Keypoint> { { .position = { 0.5F, 0.5F }, .response = 3.0F } });
-    Kinesis::Vision::add_vision_poses(*assembly, std::vector { person(1, { 0 }) });
+    Kinesis::Vision::add_vision_poses(*assembly, People::people_of({ person(1, { 0 }) }));
 
     const auto stripped = Kinesis::Vision::without_vision_poses(assembly);
     ASSERT_NE(stripped, assembly);
@@ -156,9 +156,9 @@ TEST(VisionAssemblyTest, DroppingThePeopleKeepsTheRestAndLeavesTheOriginalAlone)
     EXPECT_FLOAT_EQ(Kinesis::Vision::vision_keypoints(stripped)[0].response, 3.0F);
     EXPECT_EQ(Kinesis::Vision::vision_poses(assembly).size(), 1U);
 
-    Kinesis::Vision::add_vision_poses(*stripped, std::vector { person(2, { 0 }) });
+    Kinesis::Vision::add_vision_poses(*stripped, People::people_of({ person(2, { 0 }) }));
     ASSERT_EQ(Kinesis::Vision::vision_poses(stripped).size(), 1U);
-    EXPECT_EQ(Kinesis::Vision::vision_poses(stripped)[0].id, 2U);
+    EXPECT_EQ(People::poses_in(stripped)[0].id, 2U);
 }
 
 TEST(VisionAssemblyTest, ACopyWithoutPeopleIsStillItsOwn)
@@ -167,22 +167,29 @@ TEST(VisionAssemblyTest, ACopyWithoutPeopleIsStillItsOwn)
     const auto copy = Kinesis::Vision::without_vision_poses(assembly);
     ASSERT_NE(copy, assembly);
 
-    Kinesis::Vision::add_vision_poses(*copy, std::vector { person(1, {}) });
+    Kinesis::Vision::add_vision_poses(*copy, People::people_of({ person(1, {}) }));
     EXPECT_TRUE(Kinesis::Vision::vision_poses(assembly).empty());
 }
 
-TEST(VisionAssemblyTest, EveryRowLandsOnTheFrameThroughTheRootTransform)
+TEST(VisionAssemblyTest, EveryRowThatShowsSomethingLandsOnTheFrameThroughTheRootTransform)
 {
     const auto assembly = Kinesis::Vision::make_vision_assembly();
     Kinesis::Vision::add_vision_keypoints(*assembly, {});
-    Kinesis::Vision::add_vision_poses(*assembly, std::vector { person(1, { 0, 1 }) });
+    Kinesis::Vision::add_vision_poses(*assembly, People::people_of({ person(1, { 0, 1 }) }));
 
     const auto world = assembly->world_transforms();
-    ASSERT_GT(world.size(), 3U);
-    for (const auto& placement : world) {
-        EXPECT_EQ(glm::vec2(placement * glm::vec4(0.0F, 0.0F, 0.0F, 1.0F)), glm::vec2(-1.0F, 1.0F));
-        EXPECT_EQ(glm::vec2(placement * glm::vec4(1.0F, 1.0F, 0.0F, 1.0F)), glm::vec2(1.0F, -1.0F));
+    size_t shown = 0;
+    for (size_t row = 0; row < world.size(); ++row) {
+        const auto placement = assembly->placement(row);
+        ASSERT_TRUE(placement);
+        if (!placement->source) {
+            continue;
+        }
+        ++shown;
+        EXPECT_EQ(glm::vec2(world[row] * glm::vec4(0.0F, 0.0F, 0.0F, 1.0F)), glm::vec2(-1.0F, 1.0F)) << row;
+        EXPECT_EQ(glm::vec2(world[row] * glm::vec4(1.0F, 1.0F, 0.0F, 1.0F)), glm::vec2(1.0F, -1.0F)) << row;
     }
+    EXPECT_EQ(shown, 3U);
 }
 
 TEST(VisionAssemblyTest, ASourceThatRanAndFoundNothingIsNotAbsent)
@@ -209,9 +216,8 @@ TEST(VisionAssemblyTest, BoxesComeBackAsTheRectanglesTheyWereGiven)
     const auto read = Kinesis::Vision::vision_boxes(assembly);
     ASSERT_EQ(read.size(), rects.size());
     for (size_t i = 0; i < rects.size(); ++i) {
-        EXPECT_EQ(read[i].rect().min, rects[i].min) << i;
-        EXPECT_EQ(read[i].rect().max, rects[i].max) << i;
-        EXPECT_EQ(read[i].label_id, i + 1) << i;
+        EXPECT_EQ(read[i].min, rects[i].min) << i;
+        EXPECT_EQ(read[i].max, rects[i].max) << i;
     }
 
     const auto none = Kinesis::Vision::make_vision_assembly();
@@ -312,6 +318,31 @@ TEST(VisionAssemblyTest, ANullAssemblyReadsAsEmpty)
     EXPECT_TRUE(Kinesis::Vision::vision_poses(none).empty());
     EXPECT_TRUE(Kinesis::Vision::vision_box_values<float>(none, "compactness").empty());
     EXPECT_NE(Kinesis::Vision::without_vision_poses(none), nullptr);
+}
+
+TEST(VisionAssemblyTest, APersonIsNamedJointRowsUnderTheirParentsListedAsASkeleton)
+{
+    const auto assembly = Kinesis::Vision::make_vision_assembly();
+    auto first_person = person(1, { 9 });
+    first_person.joints[9].position = { 0.75F, 0.25F };
+    Kinesis::Vision::add_vision_poses(*assembly, People::people_of({ first_person, person(2, {}) }));
+
+    const auto* first = assembly->skeleton(0);
+    const auto* second = assembly->skeleton(1);
+    ASSERT_TRUE(first && second);
+    ASSERT_EQ(first->size(), Kinesis::Vision::joint_count);
+    ASSERT_EQ(second->size(), Kinesis::Vision::joint_count);
+
+    const Kakshya::MeshAssemblyAccess access(*assembly);
+    const auto root = access.row((*first)[9]);
+    ASSERT_TRUE(root);
+    EXPECT_EQ(root->placement.name, "L_Wrist");
+    EXPECT_EQ(root->placement.parent, (*first)[7]);
+
+    const auto world = assembly->world_transforms();
+    const glm::vec2 landed(world[(*first)[9]] * glm::vec4(0.0F, 0.0F, 0.0F, 1.0F));
+    EXPECT_NEAR(landed.x, 0.5F, 1e-5F);
+    EXPECT_NEAR(landed.y, 0.5F, 1e-5F);
 }
 
 } // namespace MayaFlux::Test

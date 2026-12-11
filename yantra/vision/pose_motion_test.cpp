@@ -6,6 +6,7 @@
 #include "MayaFlux/Yantra/ComputeMatrix.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
+#include "../../support/pose_test_support.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -15,7 +16,7 @@ namespace {
 
     using Kinesis::Vision::angle_count;
     using Kinesis::Vision::joint_count;
-    using Kinesis::Vision::Pose;
+    using People::Pose;
     using Kinesis::Vision::PoseAnalysis;
     using Kinesis::Vision::VisionAnalysis;
     using Yantra::PoseMotionAnalyzer;
@@ -52,7 +53,7 @@ namespace {
     {
         VisionAnalysis analysis;
         analysis.assembly = Kinesis::Vision::make_vision_assembly();
-        Kinesis::Vision::add_vision_poses(*analysis.assembly, poses);
+        Kinesis::Vision::add_vision_poses(*analysis.assembly, People::people_of(poses));
         analysis.pose = PoseAnalysis { .frame_size = k_frame };
         return analysis;
     }

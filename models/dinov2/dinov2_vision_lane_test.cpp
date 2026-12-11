@@ -329,8 +329,8 @@ TEST_F(DinoV2VisionLaneTest, AClassMaskOfEveryClassIsOneElementAcrossTheFrame)
 
     ASSERT_TRUE(analysis.assembly);
     ASSERT_EQ(Kinesis::Vision::vision_boxes(analysis.assembly).size(), 1U);
-    EXPECT_GT(Kinesis::Vision::vision_boxes(analysis.assembly)[0].w, 0.95F);
-    EXPECT_GT(Kinesis::Vision::vision_boxes(analysis.assembly)[0].h, 0.95F);
+    EXPECT_GT(Kinesis::Vision::vision_boxes(analysis.assembly)[0].width(), 0.95F);
+    EXPECT_GT(Kinesis::Vision::vision_boxes(analysis.assembly)[0].height(), 0.95F);
     ASSERT_NE(analysis.class_map, nullptr);
 }
 

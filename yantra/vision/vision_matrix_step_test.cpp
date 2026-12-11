@@ -38,7 +38,7 @@ namespace {
 
     TEST_F(VisionMatrixStepTest, WithoutAddedOperationsMatchesABareAnalyzer)
     {
-        const auto image = solid_region_frame(64, { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F }, glm::vec4(1.0F));
+        const auto image = solid_region_frame(64, { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } }, glm::vec4(1.0F));
         VisionAnalyzer analyzer(analyzer_config(elements()));
         const auto want = analyzer.analyze_vision(image);
         ASSERT_FALSE(Kinesis::Vision::vision_boxes(want.assembly).empty());
@@ -54,7 +54,7 @@ namespace {
 
     TEST_F(VisionMatrixStepTest, ResetAfterAStepStartsAfresh)
     {
-        const auto image = solid_region_frame(64, { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F }, glm::vec4(1.0F));
+        const auto image = solid_region_frame(64, { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } }, glm::vec4(1.0F));
         auto matrix = VisionMatrix::create(elements());
         static_cast<void>(matrix->advance(image));
         matrix->reset();

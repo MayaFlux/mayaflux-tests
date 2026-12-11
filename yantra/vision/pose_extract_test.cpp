@@ -5,6 +5,7 @@
 
 #include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"
+#include "../../support/pose_test_support.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -27,28 +28,28 @@ namespace {
 
     ImageHandle white()
     {
-        return solid_region_frame(k_size, { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F }, glm::vec4(1.0F));
+        return solid_region_frame(k_size, { .min = { 0.0F, 0.0F }, .max = { 1.0F, 1.0F } }, glm::vec4(1.0F));
     }
 
-    KV::Pose hidden_pose(uint32_t id)
+    People::Pose hidden_pose(uint32_t id)
     {
-        KV::Pose pose { .id = id, .box = { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F } };
+        People::Pose pose { .id = id, .box = { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } } };
         for (auto& joint : pose.joints) {
             joint = { .position = { 0.5F, 0.9F }, .confidence = 0.0F, .visible = false };
         }
         return pose;
     }
 
-    void show(KV::Pose& pose, size_t joint, float x, float y)
+    void show(People::Pose& pose, size_t joint, float x, float y)
     {
         pose.joints[joint] = { .position = { x, y }, .confidence = 0.9F, .visible = true };
     }
 
-    KV::VisionAnalysis holding(std::vector<KV::Pose> poses)
+    KV::VisionAnalysis holding(std::vector<People::Pose> poses)
     {
         KV::VisionAnalysis analysis;
         analysis.assembly = Kinesis::Vision::make_vision_assembly();
-        Kinesis::Vision::add_vision_poses(*analysis.assembly, poses);
+        Kinesis::Vision::add_vision_poses(*analysis.assembly, People::people_of(poses));
         analysis.pose = KV::PoseAnalysis { .frame_size = { k_size, k_size } };
         return analysis;
     }
@@ -90,7 +91,7 @@ namespace {
         auto second = hidden_pose(2);
         show(first, 9, 0.25F, 0.25F);
         show(second, 10, 0.75F, 0.75F);
-        const auto source = solid_region_frame(k_size, { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 0.5F }, glm::vec4(1.0F));
+        const auto source = solid_region_frame(k_size, { .min = { 0.0F, 0.0F }, .max = { 0.5F, 0.5F } }, glm::vec4(1.0F));
         const auto analysis = holding({ first, second });
 
         VisionExtractor extractor(picking({ 10, 9, 99 }));
@@ -144,20 +145,20 @@ namespace {
     TEST_F(PoseExtractTest, WithNoJointsThePoseBoxIsTheLastFallbackAndIsClippedToTheFrame)
     {
         auto pose = hidden_pose(1);
-        pose.box = { .x = -0.5F, .y = -0.5F, .w = 0.75F, .h = 0.75F };
-        const auto source = solid_region_frame(k_size, { .x = 0.0F, .y = 0.0F, .w = 0.25F, .h = 0.25F }, glm::vec4(1.0F));
+        pose.box = { .min = { -0.5F, -0.5F }, .max = { -0.5F + 0.75F, -0.5F + 0.75F } };
+        const auto source = solid_region_frame(k_size, { .min = { 0.0F, 0.0F }, .max = { 0.25F, 0.25F } }, glm::vec4(1.0F));
 
         VisionExtractor extractor;
         const auto sample = extractor.sample(source, holding({ pose }), k_size, k_size);
         EXPECT_NEAR(sample.mean.r, 1.0F, 1e-3F);
 
         auto outside = pose;
-        outside.box = { .x = 2.0F, .y = 2.0F, .w = 0.5F, .h = 0.5F };
+        outside.box = { .min = { 2.0F, 2.0F }, .max = { 2.0F + 0.5F, 2.0F + 0.5F } };
         EXPECT_FALSE(extractor.crop(source, holding({ outside }), 8, 8));
 
         auto with_keypoints = holding({ pose });
         with_keypoints.detect_features.emplace();
-        with_keypoints.detect_features->bounds = { .x = 0.5F, .y = 0.5F, .w = 0.25F, .h = 0.25F };
+        with_keypoints.detect_features->bounds = { .min = { 0.5F, 0.5F }, .max = { 0.5F + 0.25F, 0.5F + 0.25F } };
         EXPECT_NEAR(extractor.sample(source, with_keypoints, k_size, k_size).mean.r, 0.0F, 1e-3F);
     }
 

@@ -10,7 +10,7 @@ MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta:
 
 namespace MayaFlux::Test {
 
-using Kinesis::Vision::BoundingBox;
+using Kinesis::AABB2D;
 using Kinesis::Vision::CannyParams;
 using Kinesis::Vision::ChannelMask;
 using Kinesis::Vision::ConfineParams;
@@ -87,7 +87,7 @@ TEST(VisionOpBuilderTest, EveryBuilderMethodPushesItsOpInOrder)
                               .find_contours()
                               .snapshot()
                               .optical_flow_dense()
-                              .confine({ .bounds = { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F } })
+                              .confine({ .bounds = { .min = { 0.0F, 0.0F }, .max = { 1.0F, 1.0F } } })
                               .build();
 
     const std::vector<VisionOp> expected {
@@ -380,15 +380,15 @@ TEST(VisionOpHashTest, HarrisFieldsAndRegionAreHashed)
     expect_every_field_hashed<HarrisParams>(VisionOp::HarrisResponse, {},
         { [](auto& p) { p.k += 0.01F; },
             [](auto& p) { p.sigma += 0.5F; },
-            [](auto& p) { p.region = BoundingBox { .x = 0.1F, .y = 0.1F, .w = 0.5F, .h = 0.5F }; } });
+            [](auto& p) { p.region = AABB2D { .min = { 0.1F, 0.1F }, .max = { 0.1F + 0.5F, 0.1F + 0.5F } }; } });
 
     HarrisParams with_region {};
-    with_region.region = BoundingBox { .x = 0.1F, .y = 0.1F, .w = 0.5F, .h = 0.5F };
+    with_region.region = AABB2D { .min = { 0.1F, 0.1F }, .max = { 0.1F + 0.5F, 0.1F + 0.5F } };
     expect_every_field_hashed<HarrisParams>(VisionOp::HarrisResponse, with_region,
-        { [](auto& p) { p.region->x += 0.1F; },
-            [](auto& p) { p.region->y += 0.1F; },
-            [](auto& p) { p.region->w += 0.1F; },
-            [](auto& p) { p.region->h += 0.1F; },
+        { [](auto& p) { p.region->min.x += 0.1F; },
+            [](auto& p) { p.region->min.y += 0.1F; },
+            [](auto& p) { p.region->max.x += 0.1F; },
+            [](auto& p) { p.region->max.y += 0.1F; },
             [](auto& p) { p.region.reset(); } });
 }
 
@@ -398,7 +398,7 @@ TEST(VisionOpHashTest, ExtractPeaksFieldsAndRegionAreHashed)
         { [](auto& p) { p.threshold += 0.05F; },
             [](auto& p) { p.nms_radius += 1; },
             [](auto& p) { p.export_keypoints = true; },
-            [](auto& p) { p.region = BoundingBox { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 0.5F }; } });
+            [](auto& p) { p.region = AABB2D { .min = { 0.0F, 0.0F }, .max = { 0.5F, 0.5F } }; } });
 }
 
 TEST(VisionOpHashTest, TrackKeypointsFieldsAreHashed)
@@ -451,11 +451,11 @@ TEST(VisionOpHashTest, OpticalFlowDenseFieldsAreHashed)
 TEST(VisionOpHashTest, ConfineBoundsAndResizeAreHashed)
 {
     expect_every_field_hashed<ConfineParams>(VisionOp::Confine,
-        { .bounds = { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F } },
-        { [](auto& p) { p.bounds.x += 0.1F; },
-            [](auto& p) { p.bounds.y += 0.1F; },
-            [](auto& p) { p.bounds.w -= 0.1F; },
-            [](auto& p) { p.bounds.h -= 0.1F; },
+        { .bounds = { .min = { 0.0F, 0.0F }, .max = { 1.0F, 1.0F } } },
+        { [](auto& p) { p.bounds.min.x += 0.1F; },
+            [](auto& p) { p.bounds.min.y += 0.1F; },
+            [](auto& p) { p.bounds.max.x -= 0.1F; },
+            [](auto& p) { p.bounds.max.y -= 0.1F; },
             [](auto& p) { p.resize_to_source = true; } });
 }
 

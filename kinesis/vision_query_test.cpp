@@ -12,7 +12,7 @@ MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta:
 namespace MayaFlux::Test {
 
 using Kinesis::Vision::AppearanceTrackParams;
-using Kinesis::Vision::BoundingBox;
+using Kinesis::AABB2D;
 using Kinesis::Vision::CannyParams;
 using Kinesis::Vision::ClassifyParams;
 using Kinesis::Vision::ChannelMask;
@@ -55,7 +55,7 @@ namespace {
         return std::shared_ptr<Core::VKImage>(reinterpret_cast<Core::VKImage*>(tag), [](Core::VKImage*) { });
     }
 
-    const BoundingBox k_region { .x = 0.1F, .y = 0.2F, .w = 0.5F, .h = 0.4F };
+    const AABB2D k_region { .min = { 0.1F, 0.2F }, .max = { 0.1F + 0.5F, 0.2F + 0.4F } };
 
 } // namespace
 
@@ -165,8 +165,8 @@ TEST(VisionQueryResolveTest, DetectFeaturesPassesRegionToHarrisAndPeaks)
     const auto& peaks = std::get<ExtractPeaksParams>(resolved[0].sequence.steps[2].params);
     ASSERT_TRUE(harris.region.has_value());
     ASSERT_TRUE(peaks.region.has_value());
-    EXPECT_EQ(harris.region->x, k_region.x);
-    EXPECT_EQ(peaks.region->h, k_region.h);
+    EXPECT_EQ(harris.region->min.x, k_region.min.x);
+    EXPECT_EQ(peaks.region->height(), k_region.height());
     EXPECT_EQ(harris.k, 0.05F);
     EXPECT_EQ(peaks.threshold, 0.3F);
 }
@@ -192,8 +192,8 @@ TEST(VisionQueryResolveTest, TrackObjectsPassesRegionToHarrisPeaksAndTracker)
     const auto& track = std::get<TrackKeypointsParams>(resolved[0].sequence.steps[3].params);
     ASSERT_TRUE(harris.region.has_value());
     ASSERT_TRUE(peaks.region.has_value());
-    EXPECT_EQ(harris.region->w, k_region.w);
-    EXPECT_EQ(peaks.region->y, k_region.y);
+    EXPECT_EQ(harris.region->width(), k_region.width());
+    EXPECT_EQ(peaks.region->min.y, k_region.min.y);
     EXPECT_EQ(track.window_radius, 11U);
 }
 

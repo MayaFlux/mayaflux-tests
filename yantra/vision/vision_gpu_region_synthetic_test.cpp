@@ -7,7 +7,7 @@ MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta:
 
 namespace MayaFlux::Test::Vision {
 
-using Kinesis::Vision::BoundingBox;
+using Kinesis::AABB2D;
 using Kinesis::Vision::Keypoint;
 using Kinesis::Vision::TrackResult;
 using Kinesis::Vision::VisionSequence;
@@ -18,7 +18,7 @@ class VisionGpuRegionTest : public VisionGpuFixture { };
 TEST_F(VisionGpuRegionTest, HarrisResponseIsZeroOutsideTheRegionAndKeypointsStayInside)
 {
     constexpr uint32_t size = 256;
-    const BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F };
+    const AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } };
 
     const auto frame = wave_frame(size, 0.0F, 0.0F);
     ASSERT_NE(frame, nullptr);
@@ -38,17 +38,17 @@ TEST_F(VisionGpuRegionTest, HarrisResponseIsZeroOutsideTheRegionAndKeypointsStay
 
     const float eps = 1.0F / static_cast<float>(size);
     for (const auto& k : *keypoints) {
-        EXPECT_GE(k.position.x, region.x - eps);
-        EXPECT_LE(k.position.x, region.x + region.w + eps);
-        EXPECT_GE(k.position.y, region.y - eps);
-        EXPECT_LE(k.position.y, region.y + region.h + eps);
+        EXPECT_GE(k.position.x, region.min.x - eps);
+        EXPECT_LE(k.position.x, region.min.x + region.width() + eps);
+        EXPECT_GE(k.position.y, region.min.y - eps);
+        EXPECT_LE(k.position.y, region.min.y + region.height() + eps);
     }
 
     const auto response = read_floats(result.images.harris_response);
-    const auto x_lo = static_cast<uint32_t>(region.x * size);
-    const auto x_hi = static_cast<uint32_t>((region.x + region.w) * size);
-    const auto y_lo = static_cast<uint32_t>(region.y * size);
-    const auto y_hi = static_cast<uint32_t>((region.y + region.h) * size);
+    const auto x_lo = static_cast<uint32_t>(region.min.x * size);
+    const auto x_hi = static_cast<uint32_t>((region.min.x + region.width()) * size);
+    const auto y_lo = static_cast<uint32_t>(region.min.y * size);
+    const auto y_hi = static_cast<uint32_t>((region.min.y + region.height()) * size);
     float max_outside = 0.0F;
     float max_inside = 0.0F;
     for (uint32_t y = 0; y < size; ++y) {
@@ -69,12 +69,12 @@ TEST_F(VisionGpuRegionTest, HarrisResponseIsZeroOutsideTheRegionAndKeypointsStay
 TEST_F(VisionGpuRegionTest, PeakExtractionRestrictedToARegionKeepsExactlyTheInteriorPeaks)
 {
     constexpr uint32_t size = 256;
-    const BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F };
+    const AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } };
 
     const auto frame = wave_frame(size, 0.0F, 0.0F);
     ASSERT_NE(frame, nullptr);
 
-    const auto run = [&](const std::optional<BoundingBox>& peaks_region) {
+    const auto run = [&](const std::optional<AABB2D>& peaks_region) {
         const auto sequence = VisionSequence::Builder {}
                                   .rgba_to_gray()
                                   .harris_response({ .sigma = 1.5F })
@@ -89,8 +89,8 @@ TEST_F(VisionGpuRegionTest, PeakExtractionRestrictedToARegionKeepsExactlyTheInte
     const auto full = run(std::nullopt);
     const auto masked = run(region);
     const auto inside = [&](const Keypoint& k) {
-        return k.position.x >= region.x && k.position.x < region.x + region.w
-            && k.position.y >= region.y && k.position.y < region.y + region.h;
+        return k.position.x >= region.min.x && k.position.x < region.min.x + region.width()
+            && k.position.y >= region.min.y && k.position.y < region.min.y + region.height();
     };
     const auto expected = static_cast<size_t>(std::ranges::count_if(full, inside));
 
@@ -104,7 +104,7 @@ TEST_F(VisionGpuRegionTest, TrackingInsideARegionFollowsTheShiftWithinOnePixel)
     constexpr uint32_t size = 256;
     constexpr float dx = 3.0F;
     constexpr float dy = -2.0F;
-    const BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F };
+    const AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } };
 
     const auto frame0 = wave_frame(size, 0.0F, 0.0F);
     const auto frame1 = wave_frame(size, dx, dy);
@@ -128,10 +128,10 @@ TEST_F(VisionGpuRegionTest, TrackingInsideARegionFollowsTheShiftWithinOnePixel)
     glm::vec2 mean_shift { 0.0F, 0.0F };
     for (const auto& t : *tracks) {
         mean_shift += t.position - t.previous;
-        EXPECT_GE(t.position.x, region.x - margin);
-        EXPECT_LE(t.position.x, region.x + region.w + margin);
-        EXPECT_GE(t.position.y, region.y - margin);
-        EXPECT_LE(t.position.y, region.y + region.h + margin);
+        EXPECT_GE(t.position.x, region.min.x - margin);
+        EXPECT_LE(t.position.x, region.min.x + region.width() + margin);
+        EXPECT_GE(t.position.y, region.min.y - margin);
+        EXPECT_LE(t.position.y, region.min.y + region.height() + margin);
     }
     mean_shift *= static_cast<float>(size) / static_cast<float>(tracks->size());
     EXPECT_NEAR(mean_shift.x, dx, 1.0F);

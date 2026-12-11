@@ -8,6 +8,7 @@
 #include "MayaFlux/Yantra/Analyzers/PoseAnalyzer.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
 #include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
+#include "../../support/pose_test_support.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vitpose_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -42,12 +43,12 @@ namespace {
         return config;
     }
 
-    std::vector<KV::Pose> poses_of(const KV::VisionAnalysis& analysis)
+    std::vector<People::Pose> poses_of(const KV::VisionAnalysis& analysis)
     {
-        return Kinesis::Vision::vision_poses(analysis.assembly);
+        return People::poses_in(analysis.assembly);
     }
 
-    void expect_same(const std::vector<KV::Pose>& a, const std::vector<KV::Pose>& b, float tolerance)
+    void expect_same(const std::vector<People::Pose>& a, const std::vector<People::Pose>& b, float tolerance)
     {
         ASSERT_EQ(a.size(), b.size());
         for (size_t p = 0; p < a.size(); ++p) {
@@ -74,11 +75,11 @@ namespace {
         const auto analysis = analyzer.analyze_pose(frame());
         ASSERT_TRUE(analysis.pose);
         EXPECT_EQ(analysis.pose->frame_size, (glm::uvec2 { VitPose::k_frame_w, VitPose::k_frame_h }));
-        ASSERT_EQ(Kinesis::Vision::vision_poses(analysis.assembly).size(), 1U);
-        const auto pose = Kinesis::Vision::vision_poses(analysis.assembly).front();
+        ASSERT_EQ(People::poses_in(analysis.assembly).size(), 1U);
+        const auto pose = People::poses_in(analysis.assembly).front();
         EXPECT_EQ(pose.id, 1U);
-        EXPECT_FLOAT_EQ(pose.box.x, VitPose::box(0).x);
-        EXPECT_FLOAT_EQ(pose.box.h, VitPose::box(0).h);
+        EXPECT_FLOAT_EQ(pose.box.min.x, VitPose::box(0).min.x);
+        EXPECT_FLOAT_EQ(pose.box.height(), VitPose::box(0).height());
         EXPECT_GE(std::ranges::count_if(pose.joints, [](const auto& joint) { return joint.visible; }), 10);
         EXPECT_TRUE(analysis.pose->motion.empty());
 
@@ -149,7 +150,7 @@ namespace {
         const auto second = poses_of(analyzer.analyze_pose(image));
         ASSERT_EQ(second.size(), 1U);
         EXPECT_EQ(second[0].id, first[0].id);
-        EXPECT_LT(second[0].box.w * second[0].box.h, first[0].box.w * first[0].box.h);
+        EXPECT_LT(second[0].box.area(), first[0].box.area());
         EXPECT_NEAR(second[0].joints[0].position.x, first[0].joints[0].position.x, 0.03F);
     }
 
@@ -160,7 +161,7 @@ namespace {
         PoseAnalyzer analyzer(config);
         const auto analysis = analyzer.analyze_pose(frame());
         ASSERT_TRUE(analysis.pose);
-        EXPECT_TRUE(Kinesis::Vision::vision_poses(analysis.assembly).empty());
+        EXPECT_TRUE(People::poses_in(analysis.assembly).empty());
     }
 
     TEST_F(PoseAnalyzerGpuTest, ElementsAreUsedOnlyWhenAskedAndTheLargestFirst)
@@ -168,20 +169,20 @@ namespace {
         KV::VisionAnalysis found;
         found.assembly = Kinesis::Vision::make_vision_assembly();
         MayaFlux::Test::Vision::add_elements(*found.assembly,
-            std::vector<KV::BoundingBox> { { .x = 0.7F, .y = 0.7F, .w = 0.1F, .h = 0.1F }, VitPose::box(0) }, {});
+            std::vector<Kinesis::AABB2D> { { .min = { 0.7F, 0.7F }, .max = { 0.7F + 0.1F, 0.7F + 0.1F } }, VitPose::box(0) }, {});
 
         PoseAnalyzer ignoring;
         const auto searched = poses_of(ignoring.analyze_pose(frame(), found));
         ASSERT_EQ(searched.size(), 1U);
-        EXPECT_FLOAT_EQ(searched[0].box.x, 0.0F);
-        EXPECT_FLOAT_EQ(searched[0].box.h, 1.0F);
+        EXPECT_FLOAT_EQ(searched[0].box.min.x, 0.0F);
+        EXPECT_FLOAT_EQ(searched[0].box.height(), 1.0F);
 
         PoseAnalyzerConfig config;
         config.from_analysis = true;
         PoseAnalyzer taking(config);
         const auto analysis = taking.analyze_pose(frame(), found);
         ASSERT_EQ(poses_of(analysis).size(), 1U);
-        EXPECT_FLOAT_EQ(poses_of(analysis)[0].box.x, VitPose::box(0).x);
+        EXPECT_FLOAT_EQ(poses_of(analysis)[0].box.min.x, VitPose::box(0).min.x);
         EXPECT_EQ(Kinesis::Vision::vision_boxes(analysis.assembly).size(), 2U);
     }
 
@@ -238,7 +239,7 @@ namespace {
         });
         const auto first = step_to_end(analyzer, image);
         ASSERT_EQ(poses_of(*first).size(), 1U);
-        EXPECT_FLOAT_EQ(poses_of(*first)[0].box.x, VitPose::box(0).x);
+        EXPECT_FLOAT_EQ(poses_of(*first)[0].box.min.x, VitPose::box(0).min.x);
         EXPECT_TRUE(poses_of(analyzer.analyze_pose(image)).empty());
     }
 
@@ -268,7 +269,7 @@ namespace {
         const auto stepped = analyzer.advance(frame());
         ASSERT_TRUE(stepped);
         ASSERT_TRUE(stepped->pose);
-        EXPECT_TRUE(Kinesis::Vision::vision_poses(stepped->assembly).empty());
+        EXPECT_TRUE(People::poses_in(stepped->assembly).empty());
         EXPECT_FALSE(analyzer.busy());
     }
 

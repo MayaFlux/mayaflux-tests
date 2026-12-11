@@ -7,7 +7,7 @@ MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta:
 
 namespace MayaFlux::Test::Vision {
 
-using Kinesis::Vision::BoundingBox;
+using Kinesis::AABB2D;
 using Kinesis::Vision::CannyParams;
 using Kinesis::Vision::VisionOp;
 using Kinesis::Vision::VisionSequence;
@@ -77,7 +77,7 @@ TEST_F(VisionGpuAliasTest, DownsampledRunKeepsFullSizeGrayApartFromTheHalfSizeOu
 TEST_F(VisionGpuAliasTest, ComponentColoursAndContourImageAreSeparateFromThePixelSlots)
 {
     constexpr uint32_t size = 64;
-    const auto blobs = solid_region_frame(size, { .x = 0.25F, .y = 0.25F, .w = 0.3F, .h = 0.3F }, glm::vec4 { 1.0F });
+    const auto blobs = solid_region_frame(size, { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.3F, 0.25F + 0.3F } }, glm::vec4 { 1.0F });
     ASSERT_NE(blobs, nullptr);
 
     const auto sequence = VisionSequence::Builder {}
@@ -103,7 +103,7 @@ TEST_F(VisionGpuAliasTest, ComponentColoursAndContourImageAreSeparateFromThePixe
 TEST_F(VisionGpuAliasTest, OpenCloseAndCannyEachPopulateTheirOwnSlot)
 {
     constexpr uint32_t size = 64;
-    const auto frame = solid_region_frame(size, { .x = 0.25F, .y = 0.25F, .w = 0.4F, .h = 0.3F }, glm::vec4 { 1.0F });
+    const auto frame = solid_region_frame(size, { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.4F, 0.25F + 0.3F } }, glm::vec4 { 1.0F });
     ASSERT_NE(frame, nullptr);
 
     const auto open_sequence = VisionSequence::Builder {}.rgba_to_gray().open({ .radius = 1 }).build();
@@ -130,7 +130,7 @@ TEST_F(VisionGpuAliasTest, RepeatedCannyInOneSequenceMatchesASingleCannyRunOnIts
 {
     constexpr uint32_t size = 64;
     const CannyParams canny { .sigma = 1.4F, .low_threshold = 0.1F, .high_threshold = 0.3F };
-    const auto frame = solid_region_frame(size, { .x = 0.25F, .y = 0.25F, .w = 0.4F, .h = 0.3F }, glm::vec4 { 1.0F });
+    const auto frame = solid_region_frame(size, { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.4F, 0.25F + 0.3F } }, glm::vec4 { 1.0F });
     ASSERT_NE(frame, nullptr);
 
     VisionGpuExecutor once_executor;
@@ -225,7 +225,7 @@ TEST_F(VisionGpuAliasTest, ASecondRunOverwritesTheFirstRunsSlotImage)
 TEST_F(VisionGpuAliasTest, ThresholdAfterConfineRunsItsOwnShader)
 {
     constexpr uint32_t size = 64;
-    const BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F };
+    const AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } };
     const auto frame = wave_frame(size, 0.0F, 0.0F);
     ASSERT_NE(frame, nullptr);
 

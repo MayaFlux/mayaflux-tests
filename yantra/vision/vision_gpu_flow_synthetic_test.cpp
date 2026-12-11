@@ -7,7 +7,7 @@ MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta:
 
 namespace MayaFlux::Test::Vision {
 
-using Kinesis::Vision::BoundingBox;
+using Kinesis::AABB2D;
 using Kinesis::Vision::TrackResult;
 using Kinesis::Vision::VisionResult;
 using Kinesis::Vision::VisionSequence;
@@ -641,7 +641,7 @@ TEST_F(VisionGpuFlowHsvGateTest, HsvInputProducesTheSameMeanFlowAsGrayInTheRegio
     constexpr uint32_t size = 256;
     constexpr float dx = 2.0F;
     constexpr float dy = 1.0F;
-    const BoundingBox region { .x = 0.1F, .y = 0.1F, .w = 0.8F, .h = 0.8F };
+    const AABB2D region { .min = { 0.1F, 0.1F }, .max = { 0.1F + 0.8F, 0.1F + 0.8F } };
 
     const auto frame0 = wave_frame(size, 0.0F, 0.0F);
     const auto frame1 = wave_frame(size, dx, dy);
@@ -659,10 +659,10 @@ TEST_F(VisionGpuFlowHsvGateTest, HsvInputProducesTheSameMeanFlowAsGrayInTheRegio
             return std::nullopt;
         }
         const auto pixels = flow_download(result.flow);
-        const auto x0 = static_cast<uint32_t>(region.x * static_cast<float>(size));
-        const auto y0 = static_cast<uint32_t>(region.y * static_cast<float>(size));
-        const auto x1 = static_cast<uint32_t>((region.x + region.w) * static_cast<float>(size));
-        const auto y1 = static_cast<uint32_t>((region.y + region.h) * static_cast<float>(size));
+        const auto x0 = static_cast<uint32_t>(region.min.x * static_cast<float>(size));
+        const auto y0 = static_cast<uint32_t>(region.min.y * static_cast<float>(size));
+        const auto x1 = static_cast<uint32_t>((region.min.x + region.width()) * static_cast<float>(size));
+        const auto y1 = static_cast<uint32_t>((region.min.y + region.height()) * static_cast<float>(size));
         glm::vec2 sum { 0.0F, 0.0F };
         size_t count = 0;
         for (uint32_t y = y0; y < y1; ++y) {

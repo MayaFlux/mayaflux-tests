@@ -174,7 +174,7 @@ TEST_F(VisionImageOwnershipTest, AnExtractorReleasesItsRegionCropsWhenDestroyed)
     KV::VisionAnalysis analysis;
     analysis.assembly = Kinesis::Vision::make_vision_assembly();
     MayaFlux::Test::Vision::add_elements(*analysis.assembly,
-        std::vector<KV::BoundingBox> { { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F } }, {});
+        std::vector<Kinesis::AABB2D> { { .min = { 0.0F, 0.0F }, .max = { 1.0F, 1.0F } } }, {});
 
     ImageHandle first;
     ImageHandle second;

@@ -49,16 +49,11 @@ inline std::shared_ptr<const std::vector<Kinesis::Vision::TrackResult>> result_t
 
 /** @brief Add @p boxes and @p contours to @p assembly the way an analyzer does, the contours source even when it is empty. */
 inline void add_elements(Kakshya::MeshAssemblyContainer& assembly,
-    const std::vector<Kinesis::Vision::BoundingBox>& boxes,
+    const std::vector<Kinesis::AABB2D>& boxes,
     const std::vector<Kinesis::Vision::Contour>& contours = {},
     std::vector<Kakshya::SpatialAttribute> values = {})
 {
-    std::vector<Kinesis::AABB2D> rects;
-    rects.reserve(boxes.size());
-    for (const auto& box : boxes) {
-        rects.push_back(box.rect());
-    }
-    Kinesis::Vision::add_vision_boxes(assembly, rects, std::move(values));
+    Kinesis::Vision::add_vision_boxes(assembly, boxes, std::move(values));
     Kinesis::Vision::add_vision_contours(assembly, contours);
 }
 
@@ -189,13 +184,13 @@ inline void set_all_channels(std::vector<float>& pixels, uint32_t w, uint32_t x,
  * @brief size x size frame of a solid colour inside a normalised region and
  *        black outside it.
  */
-inline ImageHandle solid_region_frame(uint32_t size, const Kinesis::Vision::BoundingBox& region, glm::vec4 color)
+inline ImageHandle solid_region_frame(uint32_t size, const Kinesis::AABB2D& region, glm::vec4 color)
 {
     std::vector<float> pixels(static_cast<size_t>(size) * size * 4, 0.0F);
-    const auto x0 = static_cast<uint32_t>(region.x * static_cast<float>(size));
-    const auto y0 = static_cast<uint32_t>(region.y * static_cast<float>(size));
-    const auto x1 = static_cast<uint32_t>((region.x + region.w) * static_cast<float>(size));
-    const auto y1 = static_cast<uint32_t>((region.y + region.h) * static_cast<float>(size));
+    const auto x0 = static_cast<uint32_t>(region.min.x * static_cast<float>(size));
+    const auto y0 = static_cast<uint32_t>(region.min.y * static_cast<float>(size));
+    const auto x1 = static_cast<uint32_t>(region.max.x * static_cast<float>(size));
+    const auto y1 = static_cast<uint32_t>(region.max.y * static_cast<float>(size));
     for (uint32_t y = y0; y < y1 && y < size; ++y) {
         for (uint32_t x = x0; x < x1 && x < size; ++x) {
             const size_t idx = (static_cast<size_t>(y) * size + x) * 4;
@@ -450,19 +445,13 @@ inline DenseStats measure_dense(
  * @brief Pixel box of a normalised ConnectedComponents box, inclusive on both
  *        ends, as {x0, y0, x1, y1}.
  */
-inline std::array<uint32_t, 4> pixel_box(const Kinesis::Vision::BoundingBox& b, uint32_t w, uint32_t h)
-{
-    const auto x0 = static_cast<uint32_t>(std::round(b.x * static_cast<float>(w)));
-    const auto y0 = static_cast<uint32_t>(std::round(b.y * static_cast<float>(h)));
-    const auto x1 = x0 + static_cast<uint32_t>(std::round(b.w * static_cast<float>(w))) - 1U;
-    const auto y1 = y0 + static_cast<uint32_t>(std::round(b.h * static_cast<float>(h))) - 1U;
-    return { x0, y0, x1, y1 };
-}
-
-/** @brief As above, for a rectangle in normalised coordinates. */
 inline std::array<uint32_t, 4> pixel_box(const Kinesis::AABB2D& b, uint32_t w, uint32_t h)
 {
-    return pixel_box(Kinesis::Vision::BoundingBox { .x = b.min.x, .y = b.min.y, .w = b.width(), .h = b.height() }, w, h);
+    const auto x0 = static_cast<uint32_t>(std::round(b.min.x * static_cast<float>(w)));
+    const auto y0 = static_cast<uint32_t>(std::round(b.min.y * static_cast<float>(h)));
+    const auto x1 = x0 + static_cast<uint32_t>(std::round(b.width() * static_cast<float>(w))) - 1U;
+    const auto y1 = y0 + static_cast<uint32_t>(std::round(b.height() * static_cast<float>(h))) - 1U;
+    return { x0, y0, x1, y1 };
 }
 
 /**

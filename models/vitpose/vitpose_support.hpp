@@ -27,10 +27,10 @@ inline constexpr std::array<std::array<double, 4>, k_boxes> k_box_values { {
     { 0.55, 0.20, 0.50, 0.70 },
 } };
 
-inline Kinesis::Vision::BoundingBox box(size_t index)
+inline Kinesis::AABB2D box(size_t index)
 {
     const auto& v = k_box_values[index];
-    return { .x = static_cast<float>(v[0]), .y = static_cast<float>(v[1]), .w = static_cast<float>(v[2]), .h = static_cast<float>(v[3]) };
+    return { .min = { static_cast<float>(v[0]), static_cast<float>(v[1]) }, .max = { static_cast<float>(v[0]) + static_cast<float>(v[2]), static_cast<float>(v[1]) + static_cast<float>(v[3]) } };
 }
 
 inline bool present()

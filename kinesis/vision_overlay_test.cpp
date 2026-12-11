@@ -5,6 +5,7 @@
 #include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionOverlay.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
+#include "../support/pose_test_support.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -122,7 +123,7 @@ TEST(VisionOverlayTest, ATrackIsAnArrowAndACrossInTheColourOfWhetherItIsFollowed
     EXPECT_EQ(segments_in(*lines, k_red), 3U);
     EXPECT_EQ(segments_of(*lines), 6U);
 
-    analysis.track_objects = KV::TrackObjectsAnalysis { .centroid = { 0.3F, 0.3F }, .bounds = { .x = 0.1F, .y = 0.1F, .w = 0.5F, .h = 0.5F } };
+    analysis.track_objects = KV::TrackObjectsAnalysis { .centroid = { 0.3F, 0.3F }, .bounds = { .min = { 0.1F, 0.1F }, .max = { 0.1F + 0.5F, 0.1F + 0.5F } } };
     lines = KV::vision_overlay(analysis, k_frame);
     EXPECT_EQ(segments_in(*lines, k_white), 6U);
 }
@@ -148,7 +149,7 @@ TEST(VisionOverlayTest, AKeypointIsACrossThreePixelsEachWay)
     EXPECT_FLOAT_EQ(lines->vertices[1].position.x, 0.5F + 3.0F / 100.0F);
     EXPECT_FLOAT_EQ(lines->vertices[2].position.y, 0.5F - 3.0F / 50.0F);
 
-    analysis.detect_features = KV::DetectFeaturesAnalysis { .bounds = { .x = 0.1F, .y = 0.1F, .w = 0.2F, .h = 0.2F } };
+    analysis.detect_features = KV::DetectFeaturesAnalysis { .bounds = { .min = { 0.1F, 0.1F }, .max = { 0.1F + 0.2F, 0.1F + 0.2F } } };
     lines = KV::vision_overlay(analysis, k_frame);
     EXPECT_EQ(segments_in(*lines, k_white), 4U);
 }
@@ -156,13 +157,13 @@ TEST(VisionOverlayTest, AKeypointIsACrossThreePixelsEachWay)
 TEST(VisionOverlayTest, OnlyVisibleJointsAndTheBonesBetweenThemAreDrawn)
 {
     const auto analysis = analysis_of([](auto& assembly) {
-        KV::Pose pose { .id = 1 };
+        People::Pose pose { .id = 1 };
         for (size_t joint = 0; joint < KV::joint_count; ++joint) {
             pose.joints[joint] = { .position = { 0.05F * static_cast<float>(joint), 0.5F }, .confidence = 0.9F, .visible = false };
         }
         pose.joints[5].visible = true;
         pose.joints[6].visible = true;
-        KV::add_vision_poses(assembly, std::vector { pose });
+        KV::add_vision_poses(assembly, People::people_of({ pose }));
     });
     const auto lines = KV::vision_overlay(analysis, k_frame);
 

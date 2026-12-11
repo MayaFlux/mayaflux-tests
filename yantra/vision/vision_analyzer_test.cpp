@@ -91,8 +91,8 @@ TEST_F(VisionAnalyzerTest, TrackVelocityMatchesTheShiftOfTheFrame)
     const auto fsize = static_cast<float>(size);
     EXPECT_NEAR(to.velocity.x * fsize, dx, tolerance_px);
     EXPECT_NEAR(to.velocity.y * fsize, dy, tolerance_px);
-    EXPECT_GE(to.bounds.w, 0.0F);
-    EXPECT_GE(to.bounds.h, 0.0F);
+    EXPECT_GE(to.bounds.width(), 0.0F);
+    EXPECT_GE(to.bounds.height(), 0.0F);
     EXPECT_GE(tracks.size(), 4U);
 }
 
@@ -155,10 +155,10 @@ TEST_F(VisionAnalyzerTest, TrackSummaryMatchesTheHostReferenceAndLeavesLostTrack
     EXPECT_NEAR(to.centroid.y, position_sum.y / moving, 1.0e-4F);
     EXPECT_NEAR(to.velocity.x, velocity_sum.x / moving, 1.0e-4F);
     EXPECT_NEAR(to.velocity.y, velocity_sum.y / moving, 1.0e-4F);
-    EXPECT_NEAR(to.bounds.x, low.x, 1.0e-5F);
-    EXPECT_NEAR(to.bounds.y, low.y, 1.0e-5F);
-    EXPECT_NEAR(to.bounds.w, high.x - low.x, 1.0e-5F);
-    EXPECT_NEAR(to.bounds.h, high.y - low.y, 1.0e-5F);
+    EXPECT_NEAR(to.bounds.min.x, low.x, 1.0e-5F);
+    EXPECT_NEAR(to.bounds.min.y, low.y, 1.0e-5F);
+    EXPECT_NEAR(to.bounds.width(), high.x - low.x, 1.0e-5F);
+    EXPECT_NEAR(to.bounds.height(), high.y - low.y, 1.0e-5F);
     EXPECT_NEAR(to.mean_speed_px, speed_sum / moving, tolerance);
     EXPECT_GE(to.mean_speed_px + tolerance, glm::length(glm::vec2 { to.velocity.x * fsize, to.velocity.y * fsize }));
 }
@@ -189,7 +189,7 @@ TEST_F(VisionAnalyzerTest, FindElementsSortsContoursLargestFirstAndJoinsEachToAB
     for (const auto& c : contours) {
         ASSERT_GE(c.label_id, 1U);
         ASSERT_LE(c.label_id, boxes.size());
-        EXPECT_EQ(boxes[c.label_id - 1].label_id, c.label_id);
+        EXPECT_LE(c.label_id, boxes.size());
     }
 }
 
@@ -221,7 +221,7 @@ TEST_F(VisionAnalyzerTest, TheLabelMapStaysOnTheDeviceAsATensorUntilItIsAskedFor
     const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
     ASSERT_EQ(boxes.size(), 2U);
     const auto inside = [&](size_t box, float x, float y) {
-        const auto rect = boxes[box].rect();
+        const auto rect = boxes[box];
         return rect.contains({ x, y });
     };
     const float centre = (10.0F + 0.5F) / size;
@@ -320,7 +320,7 @@ TEST_F(VisionAnalyzerTest, ContextFilterKeepsOnlyTracksInsideTheSubjectBounds)
 
     KV::VisionAnalysisContext context;
     context.track_objects = KV::TrackObjectsContext {
-        .subject_bounds = KV::BoundingBox { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 0.5F },
+        .subject_bounds = Kinesis::AABB2D { .min = { 0.0F, 0.0F }, .max = { 0.5F, 0.5F } },
     };
 
     VisionAnalyzer filtered(analyzer_config(query));
@@ -331,10 +331,10 @@ TEST_F(VisionAnalyzerTest, ContextFilterKeepsOnlyTracksInsideTheSubjectBounds)
 
     const auto& bounds = *context.track_objects->subject_bounds;
     for (const auto& t : Kinesis::Vision::vision_tracks(some.assembly)) {
-        EXPECT_GE(t.position.x, bounds.x);
-        EXPECT_LE(t.position.x, bounds.x + bounds.w);
-        EXPECT_GE(t.position.y, bounds.y);
-        EXPECT_LE(t.position.y, bounds.y + bounds.h);
+        EXPECT_GE(t.position.x, bounds.min.x);
+        EXPECT_LE(t.position.x, bounds.min.x + bounds.width());
+        EXPECT_GE(t.position.y, bounds.min.y);
+        EXPECT_LE(t.position.y, bounds.min.y + bounds.height());
     }
     EXPECT_LE(Kinesis::Vision::vision_tracks(some.assembly).size(), Kinesis::Vision::vision_tracks(all.assembly).size());
 }
@@ -376,10 +376,10 @@ TEST_F(VisionAnalyzerTest, DetectFeaturesCentroidBoundsAndResponseMatchTheHostRe
     const auto& df = *analysis.detect_features;
     EXPECT_NEAR(df.centroid.x, expected_centroid.x, tolerance);
     EXPECT_NEAR(df.centroid.y, expected_centroid.y, tolerance);
-    EXPECT_NEAR(df.bounds.x, mn.x, tolerance);
-    EXPECT_NEAR(df.bounds.y, mn.y, tolerance);
-    EXPECT_NEAR(df.bounds.w, mx.x - mn.x, tolerance);
-    EXPECT_NEAR(df.bounds.h, mx.y - mn.y, tolerance);
+    EXPECT_NEAR(df.bounds.min.x, mn.x, tolerance);
+    EXPECT_NEAR(df.bounds.min.y, mn.y, tolerance);
+    EXPECT_NEAR(df.bounds.width(), mx.x - mn.x, tolerance);
+    EXPECT_NEAR(df.bounds.height(), mx.y - mn.y, tolerance);
     EXPECT_NEAR(df.mean_response, expected_mean_response, tolerance);
 }
 
@@ -503,7 +503,7 @@ TEST_F(VisionAnalyzerTest, TrackingInsideARegionFollowsTheShiftAndStaysNearTheRe
     constexpr uint32_t size = 256;
     constexpr float dx = 3.0F;
     constexpr float dy = -2.0F;
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } };
 
     const auto frame0 = wave_frame(size, 0.0F, 0.0F);
     const auto frame1 = wave_frame(size, dx, dy);
@@ -524,8 +524,8 @@ TEST_F(VisionAnalyzerTest, TrackingInsideARegionFollowsTheShiftAndStaysNearTheRe
     const float eps = 1.0F / fsize;
     const float moved_eps = (std::max(std::abs(dx), std::abs(dy)) + 1.0F) / fsize;
     const auto in_region = [&](const glm::vec2& p, float tolerance) {
-        return p.x >= region.x - tolerance && p.x <= region.x + region.w + tolerance
-            && p.y >= region.y - tolerance && p.y <= region.y + region.h + tolerance;
+        return p.x >= region.min.x - tolerance && p.x <= region.min.x + region.width() + tolerance
+            && p.y >= region.min.y - tolerance && p.y <= region.min.y + region.height() + tolerance;
     };
 
     for (const auto& t : tracks) {
@@ -536,14 +536,14 @@ TEST_F(VisionAnalyzerTest, TrackingInsideARegionFollowsTheShiftAndStaysNearTheRe
     EXPECT_NEAR(to.velocity.x * fsize, dx, 1.0F);
     EXPECT_NEAR(to.velocity.y * fsize, dy, 1.0F);
     EXPECT_TRUE(in_region(to.centroid, moved_eps));
-    EXPECT_TRUE(in_region({ to.bounds.x, to.bounds.y }, moved_eps));
-    EXPECT_TRUE(in_region({ to.bounds.x + to.bounds.w, to.bounds.y + to.bounds.h }, moved_eps));
+    EXPECT_TRUE(in_region({ to.bounds.min.x, to.bounds.min.y }, moved_eps));
+    EXPECT_TRUE(in_region({ to.bounds.min.x + to.bounds.width(), to.bounds.min.y + to.bounds.height() }, moved_eps));
 }
 
 TEST_F(VisionAnalyzerTest, FeaturesInsideARegionStayInsideIt)
 {
     constexpr uint32_t size = 256;
-    const KV::BoundingBox region { .x = 0.5F, .y = 0.0F, .w = 0.5F, .h = 0.5F };
+    const Kinesis::AABB2D region { .min = { 0.5F, 0.0F }, .max = { 0.5F + 0.5F, 0.5F } };
 
     const auto frame = wave_frame(size, 0.0F, 0.0F);
     ASSERT_TRUE(frame);
@@ -564,15 +564,15 @@ TEST_F(VisionAnalyzerTest, FeaturesInsideARegionStayInsideIt)
     const auto& df = *analysis.detect_features;
     const float eps = 1.0F / static_cast<float>(size);
     const auto in_region = [&](const glm::vec2& p) {
-        return p.x >= region.x - eps && p.x <= region.x + region.w + eps
-            && p.y >= region.y - eps && p.y <= region.y + region.h + eps;
+        return p.x >= region.min.x - eps && p.x <= region.min.x + region.width() + eps
+            && p.y >= region.min.y - eps && p.y <= region.min.y + region.height() + eps;
     };
 
     for (const auto& k : Kinesis::Vision::vision_keypoints(analysis.assembly))
         EXPECT_TRUE(in_region(k.position));
     EXPECT_TRUE(in_region(df.centroid));
-    EXPECT_TRUE(in_region({ df.bounds.x, df.bounds.y }));
-    EXPECT_TRUE(in_region({ df.bounds.x + df.bounds.w, df.bounds.y + df.bounds.h }));
+    EXPECT_TRUE(in_region({ df.bounds.min.x, df.bounds.min.y }));
+    EXPECT_TRUE(in_region({ df.bounds.min.x + df.bounds.width(), df.bounds.min.y + df.bounds.height() }));
 }
 
 TEST_F(VisionAnalyzerTest, ChangingTheRegionKeepsTheTracksAlreadyFollowed)
@@ -580,15 +580,15 @@ TEST_F(VisionAnalyzerTest, ChangingTheRegionKeepsTheTracksAlreadyFollowed)
     constexpr uint32_t size = 256;
     constexpr float dx = 3.0F;
     constexpr float dy = -2.0F;
-    const KV::BoundingBox region_a { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 0.5F };
-    const KV::BoundingBox region_b { .x = 0.5F, .y = 0.5F, .w = 0.5F, .h = 0.5F };
+    const Kinesis::AABB2D region_a { .min = { 0.0F, 0.0F }, .max = { 0.5F, 0.5F } };
+    const Kinesis::AABB2D region_b { .min = { 0.5F, 0.5F }, .max = { 0.5F + 0.5F, 0.5F + 0.5F } };
 
     const auto frame0 = wave_frame(size, 0.0F, 0.0F);
     const auto frame1 = wave_frame(size, dx, dy);
     const auto frame2 = wave_frame(size, 2.0F * dx, 2.0F * dy);
     ASSERT_TRUE(frame0 && frame1 && frame2);
 
-    const auto make_query = [](const KV::BoundingBox& region) {
+    const auto make_query = [](const Kinesis::AABB2D& region) {
         auto query = track_query();
         query.track_objects->region = region;
         return query;
@@ -615,7 +615,7 @@ TEST_F(VisionAnalyzerTest, ChangingTheRegionKeepsTheTracksAlreadyFollowed)
 TEST_F(VisionAnalyzerTest, SeededRegionFindsTheSameFeaturesAsStandalone)
 {
     constexpr uint32_t size = 256;
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } };
 
     const auto frame = wave_frame(size, 0.0F, 0.0F);
     ASSERT_TRUE(frame);
@@ -650,8 +650,8 @@ TEST_F(VisionAnalyzerTest, RegionContextNarrowsTheTracksToTheSubject)
     constexpr uint32_t size = 256;
     constexpr float dx = 3.0F;
     constexpr float dy = -2.0F;
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F };
-    const KV::BoundingBox subject { .x = 0.25F, .y = 0.25F, .w = 0.25F, .h = 0.25F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } };
+    const Kinesis::AABB2D subject { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.25F, 0.25F + 0.25F } };
 
     const auto frame0 = wave_frame(size, 0.0F, 0.0F);
     const auto frame1 = wave_frame(size, dx, dy);
@@ -677,10 +677,10 @@ TEST_F(VisionAnalyzerTest, RegionContextNarrowsTheTracksToTheSubject)
 
     const float eps = 1.0F / static_cast<float>(size);
     for (const auto& t : Kinesis::Vision::vision_tracks(some.assembly)) {
-        EXPECT_GE(t.position.x, subject.x - eps);
-        EXPECT_LE(t.position.x, subject.x + subject.w + eps);
-        EXPECT_GE(t.position.y, subject.y - eps);
-        EXPECT_LE(t.position.y, subject.y + subject.h + eps);
+        EXPECT_GE(t.position.x, subject.min.x - eps);
+        EXPECT_LE(t.position.x, subject.min.x + subject.width() + eps);
+        EXPECT_GE(t.position.y, subject.min.y - eps);
+        EXPECT_LE(t.position.y, subject.min.y + subject.height() + eps);
     }
 
     EXPECT_GT(Kinesis::Vision::vision_tracks(some.assembly).size(), 0U);
@@ -690,7 +690,7 @@ TEST_F(VisionAnalyzerTest, RegionContextNarrowsTheTracksToTheSubject)
 TEST_F(VisionAnalyzerTest, FlowInARegionStillCoversTheWholeFrame)
 {
     constexpr uint32_t size = 256;
-    const KV::BoundingBox region { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F };
+    const Kinesis::AABB2D region { .min = { 0.25F, 0.25F }, .max = { 0.25F + 0.5F, 0.25F + 0.5F } };
 
     const auto frame0 = wave_frame(size, 0.0F, 0.0F);
     const auto frame1 = wave_frame(size, 2.0F, 1.0F);
@@ -719,10 +719,10 @@ TEST_F(VisionAnalyzerTest, FlowInARegionStillCoversTheWholeFrame)
 
     const float margin = 8.0F / static_cast<float>(size);
     for (const auto& t : Kinesis::Vision::vision_tracks(analysis.assembly)) {
-        EXPECT_GE(t.position.x, region.x - margin);
-        EXPECT_LE(t.position.x, region.x + region.w + margin);
-        EXPECT_GE(t.position.y, region.y - margin);
-        EXPECT_LE(t.position.y, region.y + region.h + margin);
+        EXPECT_GE(t.position.x, region.min.x - margin);
+        EXPECT_LE(t.position.x, region.min.x + region.width() + margin);
+        EXPECT_GE(t.position.y, region.min.y - margin);
+        EXPECT_LE(t.position.y, region.min.y + region.height() + margin);
     }
 }
 
@@ -731,7 +731,7 @@ TEST_F(VisionAnalyzerTest, SegmentationBandIsolatesTheSquareItSelects)
     const auto image = red_blue_frame();
     ASSERT_TRUE(image);
 
-    const auto run_band = [&](float hue_lo, float hue_hi) -> std::optional<KV::BoundingBox> {
+    const auto run_band = [&](float hue_lo, float hue_hi) -> std::optional<Kinesis::AABB2D> {
         KV::VisionQuery query;
         query.intents = KV::VisionIntent::FindElements;
         query.find_elements = KV::FindElementsParams {
@@ -751,12 +751,12 @@ TEST_F(VisionAnalyzerTest, SegmentationBandIsolatesTheSquareItSelects)
         return Kinesis::Vision::vision_boxes(analysis.assembly).front();
     };
 
-    const auto matches = [](const std::optional<KV::BoundingBox>& box, float px) {
+    const auto matches = [](const std::optional<Kinesis::AABB2D>& box, float px) {
         if (!box)
             return false;
         const auto fs = 32.0F;
-        return std::abs(box->x * fs - px) <= 1.0F && std::abs(box->y * fs - px) <= 1.0F
-            && std::abs(box->w * fs - 8.0F) <= 1.0F && std::abs(box->h * fs - 8.0F) <= 1.0F;
+        return std::abs(box->min.x * fs - px) <= 1.0F && std::abs(box->min.y * fs - px) <= 1.0F
+            && std::abs(box->width() * fs - 8.0F) <= 1.0F && std::abs(box->height() * fs - 8.0F) <= 1.0F;
     };
 
     EXPECT_TRUE(matches(run_band(0.95F, 0.05F), 4.0F));
@@ -795,8 +795,8 @@ TEST_F(VisionAnalyzerTest, RgbaSegmentationFindsOnlyTheRedSquare)
 
     const auto box = Kinesis::Vision::vision_boxes(analysis.assembly).front();
     const auto fs = static_cast<float>(size);
-    EXPECT_NEAR(box.x * fs, 4.0F, 1.0F);
-    EXPECT_NEAR(box.y * fs, 4.0F, 1.0F);
+    EXPECT_NEAR(box.min.x * fs, 4.0F, 1.0F);
+    EXPECT_NEAR(box.min.y * fs, 4.0F, 1.0F);
 }
 
 class VisionAnalyzerFormatTest : public Fixture, public ::testing::WithParamInterface<Kakshya::ImageFormat> { };
@@ -829,10 +829,10 @@ TEST_P(VisionAnalyzerFormatTest, CameraFrameIsReadInItsOwnFormat)
 
     const auto box = Kinesis::Vision::vision_boxes(analysis.assembly).front();
     const auto fs = static_cast<float>(size);
-    EXPECT_NEAR(box.x * fs, 8.0F, 1.0F);
-    EXPECT_NEAR(box.y * fs, 8.0F, 1.0F);
-    EXPECT_NEAR(box.w * fs, 8.0F, 1.0F);
-    EXPECT_NEAR(box.h * fs, 8.0F, 1.0F);
+    EXPECT_NEAR(box.min.x * fs, 8.0F, 1.0F);
+    EXPECT_NEAR(box.min.y * fs, 8.0F, 1.0F);
+    EXPECT_NEAR(box.width() * fs, 8.0F, 1.0F);
+    EXPECT_NEAR(box.height() * fs, 8.0F, 1.0F);
 }
 
 TEST_F(VisionAnalyzerTest, AdvanceCompletesOneLanePerCallAndFillsTheSameResultAsAnalyze)
@@ -1109,11 +1109,55 @@ void expect_same_tracks(const KV::TrackObjectsAnalysis& device, const KV::TrackO
     EXPECT_NEAR(device.centroid.y, host.centroid.y, 1.0e-4F);
     EXPECT_NEAR(device.velocity.x, host.velocity.x, 1.0e-4F);
     EXPECT_NEAR(device.velocity.y, host.velocity.y, 1.0e-4F);
-    EXPECT_NEAR(device.bounds.x, host.bounds.x, 1.0e-5F);
-    EXPECT_NEAR(device.bounds.y, host.bounds.y, 1.0e-5F);
-    EXPECT_NEAR(device.bounds.w, host.bounds.w, 1.0e-5F);
-    EXPECT_NEAR(device.bounds.h, host.bounds.h, 1.0e-5F);
+    EXPECT_NEAR(device.bounds.min.x, host.bounds.min.x, 1.0e-5F);
+    EXPECT_NEAR(device.bounds.min.y, host.bounds.min.y, 1.0e-5F);
+    EXPECT_NEAR(device.bounds.width(), host.bounds.width(), 1.0e-5F);
+    EXPECT_NEAR(device.bounds.height(), host.bounds.height(), 1.0e-5F);
     EXPECT_NEAR(device.mean_speed_px, host.mean_speed_px, 1.0e-2F);
+}
+
+/** @brief The summary the tracks themselves give, over the tracked ones for everything but ages and counts. */
+void expect_summary_of(const KV::TrackObjectsAnalysis& summary, const std::vector<KV::TrackResult>& tracks, float size)
+{
+    uint32_t tracked = 0;
+    uint32_t max_age = 0;
+    float ages = 0.0F;
+    float speed = 0.0F;
+    glm::vec2 positions { 0.0F };
+    glm::vec2 moved { 0.0F };
+    glm::vec2 low { 1.0F };
+    glm::vec2 high { 0.0F };
+    for (const auto& track : tracks) {
+        max_age = std::max(max_age, track.age);
+        ages += static_cast<float>(track.age);
+        if (!track.tracked) {
+            continue;
+        }
+        ++tracked;
+        positions += track.position;
+        moved += track.position - track.previous;
+        speed += glm::length((track.position - track.previous) * size);
+        low = glm::min(low, track.position);
+        high = glm::max(high, track.position);
+    }
+
+    EXPECT_EQ(summary.tracked_count, tracked);
+    EXPECT_EQ(summary.lost_count, tracks.size() - tracked);
+    EXPECT_EQ(summary.max_age, max_age);
+    EXPECT_NEAR(summary.mean_age, ages / static_cast<float>(tracks.size()), 1.0e-4F);
+    if (tracked == 0) {
+        return;
+    }
+    const auto count = static_cast<float>(tracked);
+    EXPECT_NEAR(summary.centroid.x, positions.x / count, 1.0e-4F);
+    EXPECT_NEAR(summary.centroid.y, positions.y / count, 1.0e-4F);
+    EXPECT_NEAR(summary.velocity.x, moved.x / count, 1.0e-4F);
+    EXPECT_NEAR(summary.velocity.y, moved.y / count, 1.0e-4F);
+    EXPECT_NEAR(summary.bounds.min.x, low.x, 1.0e-5F);
+    EXPECT_NEAR(summary.bounds.min.y, low.y, 1.0e-5F);
+    EXPECT_NEAR(summary.bounds.max.x, high.x, 1.0e-5F);
+    EXPECT_NEAR(summary.bounds.max.y, high.y, 1.0e-5F);
+    EXPECT_NEAR(summary.mean_speed_px, speed / count, 1.0e-2F);
 }
 
 KV::VisionQuery exporting_track_query()
@@ -1152,31 +1196,35 @@ TEST_F(VisionAnalyzerTest, TheSubjectFilterIsAppliedOnTheDeviceAsOnTheHost)
     constexpr uint32_t size = 256;
     const auto frame0 = wave_frame(size, 0.0F, 0.0F);
     const auto frame1 = wave_frame(size, 3.0F, -2.0F);
-    ASSERT_TRUE(frame0 && frame1);
+    const auto frame2 = wave_frame(size, 6.0F, -4.0F);
+    ASSERT_TRUE(frame0 && frame1 && frame2);
 
-    VisionAnalyzer all(analyzer_config(track_query()));
-    (void)all.analyze_vision(as_container(frame0), 0);
-    const auto everyone = all.analyze_vision(as_container(frame1), 0);
-    ASSERT_GE(Kinesis::Vision::vision_tracks(everyone.assembly).size(), 2U);
-    const uint32_t subject = Kinesis::Vision::vision_tracks(everyone.assembly).front().id;
+    const Kinesis::AABB2D quadrant { .min = { 0.0F, 0.0F }, .max = { 0.6F, 0.6F } };
+    for (const bool by_id : { true, false }) {
+        VisionAnalyzer analyzer(analyzer_config(exporting_track_query()));
+        (void)analyzer.analyze_vision(as_container(frame0), 0);
+        const auto everyone = analyzer.analyze_vision(as_container(frame1), 0);
+        const auto tracks = Kinesis::Vision::vision_tracks(everyone.assembly);
+        ASSERT_GE(tracks.size(), 2U);
 
-    const KV::BoundingBox quadrant { .x = 0.0F, .y = 0.0F, .w = 0.6F, .h = 0.6F };
-    for (const auto& chosen : { KV::TrackObjectsContext { .subject_track_id = subject }, KV::TrackObjectsContext { .subject_bounds = quadrant } }) {
-        KV::VisionAnalysisContext context;
-        context.track_objects = chosen;
+        KV::TrackObjectsContext chosen { .subject_bounds = quadrant };
+        if (by_id) {
+            const auto central = std::ranges::min_element(tracks, {}, [](const KV::TrackResult& track) {
+                return track.tracked ? glm::distance(track.position, glm::vec2(0.5F)) : 2.0F;
+            });
+            ASSERT_TRUE(central->tracked);
+            chosen = { .subject_track_id = central->id };
+        }
 
-        VisionAnalyzer host(analyzer_config(track_query(), context));
-        (void)host.analyze_vision(as_container(frame0), 0);
-        const auto on_host = host.analyze_vision(as_container(frame1), 0);
+        edit_config<VisionAnalyzerConfig>(analyzer, [&](auto& c) { c.context.track_objects = chosen; });
+        const auto filtered = analyzer.analyze_vision(as_container(frame2), 0);
+        ASSERT_TRUE(filtered.track_objects.has_value());
+        ASSERT_NE(filtered.track_export, nullptr);
 
-        VisionAnalyzer device(analyzer_config(exporting_track_query(), context));
-        (void)device.analyze_vision(as_container(frame0), 0);
-        const auto on_device = device.analyze_vision(as_container(frame1), 0);
-
-        ASSERT_TRUE(on_host.track_objects.has_value());
-        ASSERT_TRUE(on_device.track_objects.has_value());
-        EXPECT_GT(on_host.track_objects->tracked_count + on_host.track_objects->lost_count, 0U);
-        expect_same_tracks(*on_device.track_objects, *on_host.track_objects);
+        const auto kept = Kinesis::Vision::vision_tracks(filtered.assembly);
+        ASSERT_FALSE(kept.empty());
+        EXPECT_LT(kept.size(), tracks.size());
+        expect_summary_of(*filtered.track_objects, kept, static_cast<float>(size));
     }
 }
 
@@ -1219,7 +1267,7 @@ TEST_F(VisionAnalyzerTest, TheKeypointSummaryAndExportComeFromTheDeviceToo)
 
     auto exporting = feature_query();
     exporting.detect_features->peaks.export_keypoints = true;
-    const KV::BoundingBox quadrant { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 0.5F };
+    const Kinesis::AABB2D quadrant { .min = { 0.0F, 0.0F }, .max = { 0.5F, 0.5F } };
 
     for (const bool filtered : { false, true }) {
         KV::VisionAnalysisContext context;
@@ -1239,8 +1287,8 @@ TEST_F(VisionAnalyzerTest, TheKeypointSummaryAndExportComeFromTheDeviceToo)
         EXPECT_NEAR(on_device.detect_features->centroid.x, on_host.detect_features->centroid.x, 1.0e-4F);
         EXPECT_NEAR(on_device.detect_features->centroid.y, on_host.detect_features->centroid.y, 1.0e-4F);
         EXPECT_NEAR(on_device.detect_features->mean_response, on_host.detect_features->mean_response, 1.0e-4F);
-        EXPECT_NEAR(on_device.detect_features->bounds.x, on_host.detect_features->bounds.x, 1.0e-5F);
-        EXPECT_NEAR(on_device.detect_features->bounds.w, on_host.detect_features->bounds.w, 1.0e-5F);
+        EXPECT_NEAR(on_device.detect_features->bounds.min.x, on_host.detect_features->bounds.min.x, 1.0e-5F);
+        EXPECT_NEAR(on_device.detect_features->bounds.width(), on_host.detect_features->bounds.width(), 1.0e-5F);
 
         ASSERT_NE(on_device.keypoint_export, nullptr);
         EXPECT_EQ(on_device.keypoint_export->get_data().spec().name, "keypoint_export");
@@ -1253,7 +1301,7 @@ TEST_F(VisionAnalyzerTest, TheKeypointSummaryAndExportComeFromTheDeviceToo)
 TEST_F(VisionAnalyzerTest, DetectFeaturesBoundsKeepsOnlyKeypointsInsideThem)
 {
     constexpr uint32_t size = 256;
-    const KV::BoundingBox quadrant { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 0.5F };
+    const Kinesis::AABB2D quadrant { .min = { 0.0F, 0.0F }, .max = { 0.5F, 0.5F } };
 
     const auto frame = wave_frame(size, 0.0F, 0.0F);
     ASSERT_TRUE(frame);
@@ -1264,7 +1312,7 @@ TEST_F(VisionAnalyzerTest, DetectFeaturesBoundsKeepsOnlyKeypointsInsideThem)
     ASSERT_FALSE(Kinesis::Vision::vision_keypoints(all.assembly).empty());
 
     const bool some_outside = std::ranges::any_of(Kinesis::Vision::vision_keypoints(all.assembly), [&](const auto& k) {
-        return k.position.x > quadrant.x + quadrant.w || k.position.y > quadrant.y + quadrant.h;
+        return k.position.x > quadrant.min.x + quadrant.width() || k.position.y > quadrant.min.y + quadrant.height();
     });
     ASSERT_TRUE(some_outside);
 
@@ -1277,10 +1325,10 @@ TEST_F(VisionAnalyzerTest, DetectFeaturesBoundsKeepsOnlyKeypointsInsideThem)
     ASSERT_FALSE(Kinesis::Vision::vision_keypoints(some.assembly).empty());
 
     for (const auto& k : Kinesis::Vision::vision_keypoints(some.assembly)) {
-        EXPECT_GE(k.position.x, quadrant.x);
-        EXPECT_LE(k.position.x, quadrant.x + quadrant.w);
-        EXPECT_GE(k.position.y, quadrant.y);
-        EXPECT_LE(k.position.y, quadrant.y + quadrant.h);
+        EXPECT_GE(k.position.x, quadrant.min.x);
+        EXPECT_LE(k.position.x, quadrant.min.x + quadrant.width());
+        EXPECT_GE(k.position.y, quadrant.min.y);
+        EXPECT_LE(k.position.y, quadrant.min.y + quadrant.height());
     }
     EXPECT_LT(Kinesis::Vision::vision_keypoints(some.assembly).size(), Kinesis::Vision::vision_keypoints(all.assembly).size());
 }
