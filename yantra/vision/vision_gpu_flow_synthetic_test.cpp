@@ -155,7 +155,7 @@ TEST_P(VisionGpuPersistenceTest, TracksPersistAcrossFramesWithUniqueIdsAndTheCap
             if (tracks && !tracks->empty()) {
                 structured_empty = false;
             }
-            last = VisionGpuExecutor::read_exported_tracks(result);
+            last = Kinesis::Vision::tracks_of(VisionGpuExecutor::read_exported_tracks(result));
         }
     }
 

@@ -171,6 +171,50 @@ TEST_F(VisionAnalyzerTest, FindElementsSortsContoursLargestFirstAndJoinsEachToAB
     }
 }
 
+TEST_F(VisionAnalyzerTest, TheLabelMapStaysOnTheDeviceAsATensorUntilItIsAskedFor)
+{
+    constexpr uint32_t size = 64;
+    const auto image = pattern_frame(size, [](uint32_t x, uint32_t y) {
+        const bool square = x >= 5 && x < 15 && y >= 5 && y < 15;
+        const bool elongated = x >= 20 && x < 50 && y >= 45 && y < 49;
+        return (square || elongated) ? glm::vec4 { 1.0F } : glm::vec4 { 0.0F };
+    });
+    ASSERT_TRUE(image);
+
+    KV::VisionQuery query;
+    query.intents = KV::VisionIntent::FindElements;
+    query.find_elements = KV::FindElementsParams { .components = { .export_label_buffer = true } };
+
+    VisionAnalyzer analyzer(analyzer_config(query));
+    const auto analysis = analyzer.analyze_vision(as_container(image), 0);
+
+    ASSERT_NE(analysis.label_map, nullptr);
+    EXPECT_TRUE(analysis.label_map->is_held());
+    const auto& labels = analysis.label_map->get_data();
+    EXPECT_EQ(labels.spec().name, "labels");
+    EXPECT_EQ(labels.spec().shape, (std::vector<uint64_t> { size, size }));
+    const auto values = labels.to_vector<uint32_t>();
+    ASSERT_TRUE(values.has_value());
+
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
+    ASSERT_EQ(boxes.size(), 2U);
+    const auto inside = [&](size_t box, float x, float y) {
+        const auto rect = boxes[box].rect();
+        return rect.contains({ x, y });
+    };
+    const float centre = (10.0F + 0.5F) / size;
+    const size_t square = inside(0, centre, centre) ? 0U : 1U;
+    EXPECT_EQ((*values)[10 * size + 10], square + 1U);
+    EXPECT_EQ((*values)[47 * size + 30], (1U - square) + 1U);
+    EXPECT_EQ((*values)[0], 0xFFFFFFFFU);
+
+    KV::VisionQuery plain;
+    plain.intents = KV::VisionIntent::FindElements;
+    plain.find_elements = KV::FindElementsParams {};
+    VisionAnalyzer without(analyzer_config(plain));
+    EXPECT_EQ(without.analyze_vision(as_container(image), 0).label_map, nullptr);
+}
+
 TEST_F(VisionAnalyzerTest, ShapeDescriptorsSeparateASquareFromAnElongatedBlob)
 {
     constexpr uint32_t size = 64;

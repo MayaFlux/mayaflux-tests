@@ -7,6 +7,7 @@
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/VadAnalyzer.hpp"
+#include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"
 #include "MayaFlux/Yantra/ComputeMatrix.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
 #include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
@@ -246,6 +247,46 @@ namespace {
 
         EXPECT_THROW((void)chain.take(&VisionAnalysis::classify, &Kinesis::Vision::ClassifyAnalysis::top),
             std::runtime_error);
+    }
+
+    TEST(ChainTakeTest, WhatAnExtractionTookIsDataToo)
+    {
+        Kinesis::Vision::FieldSample first { .mean = { 1.0F, 2.0F, 3.0F, 4.0F }, .min_val = { 0.0F, 0.0F, 0.0F, 0.0F }, .max_val = { 2.0F, 3.0F, 4.0F, 5.0F } };
+        Kinesis::Vision::FieldSample second { .mean = { 5.0F, 6.0F, 7.0F, 8.0F } };
+        Yantra::VisionExtraction extraction;
+        extraction.sample = first;
+        extraction.samples = std::vector { first, second };
+        extraction.points = std::vector<glm::vec4> { { 1.0F, 0.0F, 0.0F, 1.0F }, { 0.0F, 1.0F, 0.0F, 1.0F } };
+        extraction.element = 3;
+        DataIO input { std::vector<Kakshya::DataVariant> {} };
+        input.facets.set(extraction);
+        auto chain = std::make_shared<ComputeMatrix>()->with(input);
+        std::string failed;
+
+        const auto sample = chain.take(&Yantra::VisionExtraction::sample);
+        ASSERT_EQ(sample.get().size(), 1U);
+        Kinesis::Vision::FieldSample back;
+        ASSERT_TRUE(Kakshya::overlay_described(*sample.get().at(0), back, failed)) << failed;
+        EXPECT_EQ(back.mean, first.mean);
+        EXPECT_EQ(back.max_val, first.max_val);
+
+        const auto samples = chain.take(&Yantra::VisionExtraction::samples);
+        ASSERT_EQ(samples.get().size(), 2U);
+        ASSERT_TRUE(Kakshya::overlay_described(*samples.get().at(1), back, failed)) << failed;
+        EXPECT_EQ(back.mean, second.mean);
+
+        const auto points = chain.take(&Yantra::VisionExtraction::points);
+        ASSERT_EQ(points.get().size(), 2U);
+        EXPECT_EQ(points.get()[1], glm::vec4(0.0F, 1.0F, 0.0F, 1.0F));
+
+        const auto element = chain.take(&Yantra::VisionExtraction::element);
+        ASSERT_EQ(element.get().size(), 1U);
+        EXPECT_EQ(*element.get().at(0)->template get<uint64_t>("value"), 3U);
+
+        Yantra::VisionExtraction nothing;
+        DataIO empty { std::vector<Kakshya::DataVariant> {} };
+        empty.facets.set(nothing);
+        EXPECT_THROW((void)std::make_shared<ComputeMatrix>()->with(empty).take(&Yantra::VisionExtraction::samples), std::runtime_error);
     }
 
     TEST(ChainTakeTest, VisionSummariesAreRecordsWhoseBoxesAreDescribedToo)

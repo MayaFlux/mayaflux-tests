@@ -154,13 +154,11 @@ TEST_F(VisionGpuDenseLabelTest, LabelsStayExactAcrossAlternatingFramesOnOneExecu
         ASSERT_EQ(cc->count, target.size()) << "run " << run;
         ASSERT_EQ(cc->boxes.size(), target.size()) << "run " << run;
 
-        std::vector<bool> seen_ids(target.size() + 1, false);
+        std::set<PixelBox> seen;
         for (const auto& b : cc->boxes) {
-            ASSERT_GT(b.label_id, 0U) << "run " << run;
-            ASSERT_LE(b.label_id, target.size()) << "run " << run;
-            EXPECT_FALSE(seen_ids[b.label_id]) << "run " << run << " duplicate label " << b.label_id;
-            seen_ids[b.label_id] = true;
-            EXPECT_TRUE(matches_any(pixel_box(b, W, H), target)) << "run " << run;
+            const auto pixels = pixel_box(b, W, H);
+            EXPECT_TRUE(seen.insert(pixels).second) << "run " << run << " duplicate box";
+            EXPECT_TRUE(matches_any(pixels, target)) << "run " << run;
         }
     }
 }

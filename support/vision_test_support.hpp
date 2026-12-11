@@ -459,6 +459,12 @@ inline std::array<uint32_t, 4> pixel_box(const Kinesis::Vision::BoundingBox& b, 
     return { x0, y0, x1, y1 };
 }
 
+/** @brief As above, for a rectangle in normalised coordinates. */
+inline std::array<uint32_t, 4> pixel_box(const Kinesis::AABB2D& b, uint32_t w, uint32_t h)
+{
+    return pixel_box(Kinesis::Vision::BoundingBox { .x = b.min.x, .y = b.min.y, .w = b.width(), .h = b.height() }, w, h);
+}
+
 /**
  * @brief Pixel box spanned by a contour's normalised points, inclusive.
  */
