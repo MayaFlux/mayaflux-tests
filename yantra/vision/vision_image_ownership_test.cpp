@@ -3,6 +3,7 @@
 
 #include "../../support/vision_test_support.hpp"
 
+#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/Executors/TextureExecutionContext.hpp"
 #include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
 
@@ -161,8 +162,8 @@ TEST_F(VisionImageOwnershipTest, SteppedAnalysisKeepsWorkingAsTheFrameSizeChange
         ownership_loom().release_image(frame);
 
         ASSERT_TRUE(analysis.has_value()) << "size " << size;
-        ASSERT_TRUE(analysis->find_elements.has_value()) << "size " << size;
-        EXPECT_EQ(analysis->find_elements->boxes.size(), 1U) << "size " << size;
+        ASSERT_TRUE(analysis->assembly) << "size " << size;
+        EXPECT_EQ(Yantra::vision_boxes(analysis->assembly).size(), 1U) << "size " << size;
         EXPECT_TRUE(resident(analyzer.get_frame()));
     }
 }
@@ -171,7 +172,9 @@ TEST_F(VisionImageOwnershipTest, AnExtractorReleasesItsRegionCropsWhenDestroyed)
 {
     const auto frame = ownership_squares(64);
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F } } };
+    analysis.assembly = Yantra::make_vision_assembly();
+    Yantra::add_vision_elements(*analysis.assembly,
+        std::vector<KV::BoundingBox> { { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F } }, {});
 
     ImageHandle first;
     ImageHandle second;

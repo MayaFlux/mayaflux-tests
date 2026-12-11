@@ -4,6 +4,7 @@
 #include "../../support/vision_test_support.hpp"
 #include "vitpose_support.hpp"
 
+#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/Analyzers/PoseAnalyzer.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
 #include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
@@ -43,7 +44,7 @@ namespace {
 
     std::vector<KV::Pose> poses_of(const KV::VisionAnalysis& analysis)
     {
-        return analysis.pose ? analysis.pose->poses : std::vector<KV::Pose> {};
+        return Yantra::vision_poses(analysis.assembly);
     }
 
     void expect_same(const std::vector<KV::Pose>& a, const std::vector<KV::Pose>& b, float tolerance)
@@ -73,8 +74,8 @@ namespace {
         const auto analysis = analyzer.analyze_pose(frame());
         ASSERT_TRUE(analysis.pose);
         EXPECT_EQ(analysis.pose->frame_size, (glm::uvec2 { VitPose::k_frame_w, VitPose::k_frame_h }));
-        ASSERT_EQ(analysis.pose->poses.size(), 1U);
-        const auto& pose = analysis.pose->poses.front();
+        ASSERT_EQ(Yantra::vision_poses(analysis.assembly).size(), 1U);
+        const auto pose = Yantra::vision_poses(analysis.assembly).front();
         EXPECT_EQ(pose.id, 1U);
         EXPECT_FLOAT_EQ(pose.box.x, VitPose::box(0).x);
         EXPECT_FLOAT_EQ(pose.box.h, VitPose::box(0).h);
@@ -142,14 +143,15 @@ namespace {
         PoseAnalyzer analyzer(config);
         const auto analysis = analyzer.analyze_pose(frame());
         ASSERT_TRUE(analysis.pose);
-        EXPECT_TRUE(analysis.pose->poses.empty());
+        EXPECT_TRUE(Yantra::vision_poses(analysis.assembly).empty());
     }
 
     TEST_F(PoseAnalyzerGpuTest, ElementsAreUsedOnlyWhenAskedAndTheLargestFirst)
     {
         KV::VisionAnalysis found;
-        found.find_elements.emplace();
-        found.find_elements->boxes = { { .x = 0.7F, .y = 0.7F, .w = 0.1F, .h = 0.1F }, VitPose::box(0) };
+        found.assembly = Yantra::make_vision_assembly();
+        Yantra::add_vision_elements(*found.assembly,
+            std::vector<KV::BoundingBox> { { .x = 0.7F, .y = 0.7F, .w = 0.1F, .h = 0.1F }, VitPose::box(0) }, {});
 
         PoseAnalyzer ignoring;
         const auto searched = poses_of(ignoring.analyze_pose(frame(), found));
@@ -163,7 +165,7 @@ namespace {
         const auto analysis = taking.analyze_pose(frame(), found);
         ASSERT_EQ(poses_of(analysis).size(), 1U);
         EXPECT_FLOAT_EQ(poses_of(analysis)[0].box.x, VitPose::box(0).x);
-        EXPECT_EQ(analysis.find_elements->boxes.size(), 2U);
+        EXPECT_EQ(Yantra::vision_boxes(analysis.assembly).size(), 2U);
     }
 
     TEST_F(PoseAnalyzerGpuTest, ChainMergesWithTheAnalyzersFacetFromAContainer)
@@ -175,12 +177,12 @@ namespace {
 
         const std::shared_ptr<Kakshya::SignalSourceContainer> container = as_container(frame());
         const auto out = matrix->with(Yantra::ContainerIO { container, container })
-                             .then<Yantra::VisionAnalyzer>("analyze")
+                             .then<Yantra::VisionAnalyzer, std::shared_ptr<Kakshya::MeshAssemblyContainer>>("analyze")
                              .then<PoseAnalyzer>("pose")
                              .to_io();
         const auto* analysis = out.facets.get<KV::VisionAnalysis>();
         ASSERT_NE(analysis, nullptr);
-        EXPECT_TRUE(analysis->find_elements);
+        EXPECT_FALSE(Yantra::vision_boxes(analysis->assembly).empty());
         PoseAnalyzer direct(named(0));
         expect_same(poses_of(*analysis), poses_of(direct.analyze_pose(frame())), 0.005F);
     }
@@ -249,7 +251,7 @@ namespace {
         const auto stepped = analyzer.advance(frame());
         ASSERT_TRUE(stepped);
         ASSERT_TRUE(stepped->pose);
-        EXPECT_TRUE(stepped->pose->poses.empty());
+        EXPECT_TRUE(Yantra::vision_poses(stepped->assembly).empty());
         EXPECT_FALSE(analyzer.busy());
     }
 

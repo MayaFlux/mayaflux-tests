@@ -2,6 +2,7 @@
 #include "gtest/gtest.h"
 
 #include "MayaFlux/Yantra/Analyzers/PoseMotionAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
@@ -49,7 +50,9 @@ namespace {
     VisionAnalysis holding(std::vector<Pose> poses)
     {
         VisionAnalysis analysis;
-        analysis.pose = PoseAnalysis { .poses = std::move(poses), .frame_size = k_frame };
+        analysis.assembly = Yantra::make_vision_assembly();
+        Yantra::add_vision_poses(*analysis.assembly, poses);
+        analysis.pose = PoseAnalysis { .frame_size = k_frame };
         return analysis;
     }
 

@@ -5,6 +5,7 @@
 
 #include "../../support/vision_test_support.hpp"
 
+#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
 #include "MayaFlux/IO/Tensor/SafetensorsFormat.hpp"
 #include "MayaFlux/IO/Tensor/TorchFormat.hpp"
 #include "MayaFlux/Yantra/Executors/Vision/DinoV2Model.hpp"
@@ -304,10 +305,10 @@ TEST_F(DinoV2VisionLaneTest, AClassMaskOfEveryClassIsOneElementAcrossTheFrame)
 
     const auto analysis = analyzer.analyze_vision(lane_frame());
 
-    ASSERT_TRUE(analysis.find_elements.has_value());
-    ASSERT_EQ(analysis.find_elements->boxes.size(), 1U);
-    EXPECT_GT(analysis.find_elements->boxes[0].w, 0.95F);
-    EXPECT_GT(analysis.find_elements->boxes[0].h, 0.95F);
+    ASSERT_TRUE(analysis.assembly);
+    ASSERT_EQ(Yantra::vision_boxes(analysis.assembly).size(), 1U);
+    EXPECT_GT(Yantra::vision_boxes(analysis.assembly)[0].w, 0.95F);
+    EXPECT_GT(Yantra::vision_boxes(analysis.assembly)[0].h, 0.95F);
     ASSERT_NE(analysis.class_map, nullptr);
 }
 
@@ -320,9 +321,9 @@ TEST_F(DinoV2VisionLaneTest, AClassMaskOfNoClassIsEmptyWhetherTheIndexIsOutOfRan
 
     const auto analysis = analyzer.analyze_vision(lane_frame());
 
-    ASSERT_TRUE(analysis.find_elements.has_value());
-    EXPECT_TRUE(analysis.find_elements->boxes.empty());
-    EXPECT_TRUE(analysis.find_elements->contours.empty());
+    ASSERT_TRUE(analysis.assembly);
+    EXPECT_TRUE(Yantra::vision_boxes(analysis.assembly).empty());
+    EXPECT_TRUE(Yantra::vision_contours(analysis.assembly).empty());
 }
 
 TEST_F(DinoV2VisionLaneTest, TheClassMapNamesTheClassTheHeadScoresHighestOnMostOfThePatches)
@@ -380,9 +381,9 @@ TEST_F(DinoV2VisionLaneTest, AClassMaskRunsBesideAClassicalIntentAndTheModelStil
     const auto first = analyzer.analyze_vision(frame);
     const auto second = analyzer.analyze_vision(frame);
 
-    ASSERT_TRUE(first.find_elements.has_value());
-    ASSERT_TRUE(second.find_elements.has_value());
-    EXPECT_EQ(first.find_elements->boxes.size(), second.find_elements->boxes.size());
+    ASSERT_TRUE(first.assembly);
+    ASSERT_TRUE(second.assembly);
+    EXPECT_EQ(Yantra::vision_boxes(first.assembly).size(), Yantra::vision_boxes(second.assembly).size());
     EXPECT_NE(first.detect_edges, nullptr);
     ASSERT_TRUE(first.classify.has_value());
     ASSERT_TRUE(second.classify.has_value());
@@ -410,11 +411,13 @@ TEST_F(DinoV2VisionLaneTest, ElementsOfAClassMaskCarryTheirMostFrequentClassAndI
 
     const auto analysis = analyzer.analyze_vision(lane_frame());
 
-    ASSERT_TRUE(analysis.find_elements.has_value());
-    const auto& found = *analysis.find_elements;
-    ASSERT_EQ(found.boxes.size(), 1U);
-    ASSERT_EQ(found.class_ids.size(), found.boxes.size());
-    ASSERT_EQ(found.class_confidence.size(), found.boxes.size());
+    ASSERT_TRUE(analysis.assembly);
+    const auto boxes = Yantra::vision_boxes(analysis.assembly);
+    const auto class_ids = Yantra::vision_box_values<uint32_t>(analysis.assembly, "class_id");
+    const auto class_confidence = Yantra::vision_box_values<float>(analysis.assembly, "class_confidence");
+    ASSERT_EQ(boxes.size(), 1U);
+    ASSERT_EQ(class_ids.size(), boxes.size());
+    ASSERT_EQ(class_confidence.size(), boxes.size());
     ASSERT_NE(analysis.class_map, nullptr);
 
     const auto map = read_floats(analysis.class_map);
@@ -427,12 +430,12 @@ TEST_F(DinoV2VisionLaneTest, ElementsOfAClassMaskCarryTheirMostFrequentClassAndI
     }
     const auto leader = std::ranges::max_element(counts, [](const auto& a, const auto& b) { return a.second < b.second; });
     ASSERT_NE(leader, counts.end());
-    EXPECT_GT(counts[found.class_ids[0]], 0U);
+    EXPECT_GT(counts[class_ids[0]], 0U);
     if (leader->second * 10 > texels * 6)
-        EXPECT_EQ(found.class_ids[0], leader->first);
-    EXPECT_NEAR(found.class_confidence[0], probability / static_cast<double>(texels), 2.0e-2);
-    EXPECT_GT(found.class_confidence[0], 0.0F);
-    EXPECT_LE(found.class_confidence[0], 1.0F);
+        EXPECT_EQ(class_ids[0], leader->first);
+    EXPECT_NEAR(class_confidence[0], probability / static_cast<double>(texels), 2.0e-2);
+    EXPECT_GT(class_confidence[0], 0.0F);
+    EXPECT_LE(class_confidence[0], 1.0F);
 }
 
 TEST_F(DinoV2VisionLaneTest, AnElementsClassCanBePickedByLabelAndNoLabelPicksNothing)
@@ -442,9 +445,9 @@ TEST_F(DinoV2VisionLaneTest, AnElementsClassCanBePickedByLabelAndNoLabelPicksNot
     }
     VisionAnalyzer analyzer(lane_config(class_mask_query({})));
     const auto analysis = analyzer.analyze_vision(lane_frame());
-    ASSERT_TRUE(analysis.find_elements.has_value());
-    ASSERT_EQ(analysis.find_elements->class_ids.size(), 1U);
-    const uint32_t own = analysis.find_elements->class_ids[0];
+    ASSERT_TRUE(analysis.assembly);
+    ASSERT_EQ(Yantra::vision_box_values<uint32_t>(analysis.assembly, "class_id").size(), 1U);
+    const uint32_t own = Yantra::vision_box_values<uint32_t>(analysis.assembly, "class_id")[0];
 
     Yantra::VisionExtractor extractor;
     EXPECT_EQ(extractor.select_element(analysis, Yantra::ElementFocus { .criterion = Yantra::ElementCriterion::Label, .label = own }), 0U);
@@ -491,8 +494,8 @@ TEST_F(DinoV2VisionLaneTest, FramesOfAnotherShapeThroughOneAnalyzerEachGetTheirO
     EXPECT_EQ(first.class_map->get_height(), k_frame_size);
     EXPECT_EQ(other.class_map->get_width(), k_frame_size);
     EXPECT_EQ(other.class_map->get_height(), k_frame_size / 2);
-    ASSERT_TRUE(other.find_elements.has_value());
-    EXPECT_EQ(other.find_elements->class_ids.size(), other.find_elements->boxes.size());
+    ASSERT_TRUE(other.assembly);
+    EXPECT_EQ(Yantra::vision_box_values<uint32_t>(other.assembly, "class_id").size(), Yantra::vision_boxes(other.assembly).size());
     expect_same_embedding(*again.embed, embedding_values(*first.embed));
 }
 

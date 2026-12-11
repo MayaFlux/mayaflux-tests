@@ -2,6 +2,7 @@
 #include "../../support/test_metadata.hpp"
 
 #include "../../support/vision_test_support.hpp"
+#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"
 #include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
 
@@ -41,6 +42,48 @@ namespace {
         return VisionExtractorConfig { .method = mode };
     }
 
+    using Assembly = std::shared_ptr<Kakshya::MeshAssemblyContainer>;
+    using AssemblyIO = Yantra::Datum<Assembly>;
+    using Container = std::shared_ptr<Kakshya::SignalSourceContainer>;
+
+    Assembly elements_of(const std::vector<KV::BoundingBox>& boxes,
+        const std::vector<KV::Contour>& contours = {},
+        std::vector<Kakshya::SpatialAttribute> values = {})
+    {
+        auto assembly = Yantra::make_vision_assembly();
+        Yantra::add_vision_elements(*assembly, boxes, contours, std::move(values));
+        return assembly;
+    }
+
+    Assembly keypoints_of(const std::vector<KV::Keypoint>& keypoints)
+    {
+        auto assembly = Yantra::make_vision_assembly();
+        Yantra::add_vision_keypoints(*assembly, keypoints);
+        return assembly;
+    }
+
+    template <typename T>
+    Kakshya::SpatialAttribute per_box(std::string name, std::vector<T> values)
+    {
+        return { .name = std::move(name), .scope = Kakshya::SpatialScope::Uniform, .values = std::move(values) };
+    }
+
+    std::vector<Kakshya::SpatialAttribute> shape_values()
+    {
+        return {
+            per_box<float>("compactness", { 0.5F, 0.9F, 0.7F }),
+            per_box<float>("aspect_ratio", { 1.0F, 3.0F, 2.0F }),
+            per_box<float>("neighbor_distance_px", { 10.0F, 5.0F, 20.0F }),
+        };
+    }
+
+    AssemblyIO framed(const Container& container)
+    {
+        AssemblyIO input;
+        input.set_container(container);
+        return input;
+    }
+
     struct ThreeElementScene {
         ImageHandle frame;
         KV::VisionAnalysis analysis;
@@ -68,10 +111,10 @@ namespace {
             return glm::vec4 { 0.0F, 0.0F, 0.0F, 1.0F };
         });
 
-        KV::FindElementsAnalysis elements;
+        std::vector<KV::BoundingBox> boxes;
         for (size_t i = 0; i < rects.size(); ++i) {
             const auto fs = static_cast<float>(size);
-            elements.boxes.push_back({
+            boxes.push_back({
                 .x = static_cast<float>(rects[i][0]) / fs,
                 .y = static_cast<float>(rects[i][1]) / fs,
                 .w = static_cast<float>(rects[i][2] - rects[i][0]) / fs,
@@ -79,7 +122,7 @@ namespace {
                 .label_id = static_cast<uint32_t>(i + 1),
             });
         }
-        scene.analysis.find_elements = std::move(elements);
+        scene.analysis.assembly = elements_of(boxes);
         return scene;
     }
 
@@ -106,7 +149,7 @@ TEST_F(VisionExtractorTest, CropReturnsTheFocusedRegionAtItsCentre)
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+    analysis.assembly = elements_of({ region });
 
     VisionExtractor extractor;
     const auto cropped = extractor.crop(frame, analysis, out_size, out_size);
@@ -125,7 +168,7 @@ TEST_F(VisionExtractorTest, SampleReportsMeanMinAndMaxOfTheRegion)
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+    analysis.assembly = elements_of({ region });
 
     VisionExtractor extractor;
     const auto result = extractor.sample(frame, analysis, size, size);
@@ -158,7 +201,7 @@ TEST_F(VisionExtractorTest, PatchesHoldOneTilePerKeypointInOrder)
         keypoints.push_back({ .position = c, .response = 1.0F, .scale = 1.0F, .angle = 0.0F });
 
     KV::VisionAnalysis analysis;
-    analysis.detect_features = KV::DetectFeaturesAnalysis { .keypoints = keypoints };
+    analysis.assembly = keypoints_of(keypoints);
 
     VisionExtractor extractor;
     const auto atlas = extractor.patches(frame, analysis, patch, patch, size, size);
@@ -200,7 +243,7 @@ TEST_F(VisionExtractorTest, MaskKeepsOnlyTheTargetLabelsSilhouette)
     ASSERT_FALSE(contours->empty());
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .contours = *contours };
+    analysis.assembly = elements_of({}, *contours);
 
     VisionExtractor extractor;
     const auto masked = extractor.mask(executor, image, analysis, W, H);
@@ -265,13 +308,11 @@ TEST_F(VisionExtractorTest, SamplePointsReadsTheWindowUnderEachKeypoint)
     ASSERT_TRUE(scene.frame);
 
     KV::VisionAnalysis analysis;
-    analysis.detect_features = KV::DetectFeaturesAnalysis {
-        .keypoints = {
-            { .position = { 12.0F / 64.0F, 12.0F / 64.0F }, .response = 1.0F },
-            { .position = { 40.0F / 64.0F, 16.0F / 64.0F }, .response = 1.0F },
-            { .position = { 4.0F / 64.0F, 60.0F / 64.0F }, .response = 1.0F },
-        },
-    };
+    analysis.assembly = keypoints_of({
+        { .position = { 12.0F / 64.0F, 12.0F / 64.0F }, .response = 1.0F },
+        { .position = { 40.0F / 64.0F, 16.0F / 64.0F }, .response = 1.0F },
+        { .position = { 4.0F / 64.0F, 60.0F / 64.0F }, .response = 1.0F },
+    });
 
     VisionExtractor extractor;
     const auto means = extractor.sample_points(scene.frame, analysis, 1, 64, 64);
@@ -293,13 +334,13 @@ TEST_F(VisionExtractorTest, SilhouetteFillsTheOuterContourAndLeavesTheHoleEmpty)
         return std::vector<glm::vec2> { { lo, lo }, { hi, lo }, { hi, hi }, { lo, hi } };
     };
 
-    KV::FindElementsAnalysis elements;
-    elements.boxes.push_back({ .x = 0.1F, .y = 0.1F, .w = 0.8F, .h = 0.8F, .label_id = 1 });
-    elements.contours.push_back({ .points = square(0.2F, 0.8F), .area = 0.0F, .perimeter = 0.0F, .label_id = 1 });
-    elements.contours.push_back({ .points = square(0.4F, 0.6F), .area = 0.0F, .perimeter = 0.0F, .parent_label = 1, .label_id = 0 });
-
     KV::VisionAnalysis analysis;
-    analysis.find_elements = std::move(elements);
+    analysis.assembly = elements_of(
+        { { .x = 0.1F, .y = 0.1F, .w = 0.8F, .h = 0.8F, .label_id = 1 } },
+        {
+            { .points = square(0.2F, 0.8F), .area = 0.0F, .perimeter = 0.0F, .label_id = 1 },
+            { .points = square(0.4F, 0.6F), .area = 0.0F, .perimeter = 0.0F, .parent_label = 1, .label_id = 0 },
+        });
 
     VisionExtractor extractor;
     const auto tile = extractor.silhouettes(frame, analysis, size, size);
@@ -320,19 +361,18 @@ TEST_F(VisionExtractorTest, SelectElementRanksByEachCriterion)
     auto scene = make_three_element_scene();
     ASSERT_TRUE(scene.frame);
 
-    auto& elements = *scene.analysis.find_elements;
-    elements.boxes = {
-        { .x = 0.05F, .y = 0.05F, .w = 0.1F, .h = 0.1F, .label_id = 1 },
-        { .x = 0.4F, .y = 0.4F, .w = 0.2F, .h = 0.2F, .label_id = 2 },
-        { .x = 0.75F, .y = 0.8F, .w = 0.2F, .h = 0.2F, .label_id = 3 },
-    };
-    elements.contours = {
-        { .area = 0.1F, .perimeter = 0.0F, .label_id = 1 },
-        { .area = 0.3F, .perimeter = 0.0F, .label_id = 2 },
-        { .area = 0.2F, .perimeter = 0.0F, .label_id = 3 },
-    };
-    elements.shapes = { { 0.5F, 1.0F }, { 0.9F, 3.0F }, { 0.7F, 2.0F } };
-    elements.nearest_neighbor_distance_px = { 10.0F, 5.0F, 20.0F };
+    scene.analysis.assembly = elements_of(
+        {
+            { .x = 0.05F, .y = 0.05F, .w = 0.1F, .h = 0.1F, .label_id = 1 },
+            { .x = 0.4F, .y = 0.4F, .w = 0.2F, .h = 0.2F, .label_id = 2 },
+            { .x = 0.75F, .y = 0.8F, .w = 0.2F, .h = 0.2F, .label_id = 3 },
+        },
+        {
+            { .area = 0.1F, .perimeter = 0.0F, .label_id = 1 },
+            { .area = 0.3F, .perimeter = 0.0F, .label_id = 2 },
+            { .area = 0.2F, .perimeter = 0.0F, .label_id = 3 },
+        },
+        shape_values());
 
     VisionExtractor extractor;
     const auto pick = [&](Yantra::ElementCriterion criterion, bool largest, glm::vec2 point = { 0.5F, 0.5F }) {
@@ -353,14 +393,14 @@ TEST_F(VisionExtractorTest, FocusedCropFollowsTheRankingNotTheIndex)
     auto scene = make_three_element_scene();
     ASSERT_TRUE(scene.frame);
 
-    auto& elements = *scene.analysis.find_elements;
-    elements.contours = {
-        { .area = 0.1F, .perimeter = 0.0F, .label_id = 1 },
-        { .area = 0.3F, .perimeter = 0.0F, .label_id = 2 },
-        { .area = 0.2F, .perimeter = 0.0F, .label_id = 3 },
-    };
-    elements.shapes = { { 0.5F, 1.0F }, { 0.9F, 3.0F }, { 0.7F, 2.0F } };
-    elements.nearest_neighbor_distance_px = { 10.0F, 5.0F, 20.0F };
+    scene.analysis.assembly = elements_of(
+        Yantra::vision_boxes(scene.analysis.assembly),
+        {
+            { .area = 0.1F, .perimeter = 0.0F, .label_id = 1 },
+            { .area = 0.3F, .perimeter = 0.0F, .label_id = 2 },
+            { .area = 0.2F, .perimeter = 0.0F, .label_id = 3 },
+        },
+        shape_values());
 
     VisionExtractor extractor;
     edit_config<VisionExtractorConfig>(extractor, [](auto& c) {
@@ -480,15 +520,13 @@ TEST_F(VisionExtractorTest, AnnotateDrawsBoxesAndTrackArrowsInTheirColours)
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis analysis;
-    KV::FindElementsAnalysis elements;
-    elements.boxes.push_back({ .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F, .label_id = 1 });
-    analysis.find_elements = std::move(elements);
-
-    KV::TrackObjectsAnalysis tracks;
-    tracks.tracks.push_back({ .position = { 0.9F, 0.1F }, .tracked = true, .previous = { 0.1F, 0.1F } });
-    tracks.tracks.push_back({ .position = { 0.9F, 0.9F }, .tracked = false, .previous = { 0.1F, 0.9F } });
-    tracks.bounds = { .x = 0.0F, .y = 0.0F, .w = 0.0F, .h = 0.0F };
-    analysis.track_objects = tracks;
+    analysis.assembly = elements_of({ { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F, .label_id = 1 } });
+    Yantra::add_vision_tracks(*analysis.assembly,
+        std::vector<KV::TrackResult> {
+            { .position = { 0.9F, 0.1F }, .tracked = true, .previous = { 0.1F, 0.1F } },
+            { .position = { 0.9F, 0.9F }, .tracked = false, .previous = { 0.1F, 0.9F } },
+        });
+    analysis.track_objects = KV::TrackObjectsAnalysis { .bounds = { .x = 0.0F, .y = 0.0F, .w = 0.0F, .h = 0.0F } };
 
     VisionExtractor extractor;
     const auto overlay = extractor.annotate(frame, analysis, size, size);
@@ -519,10 +557,9 @@ TEST_F(VisionExtractorTest, OperationPathStoresTheCropInTheExtractionFacet)
     });
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+    analysis.assembly = elements_of({ region });
 
-    Yantra::ContainerIO input;
-    input.data = container;
+    auto input = framed(container);
     input.facets.set(analysis);
 
     const auto output = extractor.apply_operation(input);
@@ -539,8 +576,7 @@ TEST_F(VisionExtractorTest, OperationModesFillTheirOwnExtractionMembers)
 
     auto container = std::make_shared<Kakshya::TextureContainer>(scene.frame, Portal::Graphics::ImageFormat::RGBA32F);
 
-    Yantra::ContainerIO input;
-    input.data = container;
+    auto input = framed(container);
     input.facets.set(scene.analysis);
 
     VisionExtractor crops_extractor(extractor_config(VisionExtractMode::Crops));
@@ -631,7 +667,7 @@ TEST_F(VisionExtractorTest, CropFallsBackToTrackBoundsWhenTheElementIndexIsOutOf
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { box } };
+    analysis.assembly = elements_of({ box });
     analysis.track_objects = KV::TrackObjectsAnalysis { .bounds = track };
 
     VisionExtractor extractor;
@@ -651,6 +687,7 @@ TEST_F(VisionExtractorTest, PatchesReturnNothingWithoutKeypointsOrTracks)
     EXPECT_FALSE(extractor.patches(frame, KV::VisionAnalysis {}, 8, 8, 64, 64));
 
     KV::VisionAnalysis empty;
+    empty.assembly = keypoints_of({});
     empty.detect_features = KV::DetectFeaturesAnalysis {};
     EXPECT_FALSE(extractor.patches(frame, empty, 8, 8, 64, 64));
 }
@@ -664,7 +701,7 @@ TEST_F(VisionExtractorTest, SilhouettesReturnNothingWithoutElements)
     EXPECT_FALSE(extractor.silhouettes(frame, KV::VisionAnalysis {}, 32, 32));
 
     KV::VisionAnalysis empty;
-    empty.find_elements = KV::FindElementsAnalysis {};
+    empty.assembly = elements_of({});
     EXPECT_FALSE(extractor.silhouettes(frame, empty, 32, 32));
 }
 
@@ -674,9 +711,7 @@ TEST_F(VisionExtractorTest, SilhouetteReturnsNothingForAnOutOfRangeElementIndex)
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis {
-        .boxes = { { .x = 0.1F, .y = 0.1F, .w = 0.8F, .h = 0.8F, .label_id = 1 } },
-    };
+    analysis.assembly = elements_of({ { .x = 0.1F, .y = 0.1F, .w = 0.8F, .h = 0.8F, .label_id = 1 } });
 
     VisionExtractor extractor;
     edit_config<VisionExtractorConfig>(extractor, [](auto& c) { c.element_index = 5; });
@@ -695,10 +730,9 @@ TEST_F(VisionExtractorTest, MaskReturnsNothingWithoutALabelledContour)
     EXPECT_FALSE(extractor.mask(executor, image, KV::VisionAnalysis {}, W, H));
 
     KV::VisionAnalysis unlabelled;
-    unlabelled.find_elements = KV::FindElementsAnalysis {
-        .contours = { { .area = 0.2F, .perimeter = 0.0F, .label_id = 0 } },
-        .boxes = { { .x = 0.1F, .y = 0.1F, .w = 0.5F, .h = 0.5F, .label_id = 1 } },
-    };
+    unlabelled.assembly = elements_of(
+        { { .x = 0.1F, .y = 0.1F, .w = 0.5F, .h = 0.5F, .label_id = 1 } },
+        { { .area = 0.2F, .perimeter = 0.0F, .label_id = 0 } });
     EXPECT_FALSE(extractor.mask(executor, image, unlabelled, W, H));
 }
 
@@ -708,29 +742,27 @@ TEST_F(VisionExtractorTest, SelectElementReturnsNothingWithoutBoxes)
     EXPECT_FALSE(extractor.select_element(KV::VisionAnalysis {}, Yantra::ElementFocus {}).has_value());
 
     KV::VisionAnalysis empty;
-    empty.find_elements = KV::FindElementsAnalysis {};
+    empty.assembly = elements_of({});
     EXPECT_FALSE(extractor.select_element(empty, Yantra::ElementFocus {}).has_value());
 }
 
 TEST_F(VisionExtractorTest, LabelFocusPicksTheLargestElementOfThatClassAndNothingWhenNoElementHasIt)
 {
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis {
-        .contours = {
-            { .area = 0.05F, .perimeter = 0.0F, .label_id = 1 },
-            { .area = 0.30F, .perimeter = 0.0F, .label_id = 2 },
-            { .area = 0.12F, .perimeter = 0.0F, .label_id = 3 },
-            { .area = 0.40F, .perimeter = 0.0F, .label_id = 4 },
-        },
-        .boxes = {
-            { .x = 0.0F, .y = 0.0F, .w = 0.2F, .h = 0.2F, .label_id = 1 },
-            { .x = 0.3F, .y = 0.0F, .w = 0.2F, .h = 0.2F, .label_id = 2 },
-            { .x = 0.0F, .y = 0.5F, .w = 0.2F, .h = 0.2F, .label_id = 3 },
-            { .x = 0.5F, .y = 0.5F, .w = 0.2F, .h = 0.2F, .label_id = 4 },
-        },
-        .class_ids = { 7, 3, 7, 5 },
-        .class_confidence = { 0.9F, 0.8F, 0.7F, 0.6F },
+    const std::vector<KV::BoundingBox> boxes {
+        { .x = 0.0F, .y = 0.0F, .w = 0.2F, .h = 0.2F, .label_id = 1 },
+        { .x = 0.3F, .y = 0.0F, .w = 0.2F, .h = 0.2F, .label_id = 2 },
+        { .x = 0.0F, .y = 0.5F, .w = 0.2F, .h = 0.2F, .label_id = 3 },
+        { .x = 0.5F, .y = 0.5F, .w = 0.2F, .h = 0.2F, .label_id = 4 },
     };
+    const std::vector<KV::Contour> contours {
+        { .area = 0.05F, .perimeter = 0.0F, .label_id = 1 },
+        { .area = 0.30F, .perimeter = 0.0F, .label_id = 2 },
+        { .area = 0.12F, .perimeter = 0.0F, .label_id = 3 },
+        { .area = 0.40F, .perimeter = 0.0F, .label_id = 4 },
+    };
+    analysis.assembly = elements_of(boxes, contours,
+        { per_box<uint32_t>("class_id", { 7, 3, 7, 5 }), per_box<float>("class_confidence", { 0.9F, 0.8F, 0.7F, 0.6F }) });
     VisionExtractor extractor;
     const auto pick = [&](uint32_t label, bool largest) {
         return extractor.select_element(analysis, Yantra::ElementFocus { .criterion = Yantra::ElementCriterion::Label, .largest = largest, .label = label });
@@ -743,8 +775,7 @@ TEST_F(VisionExtractorTest, LabelFocusPicksTheLargestElementOfThatClassAndNothin
     EXPECT_FALSE(pick(9, true).has_value());
     EXPECT_FALSE(pick(0, true).has_value());
 
-    analysis.find_elements->class_ids.clear();
-    analysis.find_elements->class_confidence.clear();
+    analysis.assembly = elements_of(boxes, contours);
     EXPECT_FALSE(pick(7, true).has_value());
     EXPECT_EQ(extractor.select_element(analysis, Yantra::ElementFocus { .criterion = Yantra::ElementCriterion::Area }), 3U);
 }
@@ -762,11 +793,11 @@ TEST_F(VisionExtractorTest, SampleRegionsAndPointsAreEmptyWithoutRegionsOrPoints
 TEST_F(VisionExtractorTest, OperationWithoutAFrameOrContainerProducesNoExtraction)
 {
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { { .x = 0.1F, .y = 0.1F, .w = 0.5F, .h = 0.5F, .label_id = 1 } } };
+    analysis.assembly = elements_of({ { .x = 0.1F, .y = 0.1F, .w = 0.5F, .h = 0.5F, .label_id = 1 } });
 
     VisionExtractor extractor(extractor_config(VisionExtractMode::Crop));
 
-    Yantra::ContainerIO input;
+    AssemblyIO input;
     input.facets.set(analysis);
 
     const auto output = extractor.apply_operation(input);
@@ -780,7 +811,7 @@ TEST_F(VisionExtractorTest, OperationWithoutAnAnalysisFacetProducesNoExtraction)
 
     VisionExtractor extractor(extractor_config(VisionExtractMode::Crop));
 
-    Yantra::ContainerIO input(as_container(frame));
+    auto input = framed(as_container(frame));
 
     const auto output = extractor.apply_operation(input);
     EXPECT_EQ(output.facets.get<VisionExtraction>(), nullptr);
@@ -801,13 +832,11 @@ TEST_P(VisionExtractorFormatTest, OperationSamplesACameraFrameInItsOwnFormat)
     ASSERT_TRUE(camera);
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis {
-        .boxes = { { .x = 9.0F / 32.0F, .y = 9.0F / 32.0F, .w = 6.0F / 32.0F, .h = 6.0F / 32.0F, .label_id = 1 } },
-    };
+    analysis.assembly = elements_of({ { .x = 9.0F / 32.0F, .y = 9.0F / 32.0F, .w = 6.0F / 32.0F, .h = 6.0F / 32.0F, .label_id = 1 } });
 
     VisionExtractor extractor(extractor_config(VisionExtractMode::SampleRegions));
 
-    Yantra::ContainerIO input(camera);
+    auto input = framed(camera);
     input.facets.set(analysis);
 
     const auto output = extractor.apply_operation(input);
@@ -835,9 +864,9 @@ TEST_F(VisionExtractorTest, OperationWithAnImageFacetCropsTheSuppliedFrame)
     });
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+    analysis.assembly = elements_of({ region });
 
-    Yantra::ContainerIO input;
+    AssemblyIO input;
     input.facets.set(KV::vision_frame(), frame);
     input.facets.set(analysis);
 
@@ -868,10 +897,10 @@ TEST_F(VisionExtractorTest, OperationCropsTheStackLayerTheAnalysisNames)
     });
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+    analysis.assembly = elements_of({ region });
     analysis.layer = 1U;
 
-    Yantra::ContainerIO input(stack);
+    auto input = framed(stack);
     input.facets.set(analysis);
 
     const auto output = extractor.apply_operation(input);
@@ -888,7 +917,7 @@ TEST_F(VisionExtractorTest, AnImageModeAnswersItsImageAsHeldData)
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+    analysis.assembly = elements_of({ region });
     analysis.layer = 0U;
 
     VisionExtractor extractor(extractor_config(VisionExtractMode::Crop));
@@ -896,7 +925,7 @@ TEST_F(VisionExtractorTest, AnImageModeAnswersItsImageAsHeldData)
         c.output_width = 32;
         c.output_height = 32;
     });
-    Yantra::ContainerIO input(as_container(frame));
+    auto input = framed(as_container(frame));
     input.facets.set(analysis);
 
     const auto output = extractor.apply_operation(input);
@@ -916,7 +945,7 @@ TEST_F(VisionExtractorTest, AValueModePassesTheDataOn)
     const std::shared_ptr<Kakshya::SignalSourceContainer> container = as_container(scene.frame);
 
     VisionExtractor extractor(extractor_config(VisionExtractMode::SampleRegions));
-    Yantra::ContainerIO input(container, container);
+    auto input = framed(container);
     input.facets.set(scene.analysis);
 
     const auto output = extractor.apply_operation(input);
@@ -931,7 +960,7 @@ TEST_F(VisionExtractorTest, AnImageModeWithNothingToMakeLeavesNoFrameBehind)
     ASSERT_TRUE(frame);
 
     VisionExtractor extractor(extractor_config(VisionExtractMode::Crop));
-    Yantra::ContainerIO input(as_container(frame));
+    auto input = framed(as_container(frame));
     input.facets.set(KV::vision_frame(), frame);
     input.facets.set(KV::VisionAnalysis {});
 
@@ -948,7 +977,7 @@ TEST_F(VisionExtractorTest, TheNextOperationReadsWhatTheExtractorMadeAndNotTheFr
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis found;
-    found.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+    found.assembly = elements_of({ region });
 
     auto matrix = Yantra::Vision::VisionMatrix::create(
         { .intents = KV::VisionIntent::MeasureAppearance }, VisionExtractMode::Crop);
@@ -957,16 +986,16 @@ TEST_F(VisionExtractorTest, TheNextOperationReadsWhatTheExtractorMadeAndNotTheFr
         c.output_height = 32;
     });
 
-    Yantra::ContainerIO from_container(as_container(frame));
+    auto from_container = framed(as_container(frame));
     from_container.facets.set(found);
-    Yantra::ContainerIO from_facet;
+    AssemblyIO from_facet;
     from_facet.facets.set(KV::vision_frame(), frame);
     from_facet.facets.set(found);
 
     for (const auto& input : { from_container, from_facet }) {
         const auto output = matrix->with(input)
-                                .then<Yantra::VisionExtractor>("extract")
-                                .then<Yantra::VisionAnalyzer>("analyze")
+                                .then<Yantra::VisionExtractor, Container>("extract")
+                                .then<Yantra::VisionAnalyzer, Assembly>("analyze")
                                 .to_io();
         const auto* analysis = output.facets.get<KV::VisionAnalysis>();
         ASSERT_NE(analysis, nullptr);
@@ -983,7 +1012,7 @@ TEST_F(VisionExtractorTest, FedItsOwnImageAnExtractorDoesNotDrawOverIt)
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { whole } };
+    analysis.assembly = elements_of({ whole });
 
     VisionExtractor extractor(extractor_config(VisionExtractMode::Crop));
     edit_config<VisionExtractorConfig>(extractor, [](auto& c) {
@@ -991,15 +1020,17 @@ TEST_F(VisionExtractorTest, FedItsOwnImageAnExtractorDoesNotDrawOverIt)
         c.output_height = 32;
     });
 
-    Yantra::ContainerIO input(as_container(frame));
+    auto input = framed(as_container(frame));
     input.facets.set(analysis);
     auto first = extractor.apply_operation(input);
     const auto first_image = first.facets.get<VisionExtraction>()->image;
     ASSERT_TRUE(first_image);
 
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { left } };
-    first.facets.set(analysis);
-    const auto second = extractor.apply_operation(first);
+    analysis.assembly = elements_of({ left });
+    AssemblyIO fed;
+    fed.facets = first.facets;
+    fed.facets.set(analysis);
+    const auto second = extractor.apply_operation(fed);
     const auto second_image = second.facets.get<VisionExtraction>()->image;
     ASSERT_TRUE(second_image);
 
@@ -1015,7 +1046,7 @@ TEST_F(VisionExtractorTest, RepeatedImagesOfOneSizeKeepOneContainer)
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+    analysis.assembly = elements_of({ region });
 
     VisionExtractor extractor(extractor_config(VisionExtractMode::Crop));
     const auto sized = [&extractor](uint32_t side) {
@@ -1024,7 +1055,7 @@ TEST_F(VisionExtractorTest, RepeatedImagesOfOneSizeKeepOneContainer)
             c.output_height = side;
         });
     };
-    Yantra::ContainerIO input(as_container(frame));
+    auto input = framed(as_container(frame));
     input.facets.set(analysis);
 
     sized(16);
@@ -1045,7 +1076,7 @@ TEST_F(VisionExtractorTest, ACropWithoutASizeTakesTheRegionsPixels)
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+    analysis.assembly = elements_of({ region });
 
     VisionExtractor extractor;
     const auto both = extractor.crop(frame, analysis, 0, 0);
@@ -1074,7 +1105,7 @@ TEST_F(VisionExtractorTest, ACropWithoutASizeStaysWithinTheFrameAndNeedsAnArea)
     VisionExtractor extractor;
     const auto cropped = [&](const KV::BoundingBox& box) {
         KV::VisionAnalysis analysis;
-        analysis.find_elements = KV::FindElementsAnalysis { .boxes = { box } };
+        analysis.assembly = elements_of({ box });
         return extractor.crop(frame, analysis, 0, 0);
     };
 
@@ -1100,7 +1131,7 @@ TEST_F(VisionExtractorTest, ARegionThatChangesSizeKeepsOnlyItsLatestImage)
     VisionExtractor extractor;
     const auto cropped = [&](float side) {
         KV::VisionAnalysis analysis;
-        analysis.find_elements = KV::FindElementsAnalysis { .boxes = { { .x = 0.0F, .y = 0.0F, .w = side, .h = side } } };
+        analysis.assembly = elements_of({ { .x = 0.0F, .y = 0.0F, .w = side, .h = side } });
         return extractor.crop(frame, analysis, 0, 0);
     };
 
@@ -1127,9 +1158,9 @@ TEST_F(VisionExtractorTest, ACropWithoutASizeNeverDrawsIntoItsSource)
     ASSERT_TRUE(frame);
 
     KV::VisionAnalysis whole;
-    whole.find_elements = KV::FindElementsAnalysis { .boxes = { { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F } } };
+    whole.assembly = elements_of({ { .x = 0.0F, .y = 0.0F, .w = 1.0F, .h = 1.0F } });
     KV::VisionAnalysis half;
-    half.find_elements = KV::FindElementsAnalysis { .boxes = { left } };
+    half.assembly = elements_of({ left });
 
     VisionExtractor extractor;
     const auto first = extractor.crop(frame, whole, 0, 0);
@@ -1154,15 +1185,58 @@ TEST_F(VisionExtractorTest, TheDefaultCropOperationAnswersTheRegion)
     ASSERT_TRUE(frame);
 
     VisionExtractor extractor;
-    Yantra::ContainerIO input(as_container(frame));
+    auto input = framed(as_container(frame));
     KV::VisionAnalysis analysis;
-    analysis.find_elements = KV::FindElementsAnalysis { .boxes = { region } };
+    analysis.assembly = elements_of({ region });
     input.facets.set(analysis);
 
     const auto held = std::dynamic_pointer_cast<Kakshya::TextureContainer>(extractor.apply_operation(input).data);
     ASSERT_TRUE(held);
     EXPECT_EQ(held->get_width(), 64U);
     EXPECT_EQ(held->get_height(), 64U);
+}
+
+TEST_F(VisionExtractorTest, TheAssemblyGivenAsDataOutranksTheOneTheAnalysisRemembers)
+{
+    const KV::BoundingBox red_side { .x = 0.0F, .y = 0.0F, .w = 0.5F, .h = 1.0F };
+    const KV::BoundingBox black_side { .x = 0.5F, .y = 0.0F, .w = 0.5F, .h = 1.0F };
+    const auto frame = solid_region_frame(64, red_side, glm::vec4 { 1.0F, 0.0F, 0.0F, 1.0F });
+    ASSERT_TRUE(frame);
+
+    KV::VisionAnalysis stale;
+    stale.assembly = elements_of({ black_side });
+
+    VisionExtractor extractor(extractor_config(VisionExtractMode::SampleRegions));
+    auto input = framed(as_container(frame));
+    input.data = elements_of({ red_side });
+    input.facets.set(stale);
+
+    const auto output = extractor.apply_operation(input);
+    const auto* extraction = output.facets.get<VisionExtraction>();
+    ASSERT_NE(extraction, nullptr);
+    ASSERT_TRUE(extraction->samples);
+    ASSERT_EQ(extraction->samples->size(), 1U);
+    EXPECT_NEAR(extraction->samples->front().mean.r, 1.0F, 0.05F);
+
+    const auto* analysis = output.facets.get<KV::VisionAnalysis>();
+    ASSERT_NE(analysis, nullptr);
+    EXPECT_EQ(analysis->assembly, input.data);
+}
+
+TEST_F(VisionExtractorTest, AnAssemblyIsEnoughWithoutAnAnalysisFacet)
+{
+    const auto scene = make_three_element_scene();
+    ASSERT_TRUE(scene.frame);
+
+    VisionExtractor extractor(extractor_config(VisionExtractMode::SampleRegions));
+    auto input = framed(as_container(scene.frame));
+    input.data = scene.analysis.assembly;
+
+    const auto output = extractor.apply_operation(input);
+    const auto* extraction = output.facets.get<VisionExtraction>();
+    ASSERT_NE(extraction, nullptr);
+    ASSERT_TRUE(extraction->samples);
+    EXPECT_EQ(extraction->samples->size(), 3U);
 }
 
 } // namespace MayaFlux::Test::Vision

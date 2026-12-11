@@ -3,6 +3,7 @@
 
 #include "../../support/vision_test_support.hpp"
 
+#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -46,7 +47,9 @@ namespace {
     KV::VisionAnalysis holding(std::vector<KV::Pose> poses)
     {
         KV::VisionAnalysis analysis;
-        analysis.pose = KV::PoseAnalysis { .poses = std::move(poses), .frame_size = { k_size, k_size } };
+        analysis.assembly = Yantra::make_vision_assembly();
+        Yantra::add_vision_poses(*analysis.assembly, poses);
+        analysis.pose = KV::PoseAnalysis { .frame_size = { k_size, k_size } };
         return analysis;
     }
 
@@ -131,9 +134,10 @@ namespace {
         EXPECT_EQ(cropped->get_width(), 16U);
         EXPECT_TRUE(extractor.sample_points(white(), analysis, 1, k_size, k_size).empty());
 
-        auto with_keypoints = analysis;
+        auto with_keypoints = holding({ pose });
         with_keypoints.detect_features.emplace();
-        with_keypoints.detect_features->keypoints.push_back({ .position = { 0.5F, 0.5F }, .response = 1.0F });
+        Yantra::add_vision_keypoints(*with_keypoints.assembly,
+            std::vector<KV::Keypoint> { { .position = { 0.5F, 0.5F }, .response = 1.0F } });
         EXPECT_EQ(extractor.sample_points(white(), with_keypoints, 1, k_size, k_size).size(), 1U);
     }
 

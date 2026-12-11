@@ -6,6 +6,7 @@
 
 #include <random>
 
+#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::trackon_weights, ::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -45,7 +46,7 @@ namespace {
 
     std::vector<KV::TrackResult> tracks_of(const KV::VisionAnalysis& analysis)
     {
-        return analysis.track_objects ? analysis.track_objects->tracks : std::vector<KV::TrackResult> {};
+        return Yantra::vision_tracks(analysis.assembly);
     }
 
     /** A frame that shows nothing of the clip, as a camera may deliver before it settles. */
