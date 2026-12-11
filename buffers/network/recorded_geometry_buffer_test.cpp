@@ -55,7 +55,7 @@ namespace {
         auto frame = std::make_shared<SpatialData>();
         frame->topology = PrimitiveTopology::POINT_LIST;
         for (uint32_t i = 0; i < count; ++i) {
-            frame->positions.emplace_back(spread(rng), spread(rng), spread(rng));
+            frame->vertices.push_back({ .position = { spread(rng), spread(rng), spread(rng) } });
         }
         return frame;
     }
@@ -67,7 +67,7 @@ namespace {
         frame->vertex_counts_per_curve = counts;
         const auto total = std::accumulate(counts.begin(), counts.end(), 0);
         for (int i = 0; i < total; ++i) {
-            frame->positions.emplace_back(static_cast<float>(i) * 0.1F, 0.0F, 0.0F);
+            frame->vertices.push_back({ .position = { static_cast<float>(i) * 0.1F, 0.0F, 0.0F } });
         }
         return frame;
     }
@@ -75,8 +75,8 @@ namespace {
     std::vector<uint32_t> expected_counts(const SpatialData& frame, size_t kept)
     {
         std::vector<uint32_t> counts(64, 0U);
-        for (size_t i = 0; i < std::min(kept, frame.positions.size()); ++i) {
-            ++counts[cell_of(frame.positions[i])];
+        for (size_t i = 0; i < std::min(kept, std::views::transform(frame.vertices, &Kakshya::Vertex::position).size()); ++i) {
+            ++counts[cell_of(frame.vertices[i].position)];
         }
         return counts;
     }
@@ -204,7 +204,7 @@ namespace {
 
         const auto records = read_records(3);
         for (size_t i = 0; i < 3; ++i) {
-            EXPECT_EQ(records[i].position, frame->positions[i]) << "record " << i;
+            EXPECT_EQ(records[i].position, frame->vertices[i].position) << "record " << i;
             EXPECT_EQ(records[i].color, glm::vec4(0.5F, 0.25F, 0.125F, 1.0F)) << "record " << i;
             EXPECT_EQ(records[i].scalar, static_cast<float>(i + 1)) << "record " << i;
             EXPECT_EQ(records[i].normal, glm::vec3(0.0F, 0.0F, 1.0F)) << "record " << i;
@@ -223,7 +223,7 @@ namespace {
 
         const auto records = read_records(5);
         for (size_t i = 0; i < 5; ++i) {
-            EXPECT_EQ(records[i].position, second->positions[i]) << "record " << i;
+            EXPECT_EQ(records[i].position, second->vertices[i].position) << "record " << i;
         }
     }
 
@@ -237,7 +237,7 @@ namespace {
 
         const auto records = read_records(8);
         for (size_t i = 0; i < 8; ++i) {
-            EXPECT_EQ(records[i].position, frame->positions[i]) << "record " << i;
+            EXPECT_EQ(records[i].position, frame->vertices[i].position) << "record " << i;
         }
         const auto counts = read_field<uint32_t>("hash_cell_count");
         EXPECT_EQ(counts, expected_counts(*frame, 8));
@@ -355,8 +355,8 @@ namespace {
 
         const auto records = read_records(k_capacity);
         for (size_t i = 0; i < k_capacity; ++i) {
-            EXPECT_NEAR(records[i].position.x, frame->positions[i].x + 0.25F, 1e-5F) << "record " << i;
-            EXPECT_EQ(records[i].position.y, frame->positions[i].y) << "record " << i;
+            EXPECT_NEAR(records[i].position.x, frame->vertices[i].position.x + 0.25F, 1e-5F) << "record " << i;
+            EXPECT_EQ(records[i].position.y, frame->vertices[i].position.y) << "record " << i;
         }
     }
 
@@ -471,9 +471,9 @@ namespace {
         auto frame = std::make_shared<SpatialData>();
         frame->topology = topology;
         if (topology == PrimitiveTopology::POINT_LIST) {
-            frame->positions = { glm::vec3(0.0F) };
+            frame->vertices = { { .position = glm::vec3(0.0F) } };
         } else {
-            frame->positions = { { -0.75F, 0.0F, 0.0F }, { 0.75F, 0.0F, 0.0F } };
+            frame->vertices = { { .position = { -0.75F, 0.0F, 0.0F } }, { .position = { 0.75F, 0.0F, 0.0F } } };
             frame->vertex_counts_per_curve = { 2 };
         }
         frame->attributes.push_back({ .name = name, .scope = SpatialScope::Constant,

@@ -47,7 +47,7 @@ namespace {
     {
         Kakshya::SpatialData shot;
         shot.topology = PrimitiveTopology::POINT_LIST;
-        shot.positions = { glm::vec3(0.0F), glm::vec3(1.0F) };
+        shot.vertices = { { .position = glm::vec3(0.0F) }, { .position = glm::vec3(1.0F) } };
         return ResidentFrames<Kakshya::SpatialData>::create(
             *Kinesis::TimeSampling::uniform(1.0), std::vector<Kakshya::SpatialData> { shot, shot });
     }
@@ -70,12 +70,12 @@ namespace {
 
             Kakshya::SpatialData points;
             points.topology = PrimitiveTopology::POINT_LIST;
-            points.positions = { glm::vec3(0.0F), glm::vec3(1.0F), glm::vec3(2.0F) };
+            points.vertices = { { .position = glm::vec3(0.0F) }, { .position = glm::vec3(1.0F) }, { .position = glm::vec3(2.0F) } };
             dust = assembly->add_source({ .geometry = points, .name = "dust" });
 
             Kakshya::SpatialData curve;
             curve.topology = PrimitiveTopology::LINE_STRIP;
-            curve.positions = { glm::vec3(0.0F), glm::vec3(1.0F), glm::vec3(2.0F) };
+            curve.vertices = { { .position = glm::vec3(0.0F) }, { .position = glm::vec3(1.0F) }, { .position = glm::vec3(2.0F) } };
             curve.vertex_counts_per_curve = { 3 };
             rail = assembly->add_source({ .geometry = curve, .name = "rail" });
 
@@ -389,7 +389,7 @@ namespace {
     {
         Kakshya::SpatialData curve;
         curve.topology = PrimitiveTopology::LINE_STRIP;
-        curve.positions = { { 0.0F, 0.0F, 0.0F }, { 0.0F, 1.0F, 0.0F }, { 1.0F, 1.0F, 0.0F }, { 1.0F, 0.0F, 0.0F } };
+        curve.vertices = { { .position = { 0.0F, 0.0F, 0.0F } }, { .position = { 0.0F, 1.0F, 0.0F } }, { .position = { 1.0F, 1.0F, 0.0F } }, { .position = { 1.0F, 0.0F, 0.0F } } };
         curve.vertex_counts_per_curve = { 4 };
 
         const auto traced = Kakshya::trace_curves(curve,
@@ -397,12 +397,12 @@ namespace {
                 .periodic = false, .orders = {}, .knots = {} },
             4);
 
-        ASSERT_EQ(traced.positions.size(), 5U);
+        ASSERT_EQ(std::views::transform(traced.vertices, &Kakshya::Vertex::position).size(), 5U);
         EXPECT_EQ(traced.vertex_counts_per_curve, std::vector<int32_t> { 5 });
-        EXPECT_EQ(traced.positions.front(), curve.positions.front());
-        EXPECT_EQ(traced.positions.back(), curve.positions.back());
-        EXPECT_NEAR(traced.positions[2].x, 0.5F, 1e-6F);
-        EXPECT_NEAR(traced.positions[2].y, 0.75F, 1e-6F);
+        EXPECT_EQ(traced.vertices.front().position, curve.vertices.front().position);
+        EXPECT_EQ(traced.vertices.back().position, curve.vertices.back().position);
+        EXPECT_NEAR(traced.vertices[2].position.x, 0.5F, 1e-6F);
+        EXPECT_NEAR(traced.vertices[2].position.y, 0.75F, 1e-6F);
     }
 
     TEST(MeshRefinementDisplacementTest, ADisplacedMeshIsSplitAndKeepsItsShape)
@@ -483,7 +483,7 @@ namespace {
     TEST(MeshAssemblyCurveTest, ALinearCurveKeepsItsPoints)
     {
         Kakshya::SpatialData curve;
-        curve.positions = { glm::vec3(0.0F), glm::vec3(1.0F) };
+        curve.vertices = { { .position = glm::vec3(0.0F) }, { .position = glm::vec3(1.0F) } };
         curve.vertex_counts_per_curve = { 2 };
 
         const auto traced = Kakshya::trace_curves(curve,
@@ -491,7 +491,7 @@ namespace {
                 .periodic = false, .orders = {}, .knots = {} },
             4);
 
-        EXPECT_EQ(traced.positions, curve.positions);
+        EXPECT_TRUE(std::ranges::equal(traced.vertices, curve.vertices, {}, &Kakshya::Vertex::position, &Kakshya::Vertex::position));
     }
 
 }

@@ -325,14 +325,14 @@ TEST_F(AlembicModelWriterTest, PointsAndCurvesKeepWidthsAndForm)
     auto assembly = std::make_shared<MeshAssemblyContainer>();
     Kakshya::SpatialData points;
     points.topology = Portal::Graphics::PrimitiveTopology::POINT_LIST;
-    points.positions = { glm::vec3(0.0F), glm::vec3(1.0F) };
+    points.vertices = { { .position = glm::vec3(0.0F) }, { .position = glm::vec3(1.0F) } };
     points.ids = { 7, 9 };
     points.attributes = { { .name = "width", .scope = Kakshya::SpatialScope::Varying, .values = std::vector<float> { 0.1F, 0.2F } } };
     const auto dots = assembly->add_source(source_of(points, "dots"));
 
     Kakshya::SpatialData curve;
     curve.topology = Portal::Graphics::PrimitiveTopology::LINE_STRIP;
-    curve.positions = { glm::vec3(0, 0, 0), glm::vec3(1, 1, 0), glm::vec3(2, 1, 0), glm::vec3(3, 0, 0) };
+    curve.vertices = { { .position = glm::vec3(0, 0, 0) }, { .position = glm::vec3(1, 1, 0) }, { .position = glm::vec3(2, 1, 0) }, { .position = glm::vec3(3, 0, 0) } };
     curve.vertex_counts_per_curve = { 4 };
     auto bezier = source_of(curve, "arc");
     bezier.facets.set(Kakshya::MeshAssemblyCurveForm {
@@ -355,6 +355,53 @@ TEST_F(AlembicModelWriterTest, PointsAndCurvesKeepWidthsAndForm)
     ASSERT_NE(form, nullptr);
     EXPECT_EQ(form->type, Kakshya::MeshAssemblyCurveType::Cubic);
     EXPECT_EQ(form->basis, Kakshya::MeshAssemblyCurveBasis::Bezier);
+}
+
+TEST_F(AlembicModelWriterTest, CurvesWithoutCountsWriteOnlyTheirVertexPositions)
+{
+    const auto frame_of = [](Portal::Graphics::PrimitiveTopology topology, size_t count) {
+        Kakshya::SpatialData data;
+        data.topology = topology;
+        for (size_t i = 0; i < count; ++i) {
+            const auto f = static_cast<float>(i);
+            data.vertices.push_back({ .position = { f, f + 0.25F, f + 0.5F },
+                .color = { 90.0F, 91.0F, 92.0F, 93.0F },
+                .scalar = 94.0F,
+                .uv = { 95.0F, 96.0F },
+                .normal = { 97.0F, 98.0F, 99.0F },
+                .tangent = { 100.0F, 101.0F, 102.0F, 103.0F },
+                .group = 104 });
+        }
+        return data;
+    };
+    const auto positions_of = [](const Kakshya::SpatialData& data) {
+        return data.vertices | std::views::transform(&Kakshya::Vertex::position) | std::ranges::to<std::vector>();
+    };
+
+    auto lines = frame_of(Portal::Graphics::PrimitiveTopology::LINE_LIST, 4);
+    lines.attributes = { { .name = "heat", .scope = Kakshya::SpatialScope::Varying, .values = std::vector<float> { 1.0F, 2.0F, 3.0F, 4.0F } } };
+    const auto strip = frame_of(Portal::Graphics::PrimitiveTopology::LINE_STRIP, 3);
+
+    auto assembly = std::make_shared<MeshAssemblyContainer>();
+    const auto first = assembly->add_source(source_of(lines, "lines"));
+    const auto second = assembly->add_source(source_of(strip, "strip"));
+    ASSERT_TRUE(assembly->add_placement({ .name = "lines", .source = first }));
+    ASSERT_TRUE(assembly->add_placement({ .name = "strip", .source = second }));
+
+    const auto read = round_trip(assembly);
+    ASSERT_NE(read, nullptr);
+
+    const auto* read_lines = read->spatial(*read->placement(0)->source);
+    ASSERT_NE(read_lines, nullptr);
+    EXPECT_EQ(read_lines->vertex_counts_per_curve, (std::vector<int32_t> { 2, 2 }));
+    EXPECT_EQ(positions_of(*read_lines), positions_of(lines));
+    ASSERT_EQ(read_lines->attributes.size(), 1U);
+    EXPECT_EQ(std::get<std::vector<float>>(read_lines->attributes[0].values), (std::vector<float> { 1.0F, 2.0F, 3.0F, 4.0F }));
+
+    const auto* read_strip = read->spatial(*read->placement(1)->source);
+    ASSERT_NE(read_strip, nullptr);
+    EXPECT_EQ(read_strip->vertex_counts_per_curve, (std::vector<int32_t> { 3 }));
+    EXPECT_EQ(positions_of(*read_strip), positions_of(strip));
 }
 
 TEST_F(AlembicModelWriterTest, ASharedSourceIsWrittenOnceAndInstanced)

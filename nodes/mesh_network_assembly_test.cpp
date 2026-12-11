@@ -118,7 +118,7 @@ TEST(MeshNetworkAssemblyTest, ARowShowingPointsIsAJointBecauseAMeshNodeCannotHol
     std::shared_ptr<MeshAssemblyContainer> assembly = std::make_shared<MeshAssemblyContainer>();
     Kakshya::SpatialData cloud;
     cloud.topology = Portal::Graphics::PrimitiveTopology::POINT_LIST;
-    cloud.positions = { { 0.0F, 0.0F, 0.0F }, { 1.0F, 0.0F, 0.0F } };
+    cloud.vertices = { { .position = { 0.0F, 0.0F, 0.0F } }, { .position = { 1.0F, 0.0F, 0.0F } } };
     const auto source = assembly->add_source({ .geometry = cloud, .name = "cloud" });
     std::ignore = assembly->add_placement({ .name = "cloud", .source = source, .local = shifted(2.0F) });
 

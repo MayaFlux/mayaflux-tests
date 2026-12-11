@@ -12,6 +12,7 @@
 #include "MayaFlux/IO/Model/ModelExport.hpp"
 #include "MayaFlux/IO/Model/ModelReader.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
 #include "MayaFlux/Nodes/Network/MeshNetwork.hpp"
 
@@ -591,6 +592,79 @@ namespace {
         const auto loaded = reader.load(path);
         ASSERT_EQ(loaded.size(), 1U);
         EXPECT_EQ(triangles_in(loaded), 12U);
+    }
+
+    TEST_F(ModelFileTest, ObjKeepsPointsAndLineSegmentsAtTheirVertexPositions)
+    {
+        using Portal::Graphics::PrimitiveTopology;
+        const auto frame_of = [](PrimitiveTopology topology, float first, size_t count) {
+            Kakshya::SpatialData data;
+            data.topology = topology;
+            for (size_t i = 0; i < count; ++i) {
+                data.vertices.push_back({ .position = { first + static_cast<float>(i), 0.5F, 0.25F },
+                    .color = { 90.0F, 91.0F, 92.0F, 93.0F },
+                    .scalar = 94.0F,
+                    .uv = { 95.0F, 96.0F },
+                    .normal = { 97.0F, 98.0F, 99.0F },
+                    .tangent = { 100.0F, 101.0F, 102.0F, 103.0F },
+                    .group = 104 });
+            }
+            return data;
+        };
+
+        const auto dots = frame_of(PrimitiveTopology::POINT_LIST, 0.0F, 3);
+        auto edges = frame_of(PrimitiveTopology::LINE_LIST, 10.0F, 4);
+        edges.vertex_counts_per_curve = { 2, 2 };
+        auto strands = frame_of(PrimitiveTopology::LINE_STRIP, 20.0F, 5);
+        strands.vertex_counts_per_curve = { 3, 2 };
+
+        auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
+        const auto place = [&assembly](const Kakshya::SpatialData& data, const std::string& name) {
+            const auto source = assembly->add_source({ .geometry = data, .name = name });
+            return assembly->add_placement({ .name = name, .source = source }).has_value();
+        };
+        ASSERT_TRUE(place(dots, "dots"));
+        ASSERT_TRUE(place(edges, "edges"));
+        ASSERT_TRUE(place(strands, "strands"));
+
+        const auto path = path_in_cwd("strokes.obj");
+        IO::AssimpModelWriter writer;
+        ASSERT_TRUE(writer.write(path, std::shared_ptr<const Kakshya::MeshAssemblyContainer>(assembly)))
+            << writer.get_last_error();
+
+        IO::ModelReader reader;
+        ASSERT_TRUE(reader.open(path)) << reader.get_last_error();
+        const auto read = reader.create_mesh_assembly();
+        ASSERT_NE(read, nullptr);
+
+        std::vector<float> points;
+        std::vector<std::pair<float, float>> segments;
+        for (size_t i = 0; i < read->get_data().sources.size(); ++i) {
+            const auto* spatial = read->spatial(i);
+            ASSERT_NE(spatial, nullptr);
+            for (const auto& vertex : spatial->vertices) {
+                EXPECT_EQ(vertex.position.y, 0.5F);
+                EXPECT_EQ(vertex.position.z, 0.25F);
+            }
+            if (spatial->topology == PrimitiveTopology::POINT_LIST) {
+                for (const auto& vertex : spatial->vertices) {
+                    points.push_back(vertex.position.x);
+                }
+                continue;
+            }
+            ASSERT_EQ(spatial->vertices.size() % 2, 0U);
+            for (size_t v = 0; v < spatial->vertices.size(); v += 2) {
+                const auto [low, high] = std::minmax(spatial->vertices[v].position.x, spatial->vertices[v + 1].position.x);
+                segments.emplace_back(low, high);
+            }
+        }
+        std::ranges::sort(points);
+        std::ranges::sort(segments);
+
+        EXPECT_EQ(points, (std::vector<float> { 0.0F, 1.0F, 2.0F }));
+        EXPECT_EQ(segments,
+            (std::vector<std::pair<float, float>> {
+                { 10.0F, 11.0F }, { 12.0F, 13.0F }, { 20.0F, 21.0F }, { 21.0F, 22.0F }, { 23.0F, 24.0F } }));
     }
 
     TEST_F(ModelFileTest, EmptyMeshListIsRejected)

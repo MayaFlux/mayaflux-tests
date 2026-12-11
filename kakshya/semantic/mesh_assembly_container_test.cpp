@@ -251,7 +251,7 @@ TEST(MeshAssemblyContainerTest, TheMeshAndSpatialAccessorsReportWhatASourceIs)
     const auto mesh_index = assembly.add_source(mesh_source("mesh"));
     const auto points_index = assembly.add_source(MeshAssemblySource {
         .geometry = SpatialData { .topology = Portal::Graphics::PrimitiveTopology::POINT_LIST,
-            .positions = { { 0.0F, 0.0F, 0.0F } } },
+            .vertices = { { .position = { 0.0F, 0.0F, 0.0F } } } },
         .name = "points" });
 
     EXPECT_NE(assembly.mesh(mesh_index), nullptr);

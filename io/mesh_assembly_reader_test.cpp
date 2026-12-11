@@ -712,10 +712,10 @@ TEST_F(MeshAssemblyModelTest, LinesAndPointsBecomeSpatialSources)
         const auto* spatial = assembly->spatial(i);
         ASSERT_NE(spatial, nullptr);
         if (spatial->topology == Portal::Graphics::PrimitiveTopology::POINT_LIST) {
-            points += spatial->positions.size();
+            points += std::views::transform(spatial->vertices, &Kakshya::Vertex::position).size();
         } else {
             EXPECT_EQ(spatial->topology, Portal::Graphics::PrimitiveTopology::LINE_LIST);
-            segment_corners += spatial->positions.size();
+            segment_corners += std::views::transform(spatial->vertices, &Kakshya::Vertex::position).size();
         }
     }
     EXPECT_EQ(points, 1U);

@@ -146,7 +146,7 @@ namespace {
             4, Portal::Graphics::PrimitiveTopology::POINT_LIST, Kinesis::SamplerBounds {});
         auto frame = std::make_shared<Kakshya::SpatialData>();
         frame->topology = Portal::Graphics::PrimitiveTopology::POINT_LIST;
-        frame->positions = { { 0.0F, 0.0F, 0.0F }, { 1.0F, 2.0F, 3.0F } };
+        frame->vertices = { { .position = { 0.0F, 0.0F, 0.0F } }, { .position = { 1.0F, 2.0F, 3.0F } } };
         buffer->write_frame(frame);
         auto bindings = std::make_shared<Nexus::State::Bindings>();
         bindings->buffers["dust"] = buffer;
@@ -163,7 +163,7 @@ namespace {
         ASSERT_NE(loaded, nullptr);
         const auto shown = loaded->current_frame();
         ASSERT_NE(shown, nullptr);
-        EXPECT_EQ(shown->positions, frame->positions);
+        EXPECT_TRUE(std::ranges::equal(shown->vertices, frame->vertices, {}, &Kakshya::Vertex::position, &Kakshya::Vertex::position));
     }
 
     TEST_F(NexusStateAssetTest, AnInstanceSnapshotLoadsBackWithEverySlot)
@@ -344,9 +344,10 @@ namespace {
         const auto loaded = std::dynamic_pointer_cast<Buffers::RecordedGeometryBuffer>(result.buffers.at("swarm"));
         ASSERT_NE(loaded, nullptr);
         ASSERT_NE(loaded->current_frame(), nullptr);
-        EXPECT_EQ(loaded->current_frame()->positions.size(), 3U);
-        EXPECT_TRUE(std::ranges::any_of(loaded->current_frame()->positions,
-            [](const glm::vec3& point) { return point == glm::vec3(2.0F, 0.0F, 0.0F); }));
+        EXPECT_EQ(std::views::transform(loaded->current_frame()->vertices, &Kakshya::Vertex::position).size(), 3U);
+        EXPECT_TRUE(std::ranges::any_of(loaded->current_frame()->vertices,
+            [](const glm::vec3& point) { return point == glm::vec3(2.0F, 0.0F, 0.0F); },
+            &Kakshya::Vertex::position));
     }
 
     TEST_F(NexusStateAssetTest, APointNodeSnapshotLoadsBackAsItsPoints)
@@ -368,8 +369,8 @@ namespace {
         const auto loaded = std::dynamic_pointer_cast<Buffers::RecordedGeometryBuffer>(result.buffers.at("marks"));
         ASSERT_NE(loaded, nullptr);
         ASSERT_NE(loaded->current_frame(), nullptr);
-        ASSERT_EQ(loaded->current_frame()->positions.size(), 2U);
-        EXPECT_EQ(loaded->current_frame()->positions[1], glm::vec3(1.0F, 2.0F, 3.0F));
+        ASSERT_EQ(std::views::transform(loaded->current_frame()->vertices, &Kakshya::Vertex::position).size(), 2U);
+        EXPECT_EQ(loaded->current_frame()->vertices[1].position, glm::vec3(1.0F, 2.0F, 3.0F));
     }
 
     class NexusStateVolumeTest : public VolumeGridDeviceFixture {

@@ -41,7 +41,7 @@ namespace {
             const auto mesh = assembly->add_source({ .geometry = network_triangle(), .name = "mesh" });
             Kakshya::SpatialData points;
             points.topology = Portal::Graphics::PrimitiveTopology::POINT_LIST;
-            points.positions = { glm::vec3(0.0F) };
+            points.vertices = { { .position = glm::vec3(0.0F) } };
             const auto dust = assembly->add_source({ .geometry = points, .name = "dust" });
 
             const auto level = assembly->add_placement({ .name = "level", .local = mesh_network_part_shifted(10.0F) }).value();

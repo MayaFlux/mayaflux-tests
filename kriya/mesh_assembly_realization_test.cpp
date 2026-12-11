@@ -57,7 +57,7 @@ namespace {
         SpatialData shot;
         shot.topology = PrimitiveTopology::POINT_LIST;
         for (size_t i = 0; i < count; ++i) {
-            shot.positions.emplace_back(static_cast<float>(i), 0.0F, 0.0F);
+            shot.vertices.push_back({ .position = { static_cast<float>(i), 0.0F, 0.0F } });
         }
         return shot;
     }
@@ -93,7 +93,7 @@ namespace {
 
             SpatialData curve;
             curve.topology = PrimitiveTopology::LINE_STRIP;
-            curve.positions = { glm::vec3(0.0F), glm::vec3(1.0F), glm::vec3(2.0F) };
+            curve.vertices = { { .position = glm::vec3(0.0F) }, { .position = glm::vec3(1.0F) }, { .position = glm::vec3(2.0F) } };
             curve.vertex_counts_per_curve = { 3 };
             rail = assembly->add_source({ .geometry = curve, .name = "rail" });
 
@@ -476,7 +476,7 @@ namespace {
         reflow->advance();
 
         ASSERT_NE(buffer->current_frame(), nullptr);
-        EXPECT_EQ(buffer->current_frame()->positions.size(), 5U);
+        EXPECT_EQ(std::views::transform(buffer->current_frame()->vertices, &Kakshya::Vertex::position).size(), 5U);
     }
 
     TEST(MeshAssemblyRealizationTest, ShowingTheRestWritesTheFirstShotOfEveryPointAndCurveSource)
@@ -489,7 +489,7 @@ namespace {
         realized->show_rest();
 
         ASSERT_NE(realized->parts()[1].spatial_buffers[0]->current_frame(), nullptr);
-        EXPECT_EQ(realized->parts()[1].spatial_buffers[0]->current_frame()->positions.size(), 3U);
+        EXPECT_EQ(std::views::transform(realized->parts()[1].spatial_buffers[0]->current_frame()->vertices, &Kakshya::Vertex::position).size(), 3U);
         ASSERT_NE(realized->parts()[2].spatial_buffers[0]->current_frame(), nullptr);
         EXPECT_EQ(realized->parts()[2].spatial_buffers[0]->current_frame()->vertex_counts_per_curve, (std::vector<int32_t> { 3 }));
     }

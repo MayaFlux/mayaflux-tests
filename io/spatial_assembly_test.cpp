@@ -206,7 +206,7 @@ namespace {
             ASSERT_NE(walker->read(i), nullptr);
             EXPECT_FLOAT_EQ(first_x(*walker->read(i)), static_cast<float>(i));
             ASSERT_NE(dust->read(i), nullptr);
-            EXPECT_EQ(dust->read(i)->positions.size(), i + 2);
+            EXPECT_EQ(std::views::transform(dust->read(i)->vertices, &Kakshya::Vertex::position).size(), i + 2);
         }
     }
 
@@ -228,7 +228,7 @@ namespace {
         ASSERT_NE(dust, nullptr);
         EXPECT_NE(first->read(0), nullptr);
         EXPECT_NE(second->read(0), nullptr);
-        EXPECT_EQ(dust->read(2)->positions.size(), 4U);
+        EXPECT_EQ(std::views::transform(dust->read(2)->vertices, &Kakshya::Vertex::position).size(), 4U);
         EXPECT_NE(first->read(0), second->read(0));
         EXPECT_EQ(archive->path(), path_in_cwd("level.abc"));
     }
@@ -274,7 +274,7 @@ namespace {
         std::thread points([&] {
             for (int i = 0; i < 100; ++i) {
                 const auto frame = dust->read(static_cast<size_t>(i % 3));
-                if (!frame || frame->positions.size() != static_cast<size_t>(i % 3) + 2) {
+                if (!frame || std::views::transform(frame->vertices, &Kakshya::Vertex::position).size() != static_cast<size_t>(i % 3) + 2) {
                     wrong.fetch_add(1);
                 }
             }
@@ -363,7 +363,7 @@ namespace {
         }
         const auto& buffer = cloud->spatial_buffers[0];
         ASSERT_NE(buffer->current_frame(), nullptr);
-        EXPECT_EQ(buffer->current_frame()->positions.size(), 4U);
+        EXPECT_EQ(std::views::transform(buffer->current_frame()->vertices, &Kakshya::Vertex::position).size(), 4U);
     }
 
 } // namespace

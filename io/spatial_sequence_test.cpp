@@ -81,6 +81,11 @@ namespace {
         return out;
     }
 
+    std::vector<glm::vec3> sequence_positions_of(const Kakshya::SpatialData& frame)
+    {
+        return frame.vertices | std::views::transform(&Kakshya::Vertex::position) | std::ranges::to<std::vector>();
+    }
+
     std::vector<float> spatial_sequence_floats(size_t count, float scale = 1.0F)
     {
         std::vector<float> out(count);
@@ -177,7 +182,7 @@ namespace {
         source.attributes.clear();
 
         EXPECT_EQ(data.topology, PrimitiveTopology::POINT_LIST);
-        EXPECT_EQ(data.positions, spatial_sequence_points(4));
+        EXPECT_EQ(sequence_positions_of(data), spatial_sequence_points(4));
         EXPECT_EQ(data.ids, (std::vector<uint64_t> { 100, 101, 102, 103 }));
         EXPECT_EQ(data.velocities, spatial_sequence_points(4, 5.0F));
         ASSERT_EQ(data.attributes.size(), 1U);
@@ -198,7 +203,7 @@ namespace {
         for (size_t i = 0; i < k_sizes.size(); ++i) {
             const auto frame = frames->read(i);
             ASSERT_NE(frame, nullptr) << i;
-            EXPECT_EQ(frame->positions, spatial_sequence_points(k_sizes[i], static_cast<float>(i))) << i;
+            EXPECT_EQ(sequence_positions_of(*frame), spatial_sequence_points(k_sizes[i], static_cast<float>(i))) << i;
             EXPECT_EQ(frame->ids.size(), k_sizes[i]) << i;
             EXPECT_EQ(frame->velocities.size(), k_sizes[i]) << i;
             EXPECT_TRUE(frame->vertex_counts_per_curve.empty()) << i;
@@ -222,7 +227,7 @@ namespace {
         ASSERT_NE(frame, nullptr);
         EXPECT_EQ(frame->topology, PrimitiveTopology::LINE_STRIP);
         EXPECT_EQ(frame->vertex_counts_per_curve, (std::vector<int32_t> { 3, 4, 2 }));
-        EXPECT_EQ(frame->positions, source.positions);
+        EXPECT_EQ(sequence_positions_of(*frame), source.positions);
         EXPECT_TRUE(frame->ids.empty());
         EXPECT_TRUE(frame->velocities.empty());
     }
@@ -262,7 +267,7 @@ namespace {
         ASSERT_NE(frames, nullptr);
         const auto frame = frames->read(0);
         ASSERT_NE(frame, nullptr);
-        EXPECT_EQ(frame->positions, spatial_sequence_points(3));
+        EXPECT_EQ(sequence_positions_of(*frame), spatial_sequence_points(3));
         EXPECT_TRUE(frame->attributes.empty());
         EXPECT_TRUE(frame->ids.empty());
     }
@@ -309,7 +314,7 @@ namespace {
         for (size_t i = 0; i < k_sizes.size(); ++i) {
             const auto frame = container->read(i);
             ASSERT_NE(frame, nullptr) << i;
-            EXPECT_EQ(frame->positions.size(), k_sizes[i]) << i;
+            EXPECT_EQ(std::views::transform(frame->vertices, &Kakshya::Vertex::position).size(), k_sizes[i]) << i;
         }
         EXPECT_EQ(container->read(3), nullptr);
     }
@@ -330,7 +335,7 @@ namespace {
         ASSERT_NE(chosen, nullptr);
         EXPECT_EQ(chosen->stream(), "second");
         ASSERT_NE(chosen->read(0), nullptr);
-        EXPECT_EQ(chosen->read(0)->positions.size(), 7U);
+        EXPECT_EQ(std::views::transform(chosen->read(0)->vertices, &Kakshya::Vertex::position).size(), 7U);
     }
 
     TEST_F(SpatialSequenceTest, AFileThatCannotBeOpenedGivesNothingAndSaysWhy)
@@ -358,11 +363,11 @@ namespace {
         EXPECT_EQ(held, again);
         EXPECT_EQ(frames->read(3), nullptr);
 
-        const auto expected = held->positions;
+        const auto expected = sequence_positions_of(*held);
         held.reset();
         const auto reread = frames->read(1);
         ASSERT_NE(reread, nullptr);
-        EXPECT_EQ(reread->positions, expected);
+        EXPECT_EQ(sequence_positions_of(*reread), expected);
     }
 
     TEST_F(SpatialSequenceTest, SeveralThreadsReadDifferentFramesAndEachGetsItsOwn)
@@ -379,7 +384,7 @@ namespace {
                 for (size_t pass = 0; pass < 50; ++pass) {
                     const size_t index = (t + pass) % k_sizes.size();
                     const auto frame = frames->read(index);
-                    if (!frame || frame->positions != spatial_sequence_points(k_sizes[index], static_cast<float>(index))) {
+                    if (!frame || sequence_positions_of(*frame) != spatial_sequence_points(k_sizes[index], static_cast<float>(index))) {
                         ++wrong;
                     }
                 }
@@ -414,7 +419,7 @@ namespace {
         ASSERT_NE(frames, nullptr);
         EXPECT_EQ(frames->count(), 2U);
         ASSERT_NE(frames->read(1), nullptr);
-        EXPECT_EQ(frames->read(1)->positions.size(), 4U);
+        EXPECT_EQ(std::views::transform(frames->read(1)->vertices, &Kakshya::Vertex::position).size(), 4U);
         EXPECT_EQ(frames->read(1)->ids, std::vector<uint64_t>(4, 7));
     }
 #endif

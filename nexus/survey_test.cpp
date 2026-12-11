@@ -390,7 +390,9 @@ namespace {
     {
         auto frame = std::make_shared<Kakshya::SpatialData>();
         frame->topology = Portal::Graphics::PrimitiveTopology::POINT_LIST;
-        frame->positions = std::move(positions);
+        frame->vertices = positions
+            | std::views::transform([](const glm::vec3& p) { return Kakshya::Vertex { .position = p }; })
+            | std::ranges::to<std::vector>();
         return frame;
     }
 

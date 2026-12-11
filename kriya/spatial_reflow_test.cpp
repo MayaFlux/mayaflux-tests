@@ -38,7 +38,9 @@ namespace {
     {
         auto frame = std::make_shared<SpatialData>();
         frame->topology = PrimitiveTopology::POINT_LIST;
-        frame->positions = points(count, offset);
+        frame->vertices = points(count, offset)
+            | std::views::transform([](const glm::vec3& p) { return Kakshya::Vertex { .position = p }; })
+            | std::ranges::to<std::vector>();
         return frame;
     }
 

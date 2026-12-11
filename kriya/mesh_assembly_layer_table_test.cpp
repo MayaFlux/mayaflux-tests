@@ -32,7 +32,7 @@ namespace {
                                .value();
         Kakshya::SpatialData shot;
         shot.topology = Portal::Graphics::PrimitiveTopology::POINT_LIST;
-        shot.positions = { glm::vec3(0.0F), glm::vec3(1.0F) };
+        shot.vertices = { { .position = glm::vec3(0.0F) }, { .position = glm::vec3(1.0F) } };
 
         const auto wall = assembly->add_source({ .geometry = shape, .name = "wall" });
         const auto wheel = assembly->add_source({ .geometry = shape, .name = "wheel" });
@@ -133,7 +133,7 @@ namespace {
         auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
         Kakshya::SpatialData shot;
         shot.topology = Portal::Graphics::PrimitiveTopology::POINT_LIST;
-        shot.positions = { glm::vec3(0.0F), glm::vec3(1.0F) };
+        shot.vertices = { { .position = glm::vec3(0.0F) }, { .position = glm::vec3(1.0F) } };
         const auto dust = assembly->add_source({ .geometry = shot, .name = "dust" });
         std::ignore = assembly->add_material({ .name = "stone" });
         const auto rubber = assembly->add_material({ .name = "rubber" });

@@ -36,7 +36,7 @@ namespace {
     {
         Kakshya::SpatialData shot;
         shot.topology = PrimitiveTopology::POINT_LIST;
-        shot.positions = { glm::vec3(0.0F), glm::vec3(1.0F) };
+        shot.vertices = { { .position = glm::vec3(0.0F) }, { .position = glm::vec3(1.0F) } };
         return shot;
     }
 
@@ -209,7 +209,7 @@ namespace {
         EXPECT_EQ(mesh->face_count(), 1U);
         EXPECT_FALSE(access.mesh(level.dust).has_value());
         ASSERT_NE(access.spatial(level.dust), nullptr);
-        EXPECT_EQ(access.spatial(level.dust)->positions.size(), 2U);
+        EXPECT_EQ(std::views::transform(access.spatial(level.dust)->vertices, &Kakshya::Vertex::position).size(), 2U);
         EXPECT_EQ(access.spatial(level.wheel), nullptr);
     }
 

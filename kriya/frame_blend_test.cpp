@@ -165,7 +165,9 @@ namespace {
     {
         SpatialData frame;
         frame.topology = PrimitiveTopology::POINT_LIST;
-        frame.positions = std::move(positions);
+        frame.vertices = positions
+            | std::views::transform([](const glm::vec3& p) { return Kakshya::Vertex { .position = p }; })
+            | std::ranges::to<std::vector>();
         frame.ids = std::move(ids);
         return std::make_shared<const SpatialData>(std::move(frame));
     }
@@ -177,9 +179,9 @@ namespace {
                 weighted(points_of({ glm::vec3(2.0F, 2.0F, 0.0F), glm::vec3(4.0F, 0.0F, 0.0F) }), 1.0) });
 
         ASSERT_NE(result, nullptr);
-        ASSERT_EQ(result->positions.size(), 2U);
-        EXPECT_EQ(result->positions[0], glm::vec3(1.0F, 1.0F, 0.0F));
-        EXPECT_EQ(result->positions[1], glm::vec3(3.0F, 0.0F, 0.0F));
+        ASSERT_EQ(std::views::transform(result->vertices, &Kakshya::Vertex::position).size(), 2U);
+        EXPECT_EQ(result->vertices[0].position, glm::vec3(1.0F, 1.0F, 0.0F));
+        EXPECT_EQ(result->vertices[1].position, glm::vec3(3.0F, 0.0F, 0.0F));
     }
 
     TEST(FrameBlendTest, PointsAreMatchedByIdWhenTheFramesKeepThemInAnotherOrder)
@@ -187,7 +189,7 @@ namespace {
         const auto first = [] {
             SpatialData frame;
             frame.topology = PrimitiveTopology::POINT_LIST;
-            frame.positions = { glm::vec3(0.0F), glm::vec3(2.0F, 0.0F, 0.0F) };
+            frame.vertices = { { .position = glm::vec3(0.0F) }, { .position = glm::vec3(2.0F, 0.0F, 0.0F) } };
             frame.ids = { 1, 2 };
             frame.velocities = { glm::vec3(1.0F, 0.0F, 0.0F), glm::vec3(1.0F, 0.0F, 0.0F) };
             frame.attributes.push_back({ .name = "color", .scope = SpatialScope::Varying,
@@ -199,7 +201,7 @@ namespace {
         const auto second = [] {
             SpatialData frame;
             frame.topology = PrimitiveTopology::POINT_LIST;
-            frame.positions = { glm::vec3(4.0F, 0.0F, 0.0F), glm::vec3(2.0F, 0.0F, 0.0F) };
+            frame.vertices = { { .position = glm::vec3(4.0F, 0.0F, 0.0F) }, { .position = glm::vec3(2.0F, 0.0F, 0.0F) } };
             frame.ids = { 2, 1 };
             frame.velocities = { glm::vec3(3.0F, 0.0F, 0.0F), glm::vec3(5.0F, 0.0F, 0.0F) };
             frame.attributes.push_back({ .name = "color", .scope = SpatialScope::Varying,
@@ -213,8 +215,8 @@ namespace {
 
         ASSERT_NE(result, nullptr);
         EXPECT_EQ(result->ids, first->ids);
-        EXPECT_EQ(result->positions[0], glm::vec3(1.0F, 0.0F, 0.0F));
-        EXPECT_EQ(result->positions[1], glm::vec3(3.0F, 0.0F, 0.0F));
+        EXPECT_EQ(result->vertices[0].position, glm::vec3(1.0F, 0.0F, 0.0F));
+        EXPECT_EQ(result->vertices[1].position, glm::vec3(3.0F, 0.0F, 0.0F));
         EXPECT_EQ(result->velocities[0], glm::vec3(3.0F, 0.0F, 0.0F));
         EXPECT_EQ(result->velocities[1], glm::vec3(2.0F, 0.0F, 0.0F));
         const auto& color = std::get<std::vector<glm::vec4>>(result->attributes[0].values);
@@ -239,7 +241,7 @@ namespace {
         const auto curve = [] {
             SpatialData frame;
             frame.topology = PrimitiveTopology::LINE_STRIP;
-            frame.positions = { glm::vec3(0.0F), glm::vec3(1.0F) };
+            frame.vertices = { { .position = glm::vec3(0.0F) }, { .position = glm::vec3(1.0F) } };
             frame.vertex_counts_per_curve = { 2 };
             return std::make_shared<const SpatialData>(std::move(frame));
         }();

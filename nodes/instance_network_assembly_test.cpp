@@ -116,7 +116,7 @@ TEST(InstanceNetworkAssemblyTest, ASourceOfCurvesMakesNoNetwork)
     std::shared_ptr<MeshAssemblyContainer> assembly = std::make_shared<MeshAssemblyContainer>();
     const auto curve = assembly->add_source({
         .geometry = Kakshya::SpatialData { .topology = Portal::Graphics::PrimitiveTopology::LINE_STRIP,
-            .positions = { { 0.0F, 0.0F, 0.0F }, { 1.0F, 0.0F, 0.0F } },
+            .vertices = { { .position = { 0.0F, 0.0F, 0.0F } }, { .position = { 1.0F, 0.0F, 0.0F } } },
             .vertex_counts_per_curve = { 2 } },
         .name = "curve" });
     ASSERT_TRUE(assembly->add_placement({ .name = "line", .source = curve }).has_value());
@@ -129,7 +129,7 @@ TEST(InstanceNetworkAssemblyTest, ASetOfPointsIsInstancedAroundOneTemplateOfItsP
     std::shared_ptr<MeshAssemblyContainer> assembly = std::make_shared<MeshAssemblyContainer>();
     const auto points = assembly->add_source({
         .geometry = Kakshya::SpatialData { .topology = Portal::Graphics::PrimitiveTopology::POINT_LIST,
-            .positions = { { 0.0F, 0.0F, 0.0F }, { 1.0F, 0.0F, 0.0F }, { 2.0F, 0.0F, 0.0F } } },
+            .vertices = { { .position = { 0.0F, 0.0F, 0.0F } }, { .position = { 1.0F, 0.0F, 0.0F } }, { .position = { 2.0F, 0.0F, 0.0F } } } },
         .name = "points" });
     ASSERT_TRUE(assembly->add_placement({ .name = "first", .source = points }).has_value());
     ASSERT_TRUE(assembly->add_placement({ .name = "second", .source = points, .local = moved(5.0F) }).has_value());
@@ -178,7 +178,7 @@ namespace {
     Kakshya::SpatialData sized_points(std::vector<float> widths = {})
     {
         Kakshya::SpatialData shot { .topology = Portal::Graphics::PrimitiveTopology::POINT_LIST,
-            .positions = { { 0.0F, 0.0F, 0.0F }, { 1.0F, 0.0F, 0.0F } } };
+            .vertices = { { .position = { 0.0F, 0.0F, 0.0F } }, { .position = { 1.0F, 0.0F, 0.0F } } } };
         if (!widths.empty()) {
             shot.attributes.push_back({ .name = "width", .scope = Kakshya::SpatialScope::Varying,
                 .values = Kakshya::DataVariant { std::move(widths) } });

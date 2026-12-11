@@ -35,7 +35,7 @@ namespace {
         frame.topology = PrimitiveTopology::POINT_LIST;
         for (size_t i = 0; i < count; ++i) {
             const auto f = static_cast<float>(i);
-            frame.positions.emplace_back(f, f * 0.5F, -f);
+            frame.vertices.push_back({ .position = { f, f * 0.5F, -f } });
         }
         return frame;
     }
@@ -47,7 +47,7 @@ namespace {
         frame.vertex_counts_per_curve = counts;
         const auto total = std::accumulate(counts.begin(), counts.end(), 0);
         for (int i = 0; i < total; ++i) {
-            frame.positions.emplace_back(static_cast<float>(i), 0.0F, 0.0F);
+            frame.vertices.push_back({ .position = { static_cast<float>(i), 0.0F, 0.0F } });
         }
         return frame;
     }
@@ -77,7 +77,7 @@ namespace {
         const auto records = records_of(*access);
         ASSERT_EQ(records.size(), 3U);
         for (size_t i = 0; i < records.size(); ++i) {
-            EXPECT_EQ(records[i].position, frame.positions[i]);
+            EXPECT_EQ(records[i].position, frame.vertices[i].position);
             EXPECT_EQ(records[i].color, config.default_color);
             EXPECT_EQ(records[i].scalar, config.default_size);
             EXPECT_EQ(records[i].uv, config.default_uv);
