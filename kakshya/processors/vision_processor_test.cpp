@@ -38,10 +38,10 @@ TEST_P(VisionProcessorFormatTest, CameraFrameIsUploadedInItsOwnFormat)
     ASSERT_EQ(boxes.size(), 1U);
 
     const auto fs = static_cast<float>(size);
-    EXPECT_NEAR(boxes.front().x * fs, 8.0F, 1.0F);
-    EXPECT_NEAR(boxes.front().y * fs, 8.0F, 1.0F);
-    EXPECT_NEAR(boxes.front().w * fs, 8.0F, 1.0F);
-    EXPECT_NEAR(boxes.front().h * fs, 8.0F, 1.0F);
+    EXPECT_NEAR(boxes.front().min.x * fs, 8.0F, 1.0F);
+    EXPECT_NEAR(boxes.front().min.y * fs, 8.0F, 1.0F);
+    EXPECT_NEAR(boxes.front().width() * fs, 8.0F, 1.0F);
+    EXPECT_NEAR(boxes.front().height() * fs, 8.0F, 1.0F);
 }
 
 } // namespace MayaFlux::Test::Vision

@@ -187,7 +187,7 @@ TEST_F(VisionGpuContoursTest, SingleSquareTracesOneContourWithItsNormalisedArea)
                               .build();
     VisionGpuExecutor exec;
     const auto result = exec.run(sequence, image, W, H);
-    const auto* contours = std::get_if<std::vector<Contour>>(&result.structured);
+    const auto contours = MayaFlux::Test::Vision::result_contours(result);
     ASSERT_NE(contours, nullptr);
     ASSERT_EQ(contours->size(), 1U);
 
@@ -224,7 +224,7 @@ TEST_F(VisionGpuContoursTest, AHoleInsideAnObjectIsTracedAsASecondContour)
                               .build();
     VisionGpuExecutor exec;
     const auto result = exec.run(sequence, image, W, H);
-    const auto* contours = std::get_if<std::vector<Contour>>(&result.structured);
+    const auto contours = MayaFlux::Test::Vision::result_contours(result);
     ASSERT_NE(contours, nullptr);
     EXPECT_EQ(contours->size(), 2U);
 }
@@ -248,12 +248,12 @@ TEST_F(VisionGpuContoursTest, EightyScatteredSquaresGiveEightyContoursAndAnEmpty
     VisionGpuExecutor exec;
 
     const auto empty_before = exec.run(sequence, blank_image, W, H);
-    const auto* first_empty = std::get_if<std::vector<Contour>>(&empty_before.structured);
+    const auto first_empty = MayaFlux::Test::Vision::result_contours(empty_before);
     ASSERT_NE(first_empty, nullptr);
     EXPECT_TRUE(first_empty->empty());
 
     const auto result = exec.run(sequence, image, W, H);
-    const auto* contours = std::get_if<std::vector<Contour>>(&result.structured);
+    const auto contours = MayaFlux::Test::Vision::result_contours(result);
     ASSERT_NE(contours, nullptr);
     ASSERT_EQ(contours->size(), grid.boxes.size());
 
@@ -274,7 +274,7 @@ TEST_F(VisionGpuContoursTest, EightyScatteredSquaresGiveEightyContoursAndAnEmpty
     }
 
     const auto empty_after = exec.run(sequence, blank_image, W, H);
-    const auto* last_empty = std::get_if<std::vector<Contour>>(&empty_after.structured);
+    const auto last_empty = MayaFlux::Test::Vision::result_contours(empty_after);
     ASSERT_NE(last_empty, nullptr);
     EXPECT_TRUE(last_empty->empty());
 }
@@ -317,7 +317,7 @@ TEST_F(VisionGpuContoursTest, MaxContoursKeepsTheLargestSquaresInDescendingArea)
                               .build();
     VisionGpuExecutor exec;
     const auto result = exec.run(sequence, image, k_ranked_size, k_ranked_size);
-    const auto* contours = std::get_if<std::vector<Contour>>(&result.structured);
+    const auto contours = MayaFlux::Test::Vision::result_contours(result);
     ASSERT_NE(contours, nullptr);
     ASSERT_EQ(contours->size(), 2U);
 
@@ -336,7 +336,7 @@ TEST_F(VisionGpuContoursTest, MaxContoursAboveTheCountReturnsEveryContourLargest
                               .build();
     VisionGpuExecutor exec;
     const auto result = exec.run(sequence, image, k_ranked_size, k_ranked_size);
-    const auto* contours = std::get_if<std::vector<Contour>>(&result.structured);
+    const auto contours = MayaFlux::Test::Vision::result_contours(result);
     ASSERT_NE(contours, nullptr);
     ASSERT_EQ(contours->size(), k_ranked_sides.size());
 

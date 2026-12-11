@@ -123,7 +123,7 @@ TEST_P(VisionGpuDownsampleTest, DownsampleLeavesTheSceneWhereItWas)
 
     DownsampleBounds bounds;
     if (c.corners) {
-        const auto* keypoints = std::get_if<std::vector<Keypoint>>(&result.structured);
+        const auto keypoints = MayaFlux::Test::Vision::result_keypoints(result);
         ASSERT_NE(keypoints, nullptr);
         const std::array<glm::vec2, 4> expected { { { x0, y0 }, { x1, y0 }, { x0, y1 }, { x1, y1 } } };
         std::array<bool, 4> matched_corners {};
@@ -145,7 +145,7 @@ TEST_P(VisionGpuDownsampleTest, DownsampleLeavesTheSceneWhereItWas)
         EXPECT_TRUE(near_corners);
         EXPECT_TRUE(std::ranges::all_of(matched_corners, [](bool found) { return found; }));
     } else {
-        const auto* contours = std::get_if<std::vector<Contour>>(&result.structured);
+        const auto contours = MayaFlux::Test::Vision::result_contours(result);
         ASSERT_NE(contours, nullptr);
         for (const auto& contour : *contours) {
             for (const auto& p : contour.points) {

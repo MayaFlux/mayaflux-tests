@@ -6,7 +6,7 @@
 
 #include <random>
 
-#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::trackon_weights, ::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -46,7 +46,7 @@ namespace {
 
     std::vector<KV::TrackResult> tracks_of(const KV::VisionAnalysis& analysis)
     {
-        return Yantra::vision_tracks(analysis.assembly);
+        return Kinesis::Vision::vision_tracks(analysis.assembly);
     }
 
     /** A frame that shows nothing of the clip, as a camera may deliver before it settles. */
@@ -298,7 +298,9 @@ TEST_F(TrackOnVisionLaneTest, TheMatrixFindsTheTrackerLaneAndNotTheDetectionThat
 
     const auto tracked = matrix->result(KV::VisionIntent::TrackObjects);
     ASSERT_TRUE(tracked);
-    EXPECT_TRUE(std::holds_alternative<std::vector<KV::TrackResult>>(tracked->structured));
+    const auto* held = std::get_if<std::shared_ptr<Kakshya::MeshAssemblyContainer>>(&tracked->structured);
+    ASSERT_NE(held, nullptr);
+    EXPECT_TRUE(Kinesis::Vision::has_vision_source(*held, "tracks"));
     EXPECT_FALSE(matrix->result(KV::VisionIntent::DetectFeatures));
 }
 

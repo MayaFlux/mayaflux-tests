@@ -2,7 +2,7 @@
 #include "../../support/test_metadata.hpp"
 
 #include "../../support/vision_test_support.hpp"
-#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -81,13 +81,13 @@ TEST_F(VisionAnalyzerTest, TrackVelocityMatchesTheShiftOfTheFrame)
 
     VisionAnalyzer analyzer(analyzer_config(track_query()));
     const auto seed = analyzer.analyze_vision(as_container(frame0), 0);
-    EXPECT_TRUE(!seed.track_objects || Yantra::vision_tracks(seed.assembly).empty());
+    EXPECT_TRUE(!seed.track_objects || Kinesis::Vision::vision_tracks(seed.assembly).empty());
 
     const auto analysis = analyzer.analyze_vision(as_container(frame1), 0);
     ASSERT_TRUE(analysis.track_objects.has_value());
 
     const auto& to = *analysis.track_objects;
-    const auto tracks = Yantra::vision_tracks(analysis.assembly);
+    const auto tracks = Kinesis::Vision::vision_tracks(analysis.assembly);
     const auto fsize = static_cast<float>(size);
     EXPECT_NEAR(to.velocity.x * fsize, dx, tolerance_px);
     EXPECT_NEAR(to.velocity.y * fsize, dy, tolerance_px);
@@ -111,10 +111,10 @@ TEST_F(VisionAnalyzerTest, TrackCountsAgeAndSpeedMatchTheHostReference)
     (void)analyzer.analyze_vision(as_container(frame0), 0);
     const auto analysis = analyzer.analyze_vision(as_container(frame1), 0);
     ASSERT_TRUE(analysis.track_objects.has_value());
-    ASSERT_FALSE(Yantra::vision_tracks(analysis.assembly).empty());
+    ASSERT_FALSE(Kinesis::Vision::vision_tracks(analysis.assembly).empty());
 
     const auto& to = *analysis.track_objects;
-    const auto tracks = Yantra::vision_tracks(analysis.assembly);
+    const auto tracks = Kinesis::Vision::vision_tracks(analysis.assembly);
     const auto fsize = static_cast<float>(size);
 
     uint32_t expected_tracked = 0;
@@ -154,10 +154,10 @@ TEST_F(VisionAnalyzerTest, FindElementsSortsContoursLargestFirstAndJoinsEachToAB
 
     VisionAnalyzer analyzer(analyzer_config(query));
     const auto analysis = analyzer.analyze_vision(as_container(image), 0);
-    ASSERT_TRUE(!Yantra::vision_boxes(analysis.assembly).empty());
+    ASSERT_TRUE(!Kinesis::Vision::vision_boxes(analysis.assembly).empty());
 
-    const auto& contours = Yantra::vision_contours(analysis.assembly);
-    const auto& boxes = Yantra::vision_boxes(analysis.assembly);
+    const auto& contours = Kinesis::Vision::vision_contours(analysis.assembly);
+    const auto& boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
     EXPECT_EQ(contours.size(), 3U);
 
     for (size_t i = 1; i < contours.size(); ++i)
@@ -187,12 +187,12 @@ TEST_F(VisionAnalyzerTest, ShapeDescriptorsSeparateASquareFromAnElongatedBlob)
 
     VisionAnalyzer analyzer(analyzer_config(query));
     const auto analysis = analyzer.analyze_vision(as_container(image), 0);
-    ASSERT_TRUE(!Yantra::vision_boxes(analysis.assembly).empty());
-    ASSERT_EQ(Yantra::vision_boxes(analysis.assembly).size(), 2U);
+    ASSERT_TRUE(!Kinesis::Vision::vision_boxes(analysis.assembly).empty());
+    ASSERT_EQ(Kinesis::Vision::vision_boxes(analysis.assembly).size(), 2U);
 
-    const auto compactness = Yantra::vision_box_values<float>(analysis.assembly, "compactness");
-    const auto aspect = Yantra::vision_box_values<float>(analysis.assembly, "aspect_ratio");
-    const auto distance = Yantra::vision_box_values<float>(analysis.assembly, "neighbor_distance_px");
+    const auto compactness = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "compactness");
+    const auto aspect = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "aspect_ratio");
+    const auto distance = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "neighbor_distance_px");
     ASSERT_EQ(compactness.size(), 2U);
     ASSERT_EQ(aspect.size(), 2U);
     ASSERT_EQ(distance.size(), 2U);
@@ -226,7 +226,7 @@ TEST_F(VisionAnalyzerTest, TrackingAndMotionShareOneSequenceAndBothReport)
     const auto analysis = analyzer.analyze_vision(as_container(frame1), 0);
 
     ASSERT_TRUE(analysis.track_objects.has_value());
-    EXPECT_GE(Yantra::vision_tracks(analysis.assembly).size(), 4U);
+    EXPECT_GE(Kinesis::Vision::vision_tracks(analysis.assembly).size(), 4U);
 
     const auto fsize = static_cast<float>(size);
     EXPECT_NEAR(analysis.track_objects->velocity.x * fsize, dx, 1.0F);
@@ -250,7 +250,7 @@ TEST_F(VisionAnalyzerTest, ContextFilterKeepsOnlyTracksInsideTheSubjectBounds)
     (void)unfiltered.analyze_vision(as_container(frame0), 0);
     const auto all = unfiltered.analyze_vision(as_container(frame1), 0);
     ASSERT_TRUE(all.track_objects.has_value());
-    ASSERT_FALSE(Yantra::vision_tracks(all.assembly).empty());
+    ASSERT_FALSE(Kinesis::Vision::vision_tracks(all.assembly).empty());
 
     KV::VisionAnalysisContext context;
     context.track_objects = KV::TrackObjectsContext {
@@ -264,13 +264,13 @@ TEST_F(VisionAnalyzerTest, ContextFilterKeepsOnlyTracksInsideTheSubjectBounds)
     ASSERT_TRUE(some.track_objects.has_value());
 
     const auto& bounds = *context.track_objects->subject_bounds;
-    for (const auto& t : Yantra::vision_tracks(some.assembly)) {
+    for (const auto& t : Kinesis::Vision::vision_tracks(some.assembly)) {
         EXPECT_GE(t.position.x, bounds.x);
         EXPECT_LE(t.position.x, bounds.x + bounds.w);
         EXPECT_GE(t.position.y, bounds.y);
         EXPECT_LE(t.position.y, bounds.y + bounds.h);
     }
-    EXPECT_LE(Yantra::vision_tracks(some.assembly).size(), Yantra::vision_tracks(all.assembly).size());
+    EXPECT_LE(Kinesis::Vision::vision_tracks(some.assembly).size(), Kinesis::Vision::vision_tracks(all.assembly).size());
 }
 
 TEST_F(VisionAnalyzerTest, DetectFeaturesCentroidBoundsAndResponseMatchTheHostReduction)
@@ -291,9 +291,9 @@ TEST_F(VisionAnalyzerTest, DetectFeaturesCentroidBoundsAndResponseMatchTheHostRe
     VisionAnalyzer analyzer(analyzer_config(query));
     const auto analysis = analyzer.analyze_vision(as_container(frame), 0);
     ASSERT_TRUE(analysis.detect_features.has_value());
-    ASSERT_FALSE(Yantra::vision_keypoints(analysis.assembly).empty());
+    ASSERT_FALSE(Kinesis::Vision::vision_keypoints(analysis.assembly).empty());
 
-    const auto& kp = Yantra::vision_keypoints(analysis.assembly);
+    const auto& kp = Kinesis::Vision::vision_keypoints(analysis.assembly);
     glm::vec2 sum { 0.0F, 0.0F };
     glm::vec2 mn { 1.0F, 1.0F };
     glm::vec2 mx { 0.0F, 0.0F };
@@ -334,7 +334,7 @@ TEST_F(VisionAnalyzerTest, AnalyzeOnAnImageFillsTheSameFieldsAsAContainer)
     VisionAnalyzer analyzer(analyzer_config(query));
     const auto analysis = analyzer.analyze_vision(frame);
     ASSERT_TRUE(analysis.detect_features.has_value());
-    EXPECT_FALSE(Yantra::vision_keypoints(analysis.assembly).empty());
+    EXPECT_FALSE(Kinesis::Vision::vision_keypoints(analysis.assembly).empty());
 }
 
 TEST_F(VisionAnalyzerTest, MeasureAppearanceCountsEveryPixelAndReadsTheSeamGradient)
@@ -428,8 +428,8 @@ TEST_F(VisionAnalyzerTest, FindElementsAndTrackingInSeparateLanesBothComplete)
 
     VisionAnalyzer analyzer(analyzer_config(query));
     const auto analysis = analyzer.analyze_vision(as_container(image), 0);
-    ASSERT_TRUE(!Yantra::vision_boxes(analysis.assembly).empty());
-    EXPECT_EQ(Yantra::vision_boxes(analysis.assembly).size(), 3U);
+    ASSERT_TRUE(!Kinesis::Vision::vision_boxes(analysis.assembly).empty());
+    EXPECT_EQ(Kinesis::Vision::vision_boxes(analysis.assembly).size(), 3U);
 }
 
 TEST_F(VisionAnalyzerTest, TrackingInsideARegionFollowsTheShiftAndStaysNearTheRegion)
@@ -450,10 +450,10 @@ TEST_F(VisionAnalyzerTest, TrackingInsideARegionFollowsTheShiftAndStaysNearTheRe
     (void)analyzer.analyze_vision(as_container(frame0), 0);
     const auto analysis = analyzer.analyze_vision(as_container(frame1), 0);
     ASSERT_TRUE(analysis.track_objects.has_value());
-    ASSERT_FALSE(Yantra::vision_tracks(analysis.assembly).empty());
+    ASSERT_FALSE(Kinesis::Vision::vision_tracks(analysis.assembly).empty());
 
     const auto& to = *analysis.track_objects;
-    const auto tracks = Yantra::vision_tracks(analysis.assembly);
+    const auto tracks = Kinesis::Vision::vision_tracks(analysis.assembly);
     const auto fsize = static_cast<float>(size);
     const float eps = 1.0F / fsize;
     const float moved_eps = (std::max(std::abs(dx), std::abs(dy)) + 1.0F) / fsize;
@@ -493,7 +493,7 @@ TEST_F(VisionAnalyzerTest, FeaturesInsideARegionStayInsideIt)
     VisionAnalyzer analyzer(analyzer_config(query));
     const auto analysis = analyzer.analyze_vision(as_container(frame), 0);
     ASSERT_TRUE(analysis.detect_features.has_value());
-    ASSERT_FALSE(Yantra::vision_keypoints(analysis.assembly).empty());
+    ASSERT_FALSE(Kinesis::Vision::vision_keypoints(analysis.assembly).empty());
 
     const auto& df = *analysis.detect_features;
     const float eps = 1.0F / static_cast<float>(size);
@@ -502,7 +502,7 @@ TEST_F(VisionAnalyzerTest, FeaturesInsideARegionStayInsideIt)
             && p.y >= region.y - eps && p.y <= region.y + region.h + eps;
     };
 
-    for (const auto& k : Yantra::vision_keypoints(analysis.assembly))
+    for (const auto& k : Kinesis::Vision::vision_keypoints(analysis.assembly))
         EXPECT_TRUE(in_region(k.position));
     EXPECT_TRUE(in_region(df.centroid));
     EXPECT_TRUE(in_region({ df.bounds.x, df.bounds.y }));
@@ -538,7 +538,7 @@ TEST_F(VisionAnalyzerTest, ChangingTheRegionKeepsTheTracksAlreadyFollowed)
     });
     const auto after = analyzer.analyze_vision(as_container(frame2), 0);
     ASSERT_TRUE(after.track_objects.has_value());
-    ASSERT_FALSE(Yantra::vision_tracks(after.assembly).empty());
+    ASSERT_FALSE(Kinesis::Vision::vision_tracks(after.assembly).empty());
 
     const auto& to = *after.track_objects;
     const auto fsize = static_cast<float>(size);
@@ -573,8 +573,8 @@ TEST_F(VisionAnalyzerTest, SeededRegionFindsTheSameFeaturesAsStandalone)
 
     ASSERT_TRUE(standalone.detect_features.has_value());
     ASSERT_TRUE(combined.detect_features.has_value());
-    const auto a = Yantra::vision_keypoints(standalone.assembly).size();
-    const auto b = Yantra::vision_keypoints(combined.assembly).size();
+    const auto a = Kinesis::Vision::vision_keypoints(standalone.assembly).size();
+    const auto b = Kinesis::Vision::vision_keypoints(combined.assembly).size();
     EXPECT_GT(a, 0U);
     EXPECT_EQ(a, b);
 }
@@ -607,18 +607,18 @@ TEST_F(VisionAnalyzerTest, RegionContextNarrowsTheTracksToTheSubject)
 
     ASSERT_TRUE(all.track_objects.has_value());
     ASSERT_TRUE(some.track_objects.has_value());
-    ASSERT_FALSE(Yantra::vision_tracks(all.assembly).empty());
+    ASSERT_FALSE(Kinesis::Vision::vision_tracks(all.assembly).empty());
 
     const float eps = 1.0F / static_cast<float>(size);
-    for (const auto& t : Yantra::vision_tracks(some.assembly)) {
+    for (const auto& t : Kinesis::Vision::vision_tracks(some.assembly)) {
         EXPECT_GE(t.position.x, subject.x - eps);
         EXPECT_LE(t.position.x, subject.x + subject.w + eps);
         EXPECT_GE(t.position.y, subject.y - eps);
         EXPECT_LE(t.position.y, subject.y + subject.h + eps);
     }
 
-    EXPECT_GT(Yantra::vision_tracks(some.assembly).size(), 0U);
-    EXPECT_LT(Yantra::vision_tracks(some.assembly).size(), Yantra::vision_tracks(all.assembly).size());
+    EXPECT_GT(Kinesis::Vision::vision_tracks(some.assembly).size(), 0U);
+    EXPECT_LT(Kinesis::Vision::vision_tracks(some.assembly).size(), Kinesis::Vision::vision_tracks(all.assembly).size());
 }
 
 TEST_F(VisionAnalyzerTest, FlowInARegionStillCoversTheWholeFrame)
@@ -649,10 +649,10 @@ TEST_F(VisionAnalyzerTest, FlowInARegionStillCoversTheWholeFrame)
     EXPECT_EQ(analysis.estimate_motion->get_height(), size);
 
     ASSERT_TRUE(analysis.track_objects.has_value());
-    ASSERT_FALSE(Yantra::vision_tracks(analysis.assembly).empty());
+    ASSERT_FALSE(Kinesis::Vision::vision_tracks(analysis.assembly).empty());
 
     const float margin = 8.0F / static_cast<float>(size);
-    for (const auto& t : Yantra::vision_tracks(analysis.assembly)) {
+    for (const auto& t : Kinesis::Vision::vision_tracks(analysis.assembly)) {
         EXPECT_GE(t.position.x, region.x - margin);
         EXPECT_LE(t.position.x, region.x + region.w + margin);
         EXPECT_GE(t.position.y, region.y - margin);
@@ -680,9 +680,9 @@ TEST_F(VisionAnalyzerTest, SegmentationBandIsolatesTheSquareItSelects)
         };
         VisionAnalyzer analyzer(analyzer_config(query));
         const auto analysis = analyzer.analyze_vision(as_container(image), 0);
-        if (Yantra::vision_contours(analysis.assembly).size() != 1 || Yantra::vision_boxes(analysis.assembly).size() != 1)
+        if (Kinesis::Vision::vision_contours(analysis.assembly).size() != 1 || Kinesis::Vision::vision_boxes(analysis.assembly).size() != 1)
             return std::nullopt;
-        return Yantra::vision_boxes(analysis.assembly).front();
+        return Kinesis::Vision::vision_boxes(analysis.assembly).front();
     };
 
     const auto matches = [](const std::optional<KV::BoundingBox>& box, float px) {
@@ -724,10 +724,10 @@ TEST_F(VisionAnalyzerTest, RgbaSegmentationFindsOnlyTheRedSquare)
 
     VisionAnalyzer analyzer(analyzer_config(query));
     const auto analysis = analyzer.analyze_vision(as_container(image), 0);
-    ASSERT_TRUE(!Yantra::vision_boxes(analysis.assembly).empty());
-    ASSERT_EQ(Yantra::vision_boxes(analysis.assembly).size(), 1U);
+    ASSERT_TRUE(!Kinesis::Vision::vision_boxes(analysis.assembly).empty());
+    ASSERT_EQ(Kinesis::Vision::vision_boxes(analysis.assembly).size(), 1U);
 
-    const auto box = Yantra::vision_boxes(analysis.assembly).front();
+    const auto box = Kinesis::Vision::vision_boxes(analysis.assembly).front();
     const auto fs = static_cast<float>(size);
     EXPECT_NEAR(box.x * fs, 4.0F, 1.0F);
     EXPECT_NEAR(box.y * fs, 4.0F, 1.0F);
@@ -758,10 +758,10 @@ TEST_P(VisionAnalyzerFormatTest, CameraFrameIsReadInItsOwnFormat)
 
     VisionAnalyzer analyzer(analyzer_config(query));
     const auto analysis = analyzer.analyze_vision(camera, 0);
-    ASSERT_TRUE(!Yantra::vision_boxes(analysis.assembly).empty());
-    ASSERT_EQ(Yantra::vision_boxes(analysis.assembly).size(), 1U);
+    ASSERT_TRUE(!Kinesis::Vision::vision_boxes(analysis.assembly).empty());
+    ASSERT_EQ(Kinesis::Vision::vision_boxes(analysis.assembly).size(), 1U);
 
-    const auto box = Yantra::vision_boxes(analysis.assembly).front();
+    const auto box = Kinesis::Vision::vision_boxes(analysis.assembly).front();
     const auto fs = static_cast<float>(size);
     EXPECT_NEAR(box.x * fs, 8.0F, 1.0F);
     EXPECT_NEAR(box.y * fs, 8.0F, 1.0F);
@@ -797,8 +797,8 @@ TEST_F(VisionAnalyzerTest, AdvanceCompletesOneLanePerCallAndFillsTheSameResultAs
 
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(lane_calls, lane_count);
-    ASSERT_TRUE(!Yantra::vision_boxes(result->assembly).empty());
-    EXPECT_EQ(Yantra::vision_boxes(result->assembly).size(), 3U);
+    ASSERT_TRUE(!Kinesis::Vision::vision_boxes(result->assembly).empty());
+    EXPECT_EQ(Kinesis::Vision::vision_boxes(result->assembly).size(), 3U);
     ASSERT_TRUE(result->measure_appearance.has_value());
 
     uint64_t histogram_total = 0;
@@ -880,7 +880,7 @@ TEST_F(VisionAnalyzerTest, OperationWithAnImageFacetFillsTheAnalysisFacet)
     const auto* analysis = output.facets.get<KV::VisionAnalysis>();
     ASSERT_NE(analysis, nullptr);
     ASSERT_TRUE(analysis->detect_features.has_value());
-    EXPECT_FALSE(Yantra::vision_keypoints(analysis->assembly).empty());
+    EXPECT_FALSE(Kinesis::Vision::vision_keypoints(analysis->assembly).empty());
 }
 
 TEST_F(VisionAnalyzerTest, OperationAnswersTheAssemblyAndKeepsTheFrameContainer)
@@ -896,7 +896,7 @@ TEST_F(VisionAnalyzerTest, OperationAnswersTheAssemblyAndKeepsTheFrameContainer)
     ASSERT_TRUE(output.data);
     EXPECT_EQ(output.data, analysis->assembly);
     EXPECT_EQ(output.get_container(), container);
-    EXPECT_FALSE(Yantra::vision_keypoints(output.data).empty());
+    EXPECT_FALSE(Kinesis::Vision::vision_keypoints(output.data).empty());
 }
 
 TEST_F(VisionAnalyzerTest, EveryAnalysisBuildsItsOwnAssembly)
@@ -906,12 +906,12 @@ TEST_F(VisionAnalyzerTest, EveryAnalysisBuildsItsOwnAssembly)
 
     VisionAnalyzer analyzer(analyzer_config(feature_query()));
     const auto first = analyzer.analyze_vision(frame);
-    const auto held = Yantra::vision_keypoints(first.assembly).size();
+    const auto held = Kinesis::Vision::vision_keypoints(first.assembly).size();
     const auto second = analyzer.analyze_vision(frame);
 
     ASSERT_TRUE(first.assembly && second.assembly);
     EXPECT_NE(first.assembly, second.assembly);
-    EXPECT_EQ(Yantra::vision_keypoints(first.assembly).size(), held);
+    EXPECT_EQ(Kinesis::Vision::vision_keypoints(first.assembly).size(), held);
 }
 
 TEST_F(VisionAnalyzerTest, OperationWithAContainerAnalysesTheConfiguredFrameIndex)
@@ -932,7 +932,7 @@ TEST_F(VisionAnalyzerTest, OperationWithAContainerAnalysesTheConfiguredFrameInde
     ASSERT_TRUE(analysis->layer.has_value());
     EXPECT_EQ(*analysis->layer, 1U);
     ASSERT_TRUE(analysis->detect_features.has_value());
-    EXPECT_FALSE(Yantra::vision_keypoints(analysis->assembly).empty());
+    EXPECT_FALSE(Kinesis::Vision::vision_keypoints(analysis->assembly).empty());
 }
 
 TEST_F(VisionAnalyzerTest, AnalysisOfATextureLayerIsTaggedWithItsIndex)
@@ -948,13 +948,13 @@ TEST_F(VisionAnalyzerTest, AnalysisOfATextureLayerIsTaggedWithItsIndex)
     const auto blank = analyzer.analyze_vision(stack, 0);
     EXPECT_TRUE(blank.layer.has_value());
     EXPECT_EQ(blank.layer.value_or(99U), 0U);
-    EXPECT_TRUE(!blank.detect_features || Yantra::vision_keypoints(blank.assembly).empty());
+    EXPECT_TRUE(!blank.detect_features || Kinesis::Vision::vision_keypoints(blank.assembly).empty());
 
     const auto textured = analyzer.analyze_vision(stack, 1);
     ASSERT_TRUE(textured.layer.has_value());
     EXPECT_EQ(*textured.layer, 1U);
     ASSERT_TRUE(textured.detect_features.has_value());
-    EXPECT_FALSE(Yantra::vision_keypoints(textured.assembly).empty());
+    EXPECT_FALSE(Kinesis::Vision::vision_keypoints(textured.assembly).empty());
 }
 
 TEST_F(VisionAnalyzerTest, ResetDropsTheTrackingStateSoTheNextFrameSeedsAgain)
@@ -973,7 +973,7 @@ TEST_F(VisionAnalyzerTest, ResetDropsTheTrackingStateSoTheNextFrameSeedsAgain)
     analyzer.reset();
 
     const auto after = analyzer.analyze_vision(as_container(frame1), 0);
-    EXPECT_TRUE(!after.track_objects || Yantra::vision_tracks(after.assembly).empty());
+    EXPECT_TRUE(!after.track_objects || Kinesis::Vision::vision_tracks(after.assembly).empty());
 }
 
 TEST_F(VisionAnalyzerTest, ResultsHoldOneEntryPerLaneAndTheExecutorAppearsAfterTheFirstCall)
@@ -1012,9 +1012,9 @@ TEST_F(VisionAnalyzerTest, SubjectTrackIdKeepsOnlyThatTrack)
     (void)unfiltered.analyze_vision(as_container(frame0), 0);
     const auto all = unfiltered.analyze_vision(as_container(frame1), 0);
     ASSERT_TRUE(all.track_objects.has_value());
-    ASSERT_GE(Yantra::vision_tracks(all.assembly).size(), 2U);
+    ASSERT_GE(Kinesis::Vision::vision_tracks(all.assembly).size(), 2U);
 
-    const uint32_t subject = Yantra::vision_tracks(all.assembly).front().id;
+    const uint32_t subject = Kinesis::Vision::vision_tracks(all.assembly).front().id;
 
     KV::VisionAnalysisContext context;
     context.track_objects = KV::TrackObjectsContext { .subject_track_id = subject };
@@ -1024,8 +1024,8 @@ TEST_F(VisionAnalyzerTest, SubjectTrackIdKeepsOnlyThatTrack)
     const auto one = filtered.analyze_vision(as_container(frame1), 0);
     ASSERT_TRUE(one.track_objects.has_value());
 
-    ASSERT_EQ(Yantra::vision_tracks(one.assembly).size(), 1U);
-    EXPECT_EQ(Yantra::vision_tracks(one.assembly).front().id, subject);
+    ASSERT_EQ(Kinesis::Vision::vision_tracks(one.assembly).size(), 1U);
+    EXPECT_EQ(Kinesis::Vision::vision_tracks(one.assembly).front().id, subject);
 }
 
 TEST_F(VisionAnalyzerTest, DetectFeaturesBoundsKeepsOnlyKeypointsInsideThem)
@@ -1039,9 +1039,9 @@ TEST_F(VisionAnalyzerTest, DetectFeaturesBoundsKeepsOnlyKeypointsInsideThem)
     VisionAnalyzer unfiltered(analyzer_config(feature_query()));
     const auto all = unfiltered.analyze_vision(as_container(frame), 0);
     ASSERT_TRUE(all.detect_features.has_value());
-    ASSERT_FALSE(Yantra::vision_keypoints(all.assembly).empty());
+    ASSERT_FALSE(Kinesis::Vision::vision_keypoints(all.assembly).empty());
 
-    const bool some_outside = std::ranges::any_of(Yantra::vision_keypoints(all.assembly), [&](const auto& k) {
+    const bool some_outside = std::ranges::any_of(Kinesis::Vision::vision_keypoints(all.assembly), [&](const auto& k) {
         return k.position.x > quadrant.x + quadrant.w || k.position.y > quadrant.y + quadrant.h;
     });
     ASSERT_TRUE(some_outside);
@@ -1052,15 +1052,15 @@ TEST_F(VisionAnalyzerTest, DetectFeaturesBoundsKeepsOnlyKeypointsInsideThem)
     VisionAnalyzer filtered(analyzer_config(feature_query(), context));
     const auto some = filtered.analyze_vision(as_container(frame), 0);
     ASSERT_TRUE(some.detect_features.has_value());
-    ASSERT_FALSE(Yantra::vision_keypoints(some.assembly).empty());
+    ASSERT_FALSE(Kinesis::Vision::vision_keypoints(some.assembly).empty());
 
-    for (const auto& k : Yantra::vision_keypoints(some.assembly)) {
+    for (const auto& k : Kinesis::Vision::vision_keypoints(some.assembly)) {
         EXPECT_GE(k.position.x, quadrant.x);
         EXPECT_LE(k.position.x, quadrant.x + quadrant.w);
         EXPECT_GE(k.position.y, quadrant.y);
         EXPECT_LE(k.position.y, quadrant.y + quadrant.h);
     }
-    EXPECT_LT(Yantra::vision_keypoints(some.assembly).size(), Yantra::vision_keypoints(all.assembly).size());
+    EXPECT_LT(Kinesis::Vision::vision_keypoints(some.assembly).size(), Kinesis::Vision::vision_keypoints(all.assembly).size());
 }
 
 TEST_F(VisionAnalyzerTest, NullImageGivesAnEmptyAnalysis)
@@ -1085,7 +1085,7 @@ TEST_F(VisionAnalyzerTest, AnalyzerHoldsANullHandleUntilItIsFilled)
     held = frame;
     const auto analysis = analyzer.analyze_vision(held);
     ASSERT_TRUE(analysis.detect_features.has_value());
-    EXPECT_FALSE(Yantra::vision_keypoints(analysis.assembly).empty());
+    EXPECT_FALSE(Kinesis::Vision::vision_keypoints(analysis.assembly).empty());
 }
 
 } // namespace MayaFlux::Test::Vision

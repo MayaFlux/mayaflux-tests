@@ -2,7 +2,7 @@
 #include "../../support/test_metadata.hpp"
 
 #include "../../support/vision_test_support.hpp"
-#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -134,8 +134,8 @@ TEST_F(VisionMatrixTest, ExecuteAnalysesTheFrameAndKeepsItWithItsAnalysis)
 
     matrix->execute(blobs);
     const auto& analysis = matrix->analysis();
-    ASSERT_TRUE(!Yantra::vision_boxes(analysis.assembly).empty());
-    EXPECT_EQ(Yantra::vision_boxes(analysis.assembly).size(), 3U);
+    ASSERT_TRUE(!Kinesis::Vision::vision_boxes(analysis.assembly).empty());
+    EXPECT_EQ(Kinesis::Vision::vision_boxes(analysis.assembly).size(), 3U);
     EXPECT_EQ(matrix->frame(), blobs);
 
     const auto atlas = matrix->extractor()->crops(matrix->frame(), analysis, 8, 8);
@@ -198,8 +198,8 @@ TEST_F(VisionMatrixTest, CropsFromAnotherFrameUseTheAnalysisOfTheFirst)
     constexpr uint32_t tile = 8;
     const auto matrix = VisionMatrix::create({ .intents = KV::VisionIntent::FindElements }, VisionExtractMode::Crops);
     const auto analysis = matrix->analyze(scene.analysed);
-    ASSERT_TRUE(!Yantra::vision_boxes(analysis.assembly).empty());
-    EXPECT_EQ(Yantra::vision_boxes(analysis.assembly).size(), 3U);
+    ASSERT_TRUE(!Kinesis::Vision::vision_boxes(analysis.assembly).empty());
+    EXPECT_EQ(Kinesis::Vision::vision_boxes(analysis.assembly).size(), 3U);
 
     EXPECT_TRUE(tiles_match(matrix->extractor()->crops(scene.extracted, analysis, tile, tile), scene.colours, tile));
 

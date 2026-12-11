@@ -4,7 +4,7 @@
 #include "../../support/vision_test_support.hpp"
 #include "vitpose_support.hpp"
 
-#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vitpose_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -59,15 +59,15 @@ namespace {
         const auto image = frame();
         const auto blocking = matrix->analyze(image);
         ASSERT_TRUE(blocking.pose);
-        ASSERT_EQ(Yantra::vision_poses(blocking.assembly).size(), 1U);
+        ASSERT_EQ(Kinesis::Vision::vision_poses(blocking.assembly).size(), 1U);
 
         matrix->reset();
         const auto stepped = step_to_end(*matrix, image);
         ASSERT_TRUE(stepped->pose);
-        ASSERT_EQ(Yantra::vision_poses(stepped->assembly).size(), 1U);
+        ASSERT_EQ(Kinesis::Vision::vision_poses(stepped->assembly).size(), 1U);
         for (size_t j = 0; j < KV::joint_count; ++j) {
-            EXPECT_NEAR(Yantra::vision_poses(stepped->assembly)[0].joints[j].position.x, Yantra::vision_poses(blocking.assembly)[0].joints[j].position.x, 1e-5F);
-            EXPECT_NEAR(Yantra::vision_poses(stepped->assembly)[0].joints[j].position.y, Yantra::vision_poses(blocking.assembly)[0].joints[j].position.y, 1e-5F);
+            EXPECT_NEAR(Kinesis::Vision::vision_poses(stepped->assembly)[0].joints[j].position.x, Kinesis::Vision::vision_poses(blocking.assembly)[0].joints[j].position.x, 1e-5F);
+            EXPECT_NEAR(Kinesis::Vision::vision_poses(stepped->assembly)[0].joints[j].position.y, Kinesis::Vision::vision_poses(blocking.assembly)[0].joints[j].position.y, 1e-5F);
         }
     }
 
@@ -80,7 +80,7 @@ namespace {
         const auto got = step_to_end(*matrix, empty);
         ASSERT_TRUE(got->pose);
         EXPECT_EQ(got->pose->frame_size, (glm::uvec2 { VitPose::k_frame_w, VitPose::k_frame_h }));
-        EXPECT_EQ(Yantra::vision_poses(got->assembly).size(), 1U);
+        EXPECT_EQ(Kinesis::Vision::vision_poses(got->assembly).size(), 1U);
     }
 
     TEST_F(PoseMatrixTest, ResetMidStepDropsTheRun)
@@ -92,8 +92,8 @@ namespace {
         EXPECT_FALSE(matrix->get_operation<PoseAnalyzer>("pose")->busy());
         const auto got = step_to_end(*matrix, image);
         ASSERT_TRUE(got->pose);
-        EXPECT_EQ(Yantra::vision_poses(got->assembly).size(), 1U);
-        EXPECT_EQ(Yantra::vision_poses(got->assembly)[0].id, 1U);
+        EXPECT_EQ(Kinesis::Vision::vision_poses(got->assembly).size(), 1U);
+        EXPECT_EQ(Kinesis::Vision::vision_poses(got->assembly)[0].id, 1U);
     }
 
     TEST_F(PoseMatrixTest, ExecuteKeepsThePoseWithItsAnalysis)
@@ -101,7 +101,7 @@ namespace {
         auto matrix = posing();
         matrix->execute(frame());
         ASSERT_TRUE(matrix->analysis().pose);
-        EXPECT_EQ(Yantra::vision_poses(matrix->analysis().assembly).size(), 1U);
+        EXPECT_EQ(Kinesis::Vision::vision_poses(matrix->analysis().assembly).size(), 1U);
     }
 
 }

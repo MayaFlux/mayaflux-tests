@@ -3,7 +3,7 @@
 
 #include "../../support/vision_test_support.hpp"
 
-#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -41,13 +41,13 @@ namespace {
         const auto image = solid_region_frame(64, { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F }, glm::vec4(1.0F));
         VisionAnalyzer analyzer(analyzer_config(elements()));
         const auto want = analyzer.analyze_vision(image);
-        ASSERT_FALSE(Yantra::vision_boxes(want.assembly).empty());
+        ASSERT_FALSE(Kinesis::Vision::vision_boxes(want.assembly).empty());
 
         auto matrix = VisionMatrix::create(elements());
         for (const auto& got : { std::optional(matrix->analyze(image)), step_to_end(*matrix, image) }) {
             ASSERT_TRUE(got->assembly);
-            EXPECT_EQ(Yantra::vision_boxes(got->assembly).size(), Yantra::vision_boxes(want.assembly).size());
-            EXPECT_EQ(Yantra::vision_contours(got->assembly).size(), Yantra::vision_contours(want.assembly).size());
+            EXPECT_EQ(Kinesis::Vision::vision_boxes(got->assembly).size(), Kinesis::Vision::vision_boxes(want.assembly).size());
+            EXPECT_EQ(Kinesis::Vision::vision_contours(got->assembly).size(), Kinesis::Vision::vision_contours(want.assembly).size());
             EXPECT_FALSE(got->pose);
         }
     }
@@ -60,7 +60,7 @@ namespace {
         matrix->reset();
         const auto got = step_to_end(*matrix, image);
         ASSERT_TRUE(got->assembly);
-        EXPECT_EQ(Yantra::vision_boxes(got->assembly).size(), 1U);
+        EXPECT_EQ(Kinesis::Vision::vision_boxes(got->assembly).size(), 1U);
     }
 
     TEST_F(VisionMatrixStepTest, NullImageGivesNothing)

@@ -37,9 +37,9 @@ VisionSequence tracking_sequence(bool deferred)
     return builder.build();
 }
 
-const std::vector<TrackResult>* tracks_of(const VisionResult& result)
+std::shared_ptr<const std::vector<TrackResult>> tracks_of(const VisionResult& result)
 {
-    return std::get_if<std::vector<TrackResult>>(&result.structured);
+    return MayaFlux::Test::Vision::result_tracks(result);
 }
 
 VisionResult run_until_ready(VisionGpuExecutor& exec, const VisionSequence& sequence,
@@ -135,7 +135,7 @@ TEST_F(VisionExecutorSuspensionTest, DeferredRunPollsUntilTheWalkCompletes)
     EXPECT_FALSE(exec.is_suspended());
     ASSERT_NE(result.flow, nullptr);
 
-    const auto* tracks = tracks_of(result);
+    const auto tracks = tracks_of(result);
     ASSERT_NE(tracks, nullptr);
     const auto stats = measure_tracks(*tracks, k_flow_size, k_dx, k_dy, k_track_tolerance);
     EXPECT_GE(stats.tracked, 8U);
@@ -166,7 +166,7 @@ TEST_F(VisionExecutorSuspensionTest, PollingWhileSuspendedUsesTheFrameTheWalkSta
     }
     ASSERT_TRUE(polled.is_ready());
 
-    const auto* tracks = tracks_of(polled);
+    const auto tracks = tracks_of(polled);
     ASSERT_NE(tracks, nullptr);
     const auto stats = measure_tracks(*tracks, k_flow_size, k_dx, k_dy, k_track_tolerance);
     EXPECT_GE(stats.tracked, 8U);
@@ -234,12 +234,12 @@ TEST_F(VisionExecutorRepeatTest, RepeatedFrameRepublishesTheLastDistinctTracks)
     VisionGpuExecutor exec;
     static_cast<void>(exec.run(sequence, frame0, k_flow_size, k_flow_size));
     const auto distinct = exec.run(sequence, frame1, k_flow_size, k_flow_size);
-    const auto* first = tracks_of(distinct);
+    const auto first = tracks_of(distinct);
     ASSERT_NE(first, nullptr);
     ASSERT_FALSE(first->empty());
 
     const auto repeat = exec.run(sequence, frame1, k_flow_size, k_flow_size);
-    const auto* again = tracks_of(repeat);
+    const auto again = tracks_of(repeat);
     ASSERT_NE(again, nullptr);
     EXPECT_EQ(again->size(), first->size());
 }
@@ -299,10 +299,11 @@ TEST_F(VisionExecutorSelectLabelTest, SelectLabelKeepsOnlyTheChosenComponentOpaq
     ASSERT_EQ(result.component_boxes.size(), 3U);
 
     const auto label_at = [&](uint32_t x, uint32_t y) -> uint32_t {
-        for (const auto& box : result.component_boxes) {
-            const auto b = pixel_box(box, size, size);
+        for (size_t i = 0; i < result.component_boxes.size(); ++i) {
+            const auto& rect = result.component_boxes[i];
+            const auto b = pixel_box({ .x = rect.min.x, .y = rect.min.y, .w = rect.width(), .h = rect.height() }, size, size);
             if (x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]) {
-                return box.label_id;
+                return static_cast<uint32_t>(i + 1);
             }
         }
         return 0;

@@ -5,6 +5,7 @@
 #include "MayaFlux/Kakshya/NDData/NDData.hpp"
 #include "MayaFlux/Kakshya/Source/CameraContainer.hpp"
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Portal/Graphics/SamplerForge.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 #include "MayaFlux/Yantra/Analyzers/VisionAnalyzer.hpp"
@@ -15,6 +16,51 @@ namespace MayaFlux::Test::Vision {
 using ImageHandle = std::shared_ptr<Core::VKImage>;
 
 inline constexpr float k_alias_tolerance = 1e-3F;
+
+/** @brief The contours a step left in @p result, or null when no contour step ran. An empty vector means it ran and found none. */
+inline std::shared_ptr<const std::vector<Kinesis::Vision::Contour>> result_contours(const Kinesis::Vision::VisionResult& result)
+{
+    const auto* held = std::get_if<std::shared_ptr<Kakshya::MeshAssemblyContainer>>(&result.structured);
+    if (!held || !Kinesis::Vision::has_vision_source(*held, "contours")) {
+        return nullptr;
+    }
+    return std::make_shared<const std::vector<Kinesis::Vision::Contour>>(Kinesis::Vision::vision_contours(*held));
+}
+
+/** @brief The keypoints a step left in @p result, or null when no keypoint step ran. */
+inline std::shared_ptr<const std::vector<Kinesis::Vision::Keypoint>> result_keypoints(const Kinesis::Vision::VisionResult& result)
+{
+    const auto* held = std::get_if<std::shared_ptr<Kakshya::MeshAssemblyContainer>>(&result.structured);
+    if (!held || !Kinesis::Vision::has_vision_source(*held, "keypoints")) {
+        return nullptr;
+    }
+    return std::make_shared<const std::vector<Kinesis::Vision::Keypoint>>(Kinesis::Vision::vision_keypoints(*held));
+}
+
+/** @brief The tracks a step left in @p result, or null when no tracking step ran. */
+inline std::shared_ptr<const std::vector<Kinesis::Vision::TrackResult>> result_tracks(const Kinesis::Vision::VisionResult& result)
+{
+    const auto* held = std::get_if<std::shared_ptr<Kakshya::MeshAssemblyContainer>>(&result.structured);
+    if (!held || !Kinesis::Vision::has_vision_source(*held, "tracks")) {
+        return nullptr;
+    }
+    return std::make_shared<const std::vector<Kinesis::Vision::TrackResult>>(Kinesis::Vision::vision_tracks(*held));
+}
+
+/** @brief Add @p boxes and @p contours to @p assembly the way an analyzer does, the contours source even when it is empty. */
+inline void add_elements(Kakshya::MeshAssemblyContainer& assembly,
+    const std::vector<Kinesis::Vision::BoundingBox>& boxes,
+    const std::vector<Kinesis::Vision::Contour>& contours = {},
+    std::vector<Kakshya::SpatialAttribute> values = {})
+{
+    std::vector<Kinesis::AABB2D> rects;
+    rects.reserve(boxes.size());
+    for (const auto& box : boxes) {
+        rects.push_back(box.rect());
+    }
+    Kinesis::Vision::add_vision_boxes(assembly, rects, std::move(values));
+    Kinesis::Vision::add_vision_contours(assembly, contours);
+}
 
 /**
  * @brief Fixture for Vision executor tests: a headless backend with the

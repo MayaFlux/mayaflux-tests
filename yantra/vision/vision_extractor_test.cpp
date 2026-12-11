@@ -2,7 +2,7 @@
 #include "../../support/test_metadata.hpp"
 
 #include "../../support/vision_test_support.hpp"
-#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"
 #include "MayaFlux/Yantra/Workflows/Vision/VisionMatrix.hpp"
 
@@ -50,15 +50,15 @@ namespace {
         const std::vector<KV::Contour>& contours = {},
         std::vector<Kakshya::SpatialAttribute> values = {})
     {
-        auto assembly = Yantra::make_vision_assembly();
-        Yantra::add_vision_elements(*assembly, boxes, contours, std::move(values));
+        auto assembly = Kinesis::Vision::make_vision_assembly();
+        MayaFlux::Test::Vision::add_elements(*assembly, boxes, contours, std::move(values));
         return assembly;
     }
 
     Assembly keypoints_of(const std::vector<KV::Keypoint>& keypoints)
     {
-        auto assembly = Yantra::make_vision_assembly();
-        Yantra::add_vision_keypoints(*assembly, keypoints);
+        auto assembly = Kinesis::Vision::make_vision_assembly();
+        Kinesis::Vision::add_vision_keypoints(*assembly, keypoints);
         return assembly;
     }
 
@@ -238,7 +238,7 @@ TEST_F(VisionExtractorTest, MaskKeepsOnlyTheTargetLabelsSilhouette)
     VisionGpuExecutor executor;
     const auto result = executor.run(sequences[0].sequence, image, W, H);
 
-    const auto* contours = std::get_if<std::vector<KV::Contour>>(&result.structured);
+    const auto contours = MayaFlux::Test::Vision::result_contours(result);
     ASSERT_NE(contours, nullptr);
     ASSERT_FALSE(contours->empty());
 
@@ -394,7 +394,7 @@ TEST_F(VisionExtractorTest, FocusedCropFollowsTheRankingNotTheIndex)
     ASSERT_TRUE(scene.frame);
 
     scene.analysis.assembly = elements_of(
-        Yantra::vision_boxes(scene.analysis.assembly),
+        Kinesis::Vision::vision_boxes(scene.analysis.assembly),
         {
             { .area = 0.1F, .perimeter = 0.0F, .label_id = 1 },
             { .area = 0.3F, .perimeter = 0.0F, .label_id = 2 },
@@ -521,7 +521,7 @@ TEST_F(VisionExtractorTest, AnnotateDrawsBoxesAndTrackArrowsInTheirColours)
 
     KV::VisionAnalysis analysis;
     analysis.assembly = elements_of({ { .x = 0.25F, .y = 0.25F, .w = 0.5F, .h = 0.5F, .label_id = 1 } });
-    Yantra::add_vision_tracks(*analysis.assembly,
+    Kinesis::Vision::add_vision_tracks(*analysis.assembly,
         std::vector<KV::TrackResult> {
             { .position = { 0.9F, 0.1F }, .tracked = true, .previous = { 0.1F, 0.1F } },
             { .position = { 0.9F, 0.9F }, .tracked = false, .previous = { 0.1F, 0.9F } },

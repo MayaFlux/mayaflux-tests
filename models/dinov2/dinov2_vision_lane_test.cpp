@@ -5,7 +5,7 @@
 
 #include "../../support/vision_test_support.hpp"
 
-#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/IO/Tensor/SafetensorsFormat.hpp"
 #include "MayaFlux/IO/Tensor/TorchFormat.hpp"
 #include "MayaFlux/Yantra/Executors/Vision/DinoV2Model.hpp"
@@ -306,9 +306,9 @@ TEST_F(DinoV2VisionLaneTest, AClassMaskOfEveryClassIsOneElementAcrossTheFrame)
     const auto analysis = analyzer.analyze_vision(lane_frame());
 
     ASSERT_TRUE(analysis.assembly);
-    ASSERT_EQ(Yantra::vision_boxes(analysis.assembly).size(), 1U);
-    EXPECT_GT(Yantra::vision_boxes(analysis.assembly)[0].w, 0.95F);
-    EXPECT_GT(Yantra::vision_boxes(analysis.assembly)[0].h, 0.95F);
+    ASSERT_EQ(Kinesis::Vision::vision_boxes(analysis.assembly).size(), 1U);
+    EXPECT_GT(Kinesis::Vision::vision_boxes(analysis.assembly)[0].w, 0.95F);
+    EXPECT_GT(Kinesis::Vision::vision_boxes(analysis.assembly)[0].h, 0.95F);
     ASSERT_NE(analysis.class_map, nullptr);
 }
 
@@ -322,8 +322,8 @@ TEST_F(DinoV2VisionLaneTest, AClassMaskOfNoClassIsEmptyWhetherTheIndexIsOutOfRan
     const auto analysis = analyzer.analyze_vision(lane_frame());
 
     ASSERT_TRUE(analysis.assembly);
-    EXPECT_TRUE(Yantra::vision_boxes(analysis.assembly).empty());
-    EXPECT_TRUE(Yantra::vision_contours(analysis.assembly).empty());
+    EXPECT_TRUE(Kinesis::Vision::vision_boxes(analysis.assembly).empty());
+    EXPECT_TRUE(Kinesis::Vision::vision_contours(analysis.assembly).empty());
 }
 
 TEST_F(DinoV2VisionLaneTest, TheClassMapNamesTheClassTheHeadScoresHighestOnMostOfThePatches)
@@ -383,7 +383,7 @@ TEST_F(DinoV2VisionLaneTest, AClassMaskRunsBesideAClassicalIntentAndTheModelStil
 
     ASSERT_TRUE(first.assembly);
     ASSERT_TRUE(second.assembly);
-    EXPECT_EQ(Yantra::vision_boxes(first.assembly).size(), Yantra::vision_boxes(second.assembly).size());
+    EXPECT_EQ(Kinesis::Vision::vision_boxes(first.assembly).size(), Kinesis::Vision::vision_boxes(second.assembly).size());
     EXPECT_NE(first.detect_edges, nullptr);
     ASSERT_TRUE(first.classify.has_value());
     ASSERT_TRUE(second.classify.has_value());
@@ -412,9 +412,9 @@ TEST_F(DinoV2VisionLaneTest, ElementsOfAClassMaskCarryTheirMostFrequentClassAndI
     const auto analysis = analyzer.analyze_vision(lane_frame());
 
     ASSERT_TRUE(analysis.assembly);
-    const auto boxes = Yantra::vision_boxes(analysis.assembly);
-    const auto class_ids = Yantra::vision_box_values<uint32_t>(analysis.assembly, "class_id");
-    const auto class_confidence = Yantra::vision_box_values<float>(analysis.assembly, "class_confidence");
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
+    const auto class_ids = Kinesis::Vision::vision_box_values<uint32_t>(analysis.assembly, "class_id");
+    const auto class_confidence = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "class_confidence");
     ASSERT_EQ(boxes.size(), 1U);
     ASSERT_EQ(class_ids.size(), boxes.size());
     ASSERT_EQ(class_confidence.size(), boxes.size());
@@ -446,8 +446,8 @@ TEST_F(DinoV2VisionLaneTest, AnElementsClassCanBePickedByLabelAndNoLabelPicksNot
     VisionAnalyzer analyzer(lane_config(class_mask_query({})));
     const auto analysis = analyzer.analyze_vision(lane_frame());
     ASSERT_TRUE(analysis.assembly);
-    ASSERT_EQ(Yantra::vision_box_values<uint32_t>(analysis.assembly, "class_id").size(), 1U);
-    const uint32_t own = Yantra::vision_box_values<uint32_t>(analysis.assembly, "class_id")[0];
+    ASSERT_EQ(Kinesis::Vision::vision_box_values<uint32_t>(analysis.assembly, "class_id").size(), 1U);
+    const uint32_t own = Kinesis::Vision::vision_box_values<uint32_t>(analysis.assembly, "class_id")[0];
 
     Yantra::VisionExtractor extractor;
     EXPECT_EQ(extractor.select_element(analysis, Yantra::ElementFocus { .criterion = Yantra::ElementCriterion::Label, .label = own }), 0U);
@@ -495,7 +495,7 @@ TEST_F(DinoV2VisionLaneTest, FramesOfAnotherShapeThroughOneAnalyzerEachGetTheirO
     EXPECT_EQ(other.class_map->get_width(), k_frame_size);
     EXPECT_EQ(other.class_map->get_height(), k_frame_size / 2);
     ASSERT_TRUE(other.assembly);
-    EXPECT_EQ(Yantra::vision_box_values<uint32_t>(other.assembly, "class_id").size(), Yantra::vision_boxes(other.assembly).size());
+    EXPECT_EQ(Kinesis::Vision::vision_box_values<uint32_t>(other.assembly, "class_id").size(), Kinesis::Vision::vision_boxes(other.assembly).size());
     expect_same_embedding(*again.embed, embedding_values(*first.embed));
 }
 

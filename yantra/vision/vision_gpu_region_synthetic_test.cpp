@@ -31,7 +31,7 @@ TEST_F(VisionGpuRegionTest, HarrisResponseIsZeroOutsideTheRegionAndKeypointsStay
 
     VisionGpuExecutor exec;
     const auto result = exec.run(sequence, frame, size, size);
-    const auto* keypoints = std::get_if<std::vector<Keypoint>>(&result.structured);
+    const auto keypoints = MayaFlux::Test::Vision::result_keypoints(result);
     ASSERT_NE(keypoints, nullptr);
     ASSERT_FALSE(keypoints->empty());
     ASSERT_NE(result.images.harris_response, nullptr);
@@ -82,7 +82,7 @@ TEST_F(VisionGpuRegionTest, PeakExtractionRestrictedToARegionKeepsExactlyTheInte
                                   .build();
         VisionGpuExecutor exec;
         const auto result = exec.run(sequence, frame, size, size);
-        const auto* keypoints = std::get_if<std::vector<Keypoint>>(&result.structured);
+        const auto keypoints = MayaFlux::Test::Vision::result_keypoints(result);
         return keypoints ? *keypoints : std::vector<Keypoint> {};
     };
 
@@ -120,7 +120,7 @@ TEST_F(VisionGpuRegionTest, TrackingInsideARegionFollowsTheShiftWithinOnePixel)
     VisionGpuExecutor exec;
     static_cast<void>(exec.run(sequence, frame0, size, size));
     const auto result = exec.run(sequence, frame1, size, size);
-    const auto* tracks = std::get_if<std::vector<TrackResult>>(&result.structured);
+    const auto tracks = MayaFlux::Test::Vision::result_tracks(result);
     ASSERT_NE(tracks, nullptr);
     ASSERT_GE(tracks->size(), 4U);
 

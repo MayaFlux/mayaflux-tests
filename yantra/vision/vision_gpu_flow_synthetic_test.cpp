@@ -15,9 +15,9 @@ using Yantra::VisionGpuExecutor;
 
 namespace {
 
-const std::vector<TrackResult>* vision_gpu_flow_synthetic_tracks_of(const VisionResult& result)
+std::shared_ptr<const std::vector<TrackResult>> vision_gpu_flow_synthetic_tracks_of(const VisionResult& result)
 {
-    return std::get_if<std::vector<TrackResult>>(&result.structured);
+    return MayaFlux::Test::Vision::result_tracks(result);
 }
 
 VisionResult run_to_ready(VisionGpuExecutor& exec, const VisionSequence& sequence,
@@ -87,7 +87,7 @@ TEST_P(VisionGpuSparseFlowTest, TracksRecoverTheKnownShiftOnTheSecondFrame)
 
     const auto second = run_to_ready(exec, sequence, frame1, c.size, polls);
     ASSERT_TRUE(second.is_ready());
-    const auto* tracks = vision_gpu_flow_synthetic_tracks_of(second);
+    const auto tracks = vision_gpu_flow_synthetic_tracks_of(second);
     ASSERT_NE(tracks, nullptr);
 
     const auto stats = measure_tracks(*tracks, c.size, c.dx, c.dy, c.tolerance);
@@ -146,7 +146,7 @@ TEST_P(VisionGpuPersistenceTest, TracksPersistAcrossFramesWithUniqueIdsAndTheCap
         const auto frame = flow_frame(c.size, c.dx * static_cast<float>(k), c.dy * static_cast<float>(k), false);
         ASSERT_NE(frame, nullptr);
         const auto result = exec.run(sequence, frame, c.size, c.size);
-        const auto* tracks = vision_gpu_flow_synthetic_tracks_of(result);
+        const auto tracks = vision_gpu_flow_synthetic_tracks_of(result);
         if (c.host_tracks) {
             if (tracks) {
                 last = *tracks;
@@ -220,7 +220,7 @@ TEST_F(VisionGpuFlowSequenceTest, SparseAndDenseTrackTheSameShiftFromOneChainedS
     EXPECT_EQ(first.flow, nullptr);
 
     const auto check = [&](const VisionResult& result) {
-        const auto* tracks = vision_gpu_flow_synthetic_tracks_of(result);
+        const auto tracks = vision_gpu_flow_synthetic_tracks_of(result);
         ASSERT_NE(tracks, nullptr);
         ASSERT_NE(result.flow, nullptr);
         const auto sparse = measure_tracks(*tracks, size, dx, dy, tolerance);
@@ -411,7 +411,8 @@ TEST_F(VisionGpuShearFlowTest, SpatiallyVaryingHorizontalMotionIsRecoveredInBoth
 
     size_t sparse_tracked = 0;
     size_t sparse_within = 0;
-    for (const auto& track : *vision_gpu_flow_synthetic_tracks_of(second)) {
+    const auto second_tracks = vision_gpu_flow_synthetic_tracks_of(second);
+    for (const auto& track : *second_tracks) {
         const glm::vec2 source = track.previous * static_cast<float>(size);
         const glm::vec2 expected(shear * (source.y - center), 0.0F);
         const glm::vec2 target = source + expected;
@@ -495,7 +496,8 @@ TEST_P(VisionGpuOcclusionFlowTest, SparseRejectsTheOccluderAndDenseRecoversTheEx
     size_t rejected = 0;
     size_t exterior_tracked = 0;
     size_t exterior_within = 0;
-    for (const auto& track : *vision_gpu_flow_synthetic_tracks_of(second)) {
+    const auto second_tracks = vision_gpu_flow_synthetic_tracks_of(second);
+    for (const auto& track : *second_tracks) {
         const glm::vec2 source = track.previous * static_cast<float>(size);
         const glm::vec2 target = source + glm::vec2(dx, dy);
         if (source.x < 8.0F || source.y < 8.0F
