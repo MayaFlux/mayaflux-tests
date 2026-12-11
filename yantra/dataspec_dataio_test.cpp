@@ -100,7 +100,8 @@ namespace {
         spec<Eigen::VectorXcd, std::vector<std::span<std::complex<double>>>, Multi, Variants>("ComplexVector", true, true, false, true),
         spec<Kakshya::CompositeArray, const Kakshya::CompositeArray&, void, void>("CompositeArray", false, false, false, true),
         spec<std::shared_ptr<Kakshya::CompositeContainer>, const Kakshya::CompositeArray&, void, void>("CompositeContainer", false, false, false, true),
-        spec<std::shared_ptr<Kakshya::TensorContainer>, const Kakshya::TensorData&, void, void>("TensorContainer", false, false, false, true)),
+        spec<std::shared_ptr<Kakshya::TensorContainer>, const Kakshya::TensorData&, void, void>("TensorContainer", false, false, false, true),
+        spec<std::shared_ptr<Kakshya::MeshAssemblyContainer>, const Kakshya::MeshAssemblyData&, void, void>("MeshAssemblyContainer", false, false, false, true)),
         [](const auto& info) { return info.param.name; });
 
     static_assert(VariantVector<Variants>);
@@ -121,6 +122,8 @@ namespace {
     static_assert(SourceContainer<Kakshya::SoundFileContainer>);
     static_assert(SourceContainer<Kakshya::CompositeContainer>);
     static_assert(SourceContainer<Kakshya::TensorContainer>);
+    static_assert(SourceContainer<Kakshya::MeshAssemblyContainer>);
+    static_assert(std::same_as<container_family_t<Kakshya::MeshAssemblyContainer>, Kakshya::MeshAssemblyContainer>);
     static_assert(!SourceContainer<Samples>);
     static_assert(std::same_as<container_family_t<Kakshya::SoundFileContainer>, Kakshya::SignalSourceContainer>);
     static_assert(std::same_as<container_family_t<Kakshya::CompositeContainer>, Kakshya::CompositeContainer>);
@@ -129,7 +132,8 @@ namespace {
     concept NumericallyExtractable = requires(T& datum) { OperationHelper::extract_structured_double(datum); };
     static_assert(NumericallyExtractable<ContainerIO>);
     static_assert(NumericallyExtractable<TensorContainerIO>);
-    static_assert(!NumericallyExtractable<CompositeContainerIO>);
+    static_assert(NumericallyExtractable<CompositeContainerIO>);
+    static_assert(NumericallyExtractable<MeshAssemblyContainerIO>);
     static_assert(std::same_as<native_element_t<Variant>, void>);
     static_assert(std::same_as<native_element_t<Variants>, void>);
     static_assert(std::same_as<native_element_t<std::vector<float>>, float>);

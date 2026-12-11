@@ -209,6 +209,20 @@ namespace {
         EXPECT_DOUBLE_EQ(right[149], -2.0 * 550.0);
     }
 
+    TEST_F(OperationsViewTest, ATensorRunsThePickedOperationWithItsSettings)
+    {
+        ASSERT_TRUE(view->add("MathematicalTransformer"));
+        set_math("MathematicalTransformer", MathematicalOperation::GAIN, 2.0);
+        const auto tensor = std::make_shared<Kakshya::TensorContainer>(
+            *Kakshya::TensorData::from_values<float>(std::vector<float> { 1.0F, 2.0F, 3.0F }));
+
+        const auto answer = view->run(std::any(Yantra::TensorContainerIO { tensor }));
+
+        const auto* scaled = std::any_cast<Yantra::TensorContainerIO>(&answer);
+        ASSERT_NE(scaled, nullptr);
+        EXPECT_EQ(scaled->data->get_data().to_vector<double>(), (std::vector<double> { 2.0, 4.0, 6.0 }));
+    }
+
     TEST_F(OperationsViewTest, AScopeIsDrawnBesideAddAndIsLaidOutAgainWhenWhatItReadsChanges)
     {
         EXPECT_FALSE(view->area("scope")) << "nothing says what the chain runs on";

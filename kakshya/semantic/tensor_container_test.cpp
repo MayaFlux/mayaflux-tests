@@ -537,5 +537,80 @@ namespace {
         EXPECT_EQ(container.get_dimensions()[0].size, 3U);
     }
 
+    struct HeldRamp {
+        std::shared_ptr<int> reads = std::make_shared<int>(0);
+        std::shared_ptr<TensorContainer> container = TensorContainer::holding(
+            TensorSpec::contiguous(TensorDType::of<float>(), { 2, 3 }, "held"),
+            { .address = 64,
+                .keep = reads,
+                .read = [count = reads](std::span<std::byte> destination) {
+                    ++*count;
+                    Floats values(destination.size() / sizeof(float));
+                    std::iota(values.begin(), values.end(), 0.0F);
+                    std::memcpy(destination.data(), values.data(), destination.size());
+                    return true;
+                } });
+    };
+
+    TEST(TensorContainerHoldingTest, ItsShapeIsKnownWithoutReadingAndItIsReadOnce)
+    {
+        HeldRamp held;
+        ASSERT_NE(held.container, nullptr);
+
+        EXPECT_TRUE(held.container->is_held());
+        EXPECT_EQ(held.container->device_address(), 64U);
+        EXPECT_EQ(held.container->get_total_elements(), 6U);
+        EXPECT_EQ(held.container->get_dimensions().size(), 2U);
+        EXPECT_EQ(held.container->get_num_frames(), 2U);
+        EXPECT_EQ(*held.reads, 0);
+
+        EXPECT_EQ(held.container->get_data().to_vector<float>(), (Floats { 0, 1, 2, 3, 4, 5 }));
+        EXPECT_EQ(held.container->get_region_data(Region({ 1 }, { 1 })).front().to_vector<float>(), (Floats { 3, 4, 5 }));
+        EXPECT_EQ(*held.reads, 1);
+        EXPECT_TRUE(held.container->is_held());
+    }
+
+    TEST(TensorContainerHoldingTest, AWriteByTheHostLetsGoOfTheDeviceMemory)
+    {
+        HeldRamp held;
+        const std::weak_ptr<int> keep = held.reads;
+
+        held.container->set_region_data(Region({ 0, 0 }, { 0, 2 }),
+            { *TensorData::from_values<float>(Floats { 9, 9, 9 }, { 1, 3 }) });
+        held.reads.reset();
+
+        EXPECT_FALSE(held.container->is_held());
+        EXPECT_EQ(held.container->device_address(), 0U);
+        EXPECT_TRUE(keep.expired());
+        EXPECT_EQ(held.container->get_data().to_vector<float>(), (Floats { 9, 9, 9, 3, 4, 5 }));
+    }
+
+    TEST(TensorContainerHoldingTest, ACopyReadsTheTensorAndOwnsItsOwnValues)
+    {
+        HeldRamp held;
+
+        TensorContainer copy(*held.container);
+        EXPECT_EQ(*held.reads, 1);
+        copy.set_region_data(Region({ 0, 0 }, { 0, 2 }),
+            { *TensorData::from_values<float>(Floats { 9, 9, 9 }, { 1, 3 }) });
+
+        EXPECT_TRUE(held.container->is_held());
+        EXPECT_EQ(held.container->get_data().to_vector<float>(), (Floats { 0, 1, 2, 3, 4, 5 }));
+        EXPECT_EQ(copy.get_data().to_vector<float>(), (Floats { 9, 9, 9, 3, 4, 5 }));
+
+        copy = *held.container;
+        EXPECT_EQ(copy.get_data().to_vector<float>(), (Floats { 0, 1, 2, 3, 4, 5 }));
+        EXPECT_EQ(*held.reads, 1);
+    }
+
+    TEST(TensorContainerHoldingTest, MemoryThatCannotBeReadAndStridedSpecsAreRefused)
+    {
+        auto spec = TensorSpec::contiguous(TensorDType::of<float>(), { 2, 3 });
+        EXPECT_EQ(TensorContainer::holding(spec, {}), nullptr);
+
+        spec.strides = { 1, 2 };
+        EXPECT_EQ(TensorContainer::holding(spec, { .read = [](std::span<std::byte>) { return true; } }), nullptr);
+    }
+
 }
 }

@@ -116,6 +116,28 @@ namespace {
         EXPECT_EQ(after->address, address);
     }
 
+    TYPED_TEST(SharedSeriesGpuTest, ASharedTensorIsReadFromTheBufferItHoldsEvenPastItsOwner)
+    {
+        EXPECT_EQ(Yantra::shared_tensor(Yantra::SharedSlot {}), nullptr);
+
+        auto owner = make_owner();
+        owner->ensure_shared_buffer(0, k_result, 6, k_shared_series_word);
+        const std::vector<double> sent { 1.0, -2.0, 3.0, -4.0, 5.0, -6.0 };
+        owner->upload_shared_raw(0, k_result, reinterpret_cast<const uint8_t*>(sent.data()), sent.size() * sizeof(double));
+
+        EXPECT_EQ(Yantra::shared_tensor(*owner, 0, k_result, { 7 }), nullptr);
+        const auto held = Yantra::shared_tensor(*owner, 0, k_result, { 2, 3 }, "held");
+        ASSERT_NE(held, nullptr);
+        EXPECT_TRUE(held->is_held());
+        EXPECT_EQ(held->device_address(), owner->shared_buffer_address(0, k_result));
+        EXPECT_EQ(held->get_total_elements(), 6U);
+
+        owner->ensure_shared_buffer(0, k_result, 4096, k_shared_series_word);
+        owner.reset();
+
+        EXPECT_EQ(held->get_data().template to_vector<double>(), sent);
+    }
+
     TYPED_TEST(SharedSeriesGpuTest, ASourceOutlivesItsOwner)
     {
         auto owner = make_owner();
