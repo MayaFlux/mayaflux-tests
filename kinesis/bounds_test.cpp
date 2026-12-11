@@ -63,6 +63,34 @@ TEST(AABB2DTest, OverlapsCountsTouchingEdgesButNotGaps)
     EXPECT_FALSE(box.overlaps({ .min = { 0.F, -3.F }, .max = { 2.F, -0.01F } }));
 }
 
+TEST(AABB2DTest, IntersectionIsWhatBothCoverAndNothingAcrossAGap)
+{
+    const AABB2D box { .min = { 0.F, 0.F }, .max = { 2.F, 2.F } };
+
+    const auto shared = box.intersection({ .min = { 1.F, -1.F }, .max = { 3.F, 1.F } });
+    ASSERT_TRUE(shared);
+    EXPECT_EQ(shared->min, glm::vec2(1.F, 0.F));
+    EXPECT_EQ(shared->max, glm::vec2(2.F, 1.F));
+
+    const auto touching = box.intersection({ .min = { 2.F, 0.F }, .max = { 4.F, 2.F } });
+    ASSERT_TRUE(touching);
+    EXPECT_FLOAT_EQ(touching->area(), 0.F);
+
+    EXPECT_FALSE(box.intersection({ .min = { 2.5F, 0.F }, .max = { 4.F, 2.F } }));
+}
+
+TEST(AABB2DTest, IntersectionOverUnionIsOneForTheSameBoxAndZeroWithoutSharedArea)
+{
+    const AABB2D box { .min = { 0.F, 0.F }, .max = { 2.F, 2.F } };
+
+    EXPECT_FLOAT_EQ(box.intersection_over_union(box), 1.F);
+    EXPECT_FLOAT_EQ(box.intersection_over_union({ .min = { 1.F, 0.F }, .max = { 3.F, 2.F } }), 1.F / 3.F);
+    EXPECT_FLOAT_EQ(box.intersection_over_union({ .min = { 0.5F, 0.5F }, .max = { 1.F, 1.F } }), 0.0625F);
+    EXPECT_FLOAT_EQ(box.intersection_over_union({ .min = { 2.F, 0.F }, .max = { 4.F, 2.F } }), 0.F);
+    EXPECT_FLOAT_EQ(box.intersection_over_union({ .min = { 5.F, 5.F }, .max = { 6.F, 6.F } }), 0.F);
+    EXPECT_FLOAT_EQ(box.intersection_over_union({ .min = { 1.F, 1.F }, .max = { 1.F, 1.F } }), 0.F);
+}
+
 TEST(AABB2DTest, ExtentsAndCentre)
 {
     const AABB2D box { .min = { -1.F, -2.F }, .max = { 3.F, 4.F } };

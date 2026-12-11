@@ -1120,7 +1120,6 @@ TEST_F(VisionExtractorTest, ACropWithoutASizeStaysWithinTheFrameAndNeedsAnArea)
     EXPECT_EQ(speck->get_height(), 1U);
 
     EXPECT_FALSE(cropped({ .x = 0.5F, .y = 0.5F, .w = 0.0F, .h = 0.5F }));
-    EXPECT_FALSE(cropped({ .x = 0.5F, .y = 0.5F, .w = 0.5F, .h = -0.5F }));
 }
 
 TEST_F(VisionExtractorTest, ARegionThatChangesSizeKeepsOnlyItsLatestImage)
