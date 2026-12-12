@@ -1,0 +1,67 @@
+#pragma once
+
+/**
+ * @file live_types.hpp
+ * @brief Types shared by the host and by live code, for the live matrix.
+ */
+
+#include <array>
+#include <deque>
+#include <list>
+#include <set>
+
+namespace hc {
+
+struct Pod {
+    int a;
+    float b;
+};
+
+struct Base {
+    virtual ~Base() = default;
+    virtual std::string name() const { return "base"; }
+};
+
+struct Derived : Base {
+    int extra = 7;
+    std::string name() const override { return "derived"; }
+};
+
+struct alignas(64) Wide {
+    double v[8];
+};
+
+enum class Colour : uint8_t {
+    Red,
+    Green
+};
+
+struct Bits {
+    unsigned a : 3;
+    unsigned b : 5;
+};
+
+union Number {
+    float f;
+    uint32_t u;
+};
+
+template <class T>
+struct Box {
+    T value;
+    T twice() const { return value + value; }
+};
+
+struct Thrower {
+    void fire() const { throw std::runtime_error("host threw"); }
+};
+
+struct Counter {
+    std::atomic<int> n { 0 };
+    std::mutex m;
+};
+
+/** @brief Defined in the host executable only, not in this header. */
+int host_only_function(int x);
+
+} // namespace hc

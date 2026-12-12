@@ -1,0 +1,17 @@
+// Windows, sound, coroutines, rendering, inspection and workflows. Opens windows and makes a quiet tone.
+setup_workflows|#include "MayaFlux/WorkflowIncludes.hpp"
+setup_window|auto window = create_window({ "live media", 800, 600 }); window->show();
+setup_counters|auto ticks = std::make_shared<std::atomic<int>>(0); auto co_n = std::make_shared<std::atomic<int>>(0); auto gfx_n = std::make_shared<std::atomic<int>>(0);
+tone|auto tone = vega.Sine(220.0F, 0.02F) | Audio[0]; T("tone", tone != nullptr);
+metro|schedule_metro(0.05, [] { ++*ticks; }, "live_metro"); std::this_thread::sleep_for(std::chrono::milliseconds(600)); T("metro", ticks->load() > 3);
+audio_coroutine|Vruta::SoundRoutine counting(std::shared_ptr<std::atomic<int>> n) { for (int i = 0; i < 40; ++i) { try { if (i % 3 == 0) { throw std::runtime_error("inside"); } ++*n; } catch (const std::exception&) { ++*n; } co_await Kriya::SampleDelay { 480 }; } } get_scheduler()->add_task(std::make_shared<Vruta::SoundRoutine>(counting(co_n)), "live_co", true); std::this_thread::sleep_for(std::chrono::seconds(1)); T("audio_coroutine", co_n->load() == 40);
+graphics_coroutine|Vruta::GraphicsRoutine frames(std::shared_ptr<std::atomic<int>> n) { std::string held(64, 'x'); for (int i = 0; i < 30; ++i) { *n += static_cast<int>(held.size() / 64); co_await Kriya::FrameDelay { 1 }; } } get_scheduler()->add_task(std::make_shared<Vruta::GraphicsRoutine>(frames(gfx_n)), "live_gfx", true); std::this_thread::sleep_for(std::chrono::seconds(2)); T("graphics_coroutine", gfx_n->load() == 30);
+particles|auto particles = vega.ParticleNetwork(500, glm::vec3(-1.0F), glm::vec3(1.0F), Kinesis::SpatialDistribution::FIBONACCI_SPHERE) | Graphics; auto particle_buf = vega.NetworkGeometryBuffer(particles) | Graphics; particle_buf->setup_rendering({ .target_window = window }); T("particles", particle_buf != nullptr);
+texture|auto img = vega.read_image("{ROOT}/res/texture.png") | Graphics; img->setup_rendering({ .target_window = window }); T("texture", img != nullptr);
+key_binding|on_key_pressed(window, IO::Keys::N1, [] { std::cout << "key " << ticks->load() << std::endl; }); T("key_binding", true);
+inspect_buffers|Portal::Forma::inspect_buffers(); T("inspect_buffers", true);
+audio_from_path|auto loaded = get_io_manager()->load_audio_bounded("{ROOT}/res/audio.wav", 48000 * 10, true); T("audio_from_path", loaded && loaded->get_num_frames() > 0);
+@manual audio_from_picker|auto picked = choose_audio_bounded(48000 * 10, true); T("audio_from_picker", picked && picked->get_num_frames() > 0);
+voiced_include|#include "{ROOT}/src/examples/voiced_code.hpp"
+voiced_grains|MayaFlux::Config::set_project_root("{ROOT}"); voiced_grains(); T("voiced_grains", true);
+voiced_in_code|voiced_code(); T("voiced_in_code", true);

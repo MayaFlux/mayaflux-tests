@@ -1,0 +1,33 @@
+// Ordinary C++ typed live. One block per line: name|code.
+setup_regex_inc|#include <regex>
+setup_random_inc|#include <random>
+static_local|int f_sl() { static std::vector<int> v(3, 1); return v.size(); } std::cout << "OK static_local " << f_sl() << f_sl() << std::endl;
+thread_local_var|thread_local int tl = 5; std::thread([] { tl = 9; }).join(); std::cout << "OK thread_local " << tl << std::endl;
+aligned_new|struct alignas(64) A64 { int v = 3; }; auto a64 = std::make_unique<A64>(); std::cout << "OK aligned_new " << a64->v << std::endl;
+array_new|int* arr = new int[10]{1}; std::cout << "OK array_new " << arr[0] << std::endl; delete[] arr;
+aligned_array|struct alignas(32) A32 { float f[8]; }; auto aa = std::make_unique<A32[]>(4); std::cout << "OK aligned_array" << std::endl;
+node_shared|auto sn = std::make_shared<MayaFlux::Nodes::Generator::Sine>(440.0F); std::cout << "OK node_shared " << sn->get_frequency() << std::endl;
+persistent|auto pk = MayaFlux::make_persistent_shared<int>(41); std::cout << "OK persistent " << *pk << std::endl;
+find|std::vector<int> fv{1,2,3}; std::cout << "OK find " << *std::find(fv.begin(), fv.end(), 2) << std::string("abc").rfind('b') << std::endl;
+minmax|std::vector<float> mm{3,1,2}; std::cout << "OK minmax " << *std::min_element(mm.begin(), mm.end()) << std::ranges::max(mm) << std::endl;
+sort_reverse|std::vector<int> sr{3,1,2}; std::ranges::sort(sr); std::ranges::reverse(sr); std::cout << "OK sort_reverse " << sr[0] << std::ranges::count(sr, 2) << std::endl;
+format_top|std::cout << std::format("OK format {:.2f} {}", 3.14159, std::string("x")) << std::endl;
+sstream|std::stringstream ss; ss << 1.5 << " " << 7; double d_ss; int i_ss; ss >> d_ss >> i_ss; std::cout << "OK sstream " << d_ss << i_ss << std::endl;
+regex|std::cout << "OK regex " << std::regex_match("abc123", std::regex("[a-z]+[0-9]+")) << std::endl;
+filesystem|std::cout << "OK filesystem " << std::filesystem::exists(std::filesystem::current_path()) << std::endl;
+chrono_top|auto t0 = std::chrono::steady_clock::now(); std::this_thread::sleep_for(std::chrono::milliseconds(2)); std::cout << "OK chrono " << (std::chrono::steady_clock::now() > t0) << std::endl;
+random|std::mt19937 rng(1); std::uniform_real_distribution<double> ud(0, 1); std::cout << "OK random " << (ud(rng) < 1) << std::endl;
+async_future|std::cout << "OK async " << std::async(std::launch::async, [] { return 6 * 7; }).get() << std::endl;
+mutex_cv|void mc() { std::mutex mx; std::condition_variable cv; bool go = false; std::thread th([&] { std::lock_guard lk(mx); go = true; cv.notify_one(); }); { std::unique_lock lk(mx); cv.wait(lk, [&] { return go; }); } th.join(); std::cout << "OK mutex_cv" << std::endl; } mc();
+call_once|std::once_flag of; std::call_once(of, [] { std::cout << "OK call_once" << std::endl; });
+atomic_wait|std::atomic<int> at{1}; at.notify_all(); at.wait(0); std::cout << "OK atomic_wait" << std::endl;
+coroutine|struct Gen { struct promise_type { int v; Gen get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; } std::suspend_always initial_suspend() { return {}; } std::suspend_always final_suspend() noexcept { return {}; } std::suspend_always yield_value(int x) { v = x; return {}; } void return_void() {} void unhandled_exception() {} }; std::coroutine_handle<promise_type> h; }; Gen counter() { co_yield 5; } auto g = counter(); g.h.resume(); std::cout << "OK coroutine " << g.h.promise().v << std::endl; g.h.destroy();
+function_any|std::function<int(int)> fn = [k = 2](int x) { return x * k; }; std::any an = 5; std::variant<int, std::string> va = "s"; std::cout << "OK function_any " << fn(4) << std::any_cast<int>(an) << std::get<1>(va) << std::endl;
+global_dtor|struct Bye { ~Bye() { std::cout << "OK global_dtor ran" << std::endl; } }; Bye bye_global; std::cout << "OK global_dtor declared" << std::endl;
+glm_eigen|glm::vec4 gv(1.0F); Eigen::MatrixXf em = Eigen::MatrixXf::Identity(8, 8); std::cout << "OK glm_eigen " << glm::length(gv) << " " << (em * em).trace() << std::endl;
+charconv|char cb[32]; auto r = std::to_chars(cb, cb + 32, 1.25); double back; std::from_chars(cb, r.ptr, back); std::cout << "OK charconv " << back << std::endl;
+format_fn|void ff() { std::cout << std::format("OK format_fn {:.2f}", 3.14159) << std::endl; } ff();
+chrono_fn|void fc() { auto a = std::chrono::steady_clock::now(); std::cout << "OK chrono_fn " << (std::chrono::steady_clock::now() >= a) << std::endl; } fc();
+int128|__int128 big = 1; big <<= 100; big /= 3; std::cout << "OK int128 " << (big > 0) << std::endl;
+big_frame|void bf() { char buffer[100000]{}; buffer[99999] = 1; std::cout << "OK big_frame " << int(buffer[99999]) << std::endl; } bf();
+heap_cross|auto s = MayaFlux::make_persistent_shared<std::vector<std::string>>(); for (int i = 0; i < 2000; ++i) s->push_back(std::string(100, 'x')); MayaFlux::internal::cleanup_persistent_store(); std::cout << "OK heap_cross " << MayaFlux::Config::project_root().size() << std::endl;

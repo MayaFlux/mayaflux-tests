@@ -1,0 +1,5 @@
+// A block that does not compile must not break later blocks. typo_* lines are meant to fail.
+@fails typo_template|auto poisoned = std::make_shared<std::atomic<long>>(1); this is not C++;
+template_after_typo|auto fine = std::make_shared<std::atomic<long>>(2); T("template_after_typo", fine->load() == 2);
+@fails typo_capture|auto held_value = std::make_shared<std::vector<short>>(4); auto f = [held_value] { return 1; };
+template_after_capture|auto other = std::make_shared<std::vector<short>>(4); T("template_after_capture", other->size() == 4);

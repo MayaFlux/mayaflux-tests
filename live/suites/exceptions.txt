@@ -1,0 +1,12 @@
+// Throwing and catching in live code, and recovery after a failed input.
+setup_define|int before = 7; struct Oops : std::runtime_error { int code; Oops(int c) : std::runtime_error("oops"), code(c) {} };
+catch_int|try { throw 42; } catch (int v) { T("catch_int", v == 42); }
+catch_base|try { throw std::runtime_error("msg"); } catch (const std::exception& e) { T("catch_base", std::string(e.what()) == "msg"); }
+catch_own|try { throw Oops(2); } catch (const Oops& e) { T("catch_own", e.code == 2); }
+catch_own_again|try { throw Oops(3); } catch (const Oops& e) { T("catch_own_again", e.code == 3); }
+rethrow|try { try { throw std::runtime_error("again"); } catch (...) { throw; } } catch (const std::exception& e) { T("rethrow", std::string(e.what()) == "again"); }
+unwind_locals|struct Loud { bool& f; ~Loud() { f = true; } }; bool destroyed = false; void deep() { Loud a { destroyed }; std::vector<int> v(3); v.at(9) = 1; } try { deep(); } catch (const std::out_of_range&) { T("unwind_locals", destroyed); }
+rtti|struct Base { virtual ~Base() = default; }; struct Derived : Base {}; std::unique_ptr<Base> held = std::make_unique<Derived>(); T("rtti", dynamic_cast<Derived*>(held.get()) != nullptr && typeid(*held) == typeid(Derived));
+@fails recover_link|extern int nowhere(); nowhere();
+after_link|T("after_link", before == 7);
+redeclare|int uses = 1; T("redeclare", uses == 1);
