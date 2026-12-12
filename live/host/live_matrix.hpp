@@ -191,4 +191,74 @@ inline void run_live_matrix()
     std::cout << "MATRIX done" << std::endl;
 }
 
+inline int arena_entries_named(std::string_view key)
+{
+    struct Search {
+        std::string_view key;
+        int found {};
+    } search { key, 0 };
+
+    MayaFlux::live_arena_for_each(
+        [](void* user, const MayaFlux::LiveArenaView& entry) {
+            auto* wanted = static_cast<Search*>(user);
+            wanted->found += entry.key == wanted->key ? 1 : 0;
+        },
+        &search);
+    return search.found;
+}
+
+inline int arena_entry_count()
+{
+    int count = 0;
+    MayaFlux::live_arena_for_each(
+        [](void* user, const MayaFlux::LiveArenaView&) { ++*static_cast<int*>(user); }, &count);
+    return count;
+}
+
+/**
+ * @brief Stops the session the matrix ran in and starts another, then checks what the live arena kept.
+ *
+ * Everything the first session exposed is gone, a type defined in live code has its destructor run
+ * while its code is still loaded, a key the first session used is free again, and what was exposed
+ * before the second session began is still there.
+ */
+inline void run_stop_check()
+{
+    namespace Host = MayaFlux::Host;
+
+    Host::stop_session(true);
+    report("HOST", "stop_retires_what_the_session_exposed", arena_entry_count() == 0);
+
+    auto destroyed = std::make_shared<std::atomic<int>>(0);
+    MayaFlux::expose_live("stop_destroyed", destroyed);
+
+    const auto restarted = Host::start_session();
+    report("HOST", "stop_then_start_again", restarted.has_value());
+    if (!restarted) {
+        return;
+    }
+
+    const bool declared = Host::eval(
+        "struct StopProbe { std::atomic<int>* n; explicit StopProbe(std::atomic<int>* c) : n(c) {} "
+        "~StopProbe() { n->fetch_add(1); } };")
+                              .has_value();
+    const bool exposed = Host::eval("MayaFlux::store(\"stop_shared\", std::make_shared<int>(5));").has_value();
+    const bool made = Host::eval(
+        "auto stop_probe = MayaFlux::make_live<StopProbe>(\"stop_probe\", "
+        "MayaFlux::live_cast<std::atomic<int>>(\"stop_destroyed\").get());")
+                          .has_value();
+    const bool reused = Host::eval("MayaFlux::store(\"h_pod\", std::make_shared<int>(1));").has_value();
+    report("HOST", "stop_session_exposes", declared && exposed && made && reused);
+    report("HOST", "stop_key_of_the_last_session_is_free", arena_entries_named("h_pod") == 1);
+    report("HOST", "stop_entries_listed_while_running",
+        arena_entries_named("stop_shared") == 1 && arena_entries_named("stop_probe") == 1);
+
+    Host::stop_session(true);
+    report("HOST", "stop_runs_the_live_destructor", destroyed->load() == 1);
+    report("HOST", "stop_removes_the_entries",
+        arena_entries_named("stop_shared") == 0 && arena_entries_named("stop_probe") == 0
+            && arena_entries_named("h_pod") == 0);
+    report("HOST", "stop_keeps_what_was_exposed_before_it", arena_entries_named("stop_destroyed") == 1);
+}
+
 } // namespace hc

@@ -35,6 +35,7 @@ void compose()
 
     if (std::getenv("MF_LIVE_MATRIX")) {
         hc::run_live_matrix();
+        hc::run_stop_check();
         std::thread([] {
             std::this_thread::sleep_for(std::chrono::seconds(1));
             MayaFlux::Unblock();

@@ -10,7 +10,7 @@ Weave new LiveCheck ~/MayaFluxChecks --with-lila
 python tests/live/run_live.py --project ~/MayaFluxChecks/LiveCheck --setup --build
 python tests/live/run_live.py --project ~/MayaFluxChecks/LiveCheck            # every suite
 python tests/live/run_live.py --project ~/MayaFluxChecks/LiveCheck --suite cpp
-python tests/live/run_live.py --project ~/MayaFluxChecks/LiveCheck --matrix   # types both ways
+python tests/live/run_live.py --project ~/MayaFluxChecks/LiveCheck --matrix   # types both ways, then a session stop and restart
 python tests/live/run_live.py --project ~/MayaFluxChecks/LiveCheck --manual --only audio_from_picker
 ```
 
