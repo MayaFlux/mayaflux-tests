@@ -33,5 +33,6 @@ socket path as it starts.
 ## Add a case
 
 One line in a suite. Prefixes: `setup_` is run again before a case is retried alone, `@fails ` expects an error reply,
-`@manual ` needs you at the screen. For a type that should cross between host and live code, add it to
+`@manual ` needs you at the screen, `@mac ` runs only on macOS and `@notmac ` everywhere else. On macOS a block runs on the
+main thread, so one that must wait for the render loop reports from a detached thread instead of sleeping. For a type that should cross between host and live code, add it to
 `host/live_matrix.hpp`, and its declaration to `host/live_types.hpp`.

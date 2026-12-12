@@ -30,9 +30,17 @@ class Case:
         self.suite = suite
         self.manual = name.startswith("@manual ")
         self.fails = name.startswith("@fails ")
-        self.name = name.removeprefix("@manual ").removeprefix("@fails ")
+        self.only_mac = name.startswith("@mac ")
+        self.not_mac = name.startswith("@notmac ")
+        self.name = (name.removeprefix("@manual ").removeprefix("@fails ")
+                     .removeprefix("@mac ").removeprefix("@notmac "))
         self.code = code.replace("{ROOT}", ROOT.as_posix())
         self.expects = f'T("{self.name}"' in self.code
+
+    def applies(self):
+        """False for a case written for another platform."""
+        on_mac = sys.platform == "darwin"
+        return not (self.only_mac and not on_mac) and not (self.not_mac and on_mac)
 
 
 def load_suite(path):
@@ -91,6 +99,11 @@ class Host:
         reply = self.send(case.code)
         time.sleep(0.2)
         added = self.output()[before:]
+        if reply == "" and case.expects:
+            deadline = time.monotonic() + 5
+            while f"T {case.name}=ok" not in added and time.monotonic() < deadline:
+                time.sleep(0.2)
+                added = self.output()[before:]
         missing = [line for line in added.splitlines()
                    if "Symbols not found" in line or ": error:" in line]
         detail = (" | " + missing[0].strip()[:200]) if missing else ""
@@ -207,6 +220,7 @@ def main():
     cases = [case for name in names for case in load_suite(HERE / "suites" / f"{name}.txt")]
     if options.only:
         cases = [case for case in cases if case.name in options.only]
+    cases = [case for case in cases if case.applies()]
     if not options.manual:
         cases = [case for case in cases if not case.manual]
 
