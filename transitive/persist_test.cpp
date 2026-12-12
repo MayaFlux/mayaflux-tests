@@ -332,4 +332,300 @@ TEST(LiveArenaTest, ConcurrentDistinctKeysAreAllReachableAndDoNotOverlap)
     }
 }
 
+namespace {
+
+    struct Shape {
+        virtual ~Shape() = default;
+        int sides { 0 };
+    };
+
+    struct Square : Shape {
+        Square() { sides = 4; }
+    };
+
+    struct Declared;
+
+    struct Sighting {
+        std::string key;
+        const std::type_info* type {};
+        MayaFlux::LiveArenaKind kind {};
+        uint32_t size {};
+    };
+
+    const Sighting* sighting(const std::vector<Sighting>& seen, std::string_view key)
+    {
+        const auto found = std::ranges::find_if(seen, [key](const Sighting& one) { return one.key == key; });
+        return found == seen.end() ? nullptr : &*found;
+    }
+
+    size_t position(const std::vector<Sighting>& seen, std::string_view key)
+    {
+        return static_cast<size_t>(std::ranges::find_if(seen, [key](const Sighting& one) { return one.key == key; }) - seen.begin());
+    }
+
+    void note_sighting(void* user, const MayaFlux::LiveArenaView& entry)
+    {
+        static_cast<std::vector<Sighting>*>(user)->push_back(
+            { std::string(entry.key), entry.type, entry.kind, entry.size });
+    }
+
+    void note_lookup(void* user, const MayaFlux::LiveArenaView& entry)
+    {
+        *static_cast<bool*>(user) = MayaFlux::live_cast_impl(std::string(entry.key).c_str(), *entry.type) != nullptr;
+    }
+
+    void throwing_observer(void*, const MayaFlux::LiveArenaView&)
+    {
+        throw std::runtime_error("refused");
+    }
+
+    void count_prefixed(void* user, const MayaFlux::LiveArenaView& entry)
+    {
+        if (entry.key.starts_with("persist_obs_")) {
+            static_cast<std::atomic<size_t>*>(user)->fetch_add(1);
+        }
+    }
+
+    struct Echo {
+        std::shared_ptr<int> held = std::make_shared<int>(0);
+        size_t calls {};
+    };
+
+    void expose_echo(void* user, const MayaFlux::LiveArenaView& entry)
+    {
+        auto* echo = static_cast<Echo*>(user);
+        ++echo->calls;
+        if (entry.key == "persist_obs/trigger") {
+            (void)MayaFlux::expose_live("persist_obs/echo", echo->held);
+        }
+    }
+
+} // namespace
+
+TEST(LiveArenaTest, ACastToAnotherTypeThanWasExposedFindsNothing)
+{
+    auto object = std::make_shared<int>(1);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_type/int", object));
+
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_type/int").get(), object.get());
+    EXPECT_EQ(MayaFlux::live_cast<unsigned>("persist_type/int"), nullptr);
+    EXPECT_EQ(MayaFlux::live_cast<long>("persist_type/int"), nullptr);
+    EXPECT_EQ(MayaFlux::live_cast<float>("persist_type/int"), nullptr);
+}
+
+TEST(LiveArenaTest, ABaseAndADerivedClassAreNotInterchangeable)
+{
+    auto square = std::make_shared<Square>();
+    std::shared_ptr<Shape> as_shape = std::make_shared<Square>();
+    ASSERT_TRUE(MayaFlux::expose_live("persist_type/square", square));
+    ASSERT_TRUE(MayaFlux::expose_live("persist_type/shape", as_shape));
+
+    EXPECT_EQ(MayaFlux::live_cast<Square>("persist_type/square").get(), square.get());
+    EXPECT_EQ(MayaFlux::live_cast<Shape>("persist_type/square"), nullptr);
+    EXPECT_EQ(MayaFlux::live_cast<Shape>("persist_type/shape").get(), as_shape.get());
+    EXPECT_EQ(MayaFlux::live_cast<Square>("persist_type/shape"), nullptr);
+}
+
+TEST(LiveArenaTest, ATypeThatIsOnlyDeclaredCanBeExposedAndCast)
+{
+    int storage = 5;
+    const std::shared_ptr<Declared> opaque(reinterpret_cast<Declared*>(&storage), [](Declared*) { });
+    ASSERT_TRUE(MayaFlux::expose_live("persist_type/declared", opaque));
+    ASSERT_TRUE(MayaFlux::expose_live_indexed("persist_type_declared_seq", opaque));
+
+    EXPECT_EQ(MayaFlux::live_cast<Declared>("persist_type/declared").get(), opaque.get());
+    EXPECT_EQ(MayaFlux::live_cast<Declared>("persist_type_declared_seq_0").get(), opaque.get());
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_type/declared"), nullptr);
+}
+
+TEST(LiveArenaTest, AConstQualifierDoesNotMakeAnotherType)
+{
+    auto kept = std::make_shared<Square>();
+    ASSERT_TRUE(MayaFlux::expose_live("persist_type/const", kept));
+
+    EXPECT_EQ(MayaFlux::live_cast<const Square>("persist_type/const").get(), kept.get());
+    EXPECT_EQ(MayaFlux::live_cast<const Shape>("persist_type/const"), nullptr);
+}
+
+TEST(LiveArenaTest, ArenaAndBorrowedEntriesAreCheckedToo)
+{
+    int local = 3;
+    ASSERT_NE(MayaFlux::make_live<double>("persist_type/made", 2.5), nullptr);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_type/borrowed", &local));
+
+    EXPECT_NE(MayaFlux::live_cast<double>("persist_type/made"), nullptr);
+    EXPECT_EQ(MayaFlux::live_cast<float>("persist_type/made"), nullptr);
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_type/borrowed").get(), &local);
+    EXPECT_EQ(MayaFlux::live_cast<long>("persist_type/borrowed"), nullptr);
+}
+
+TEST(LiveArenaTest, AnIndexedEntryIsCheckedAgainstItsType)
+{
+    auto object = std::make_shared<Square>();
+    ASSERT_TRUE(MayaFlux::expose_live_indexed("persist_type_seq", object));
+
+    EXPECT_EQ(MayaFlux::live_cast<Square>("persist_type_seq_0").get(), object.get());
+    EXPECT_EQ(MayaFlux::live_cast<Shape>("persist_type_seq_0"), nullptr);
+}
+
+TEST(LiveArenaTest, EnumerationListsEachLiveEntryWithItsTypeKindAndSize)
+{
+    auto shared = std::make_shared<Square>();
+    char letter = 'x';
+    ASSERT_NE(MayaFlux::make_live<int>("persist_enum/made", 4), nullptr);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_enum/shared", shared));
+    ASSERT_TRUE(MayaFlux::expose_live("persist_enum/borrowed", &letter));
+    EXPECT_FALSE(MayaFlux::expose_live("persist_enum/shared", shared));
+    EXPECT_THROW((void)MayaFlux::make_live<ThrowsOnConstruction>("persist_enum/throws"), std::runtime_error);
+
+    std::vector<Sighting> seen;
+    MayaFlux::live_arena_for_each(note_sighting, &seen);
+
+    const auto made = sighting(seen, "persist_enum/made");
+    const auto kept = sighting(seen, "persist_enum/shared");
+    const auto borrowed = sighting(seen, "persist_enum/borrowed");
+    ASSERT_NE(made, nullptr);
+    ASSERT_NE(kept, nullptr);
+    ASSERT_NE(borrowed, nullptr);
+
+    EXPECT_TRUE(*made->type == typeid(int*));
+    EXPECT_EQ(made->kind, MayaFlux::LiveArenaKind::Arena);
+    EXPECT_EQ(made->size, sizeof(int));
+    EXPECT_TRUE(*kept->type == typeid(Square*));
+    EXPECT_EQ(kept->kind, MayaFlux::LiveArenaKind::Shared);
+    EXPECT_EQ(kept->size, 0U);
+    EXPECT_TRUE(*borrowed->type == typeid(char*));
+    EXPECT_EQ(borrowed->kind, MayaFlux::LiveArenaKind::Borrowed);
+
+    EXPECT_EQ(std::ranges::count_if(seen, [](const Sighting& one) { return one.key == "persist_enum/shared"; }), 1);
+    EXPECT_EQ(sighting(seen, "persist_enum/throws"), nullptr);
+    EXPECT_LT(position(seen, "persist_enum/made"), position(seen, "persist_enum/shared"));
+    EXPECT_LT(position(seen, "persist_enum/shared"), position(seen, "persist_enum/borrowed"));
+}
+
+TEST(LiveArenaTest, ANullCallbackIsRefusedAndAnUnknownIdIgnored)
+{
+    EXPECT_NO_THROW(MayaFlux::live_arena_for_each(nullptr, nullptr));
+    EXPECT_EQ(MayaFlux::live_arena_observe(nullptr, nullptr), 0U);
+
+    EXPECT_NO_THROW(MayaFlux::live_arena_unobserve(0));
+    EXPECT_NO_THROW(MayaFlux::live_arena_unobserve(~uint64_t {}));
+
+    std::vector<Sighting> seen;
+    const auto first = MayaFlux::live_arena_observe(note_sighting, &seen);
+    const auto second = MayaFlux::live_arena_observe(note_sighting, &seen);
+    EXPECT_NE(first, 0U);
+    EXPECT_NE(second, 0U);
+    EXPECT_NE(first, second);
+    MayaFlux::live_arena_unobserve(first);
+    MayaFlux::live_arena_unobserve(second);
+}
+
+TEST(LiveArenaTest, AnObserverIsToldOnceOfEachEntryMadeWhileItIsRegistered)
+{
+    std::vector<Sighting> seen;
+    auto object = std::make_shared<Square>();
+    ASSERT_TRUE(MayaFlux::expose_live("persist_obs/before", object));
+
+    const auto id = MayaFlux::live_arena_observe(note_sighting, &seen);
+    ASSERT_NE(id, 0U);
+
+    ASSERT_TRUE(MayaFlux::expose_live("persist_obs/first", object));
+    EXPECT_FALSE(MayaFlux::expose_live("persist_obs/first", object));
+    ASSERT_NE(MayaFlux::make_live<int>("persist_obs/second", 7), nullptr);
+    EXPECT_THROW((void)MayaFlux::make_live<ThrowsOnConstruction>("persist_obs/throws"), std::runtime_error);
+    EXPECT_FALSE(MayaFlux::expose_live("", object));
+
+    MayaFlux::live_arena_unobserve(id);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_obs/after", object));
+
+    ASSERT_EQ(seen.size(), 2U);
+    EXPECT_EQ(seen[0].key, "persist_obs/first");
+    EXPECT_TRUE(*seen[0].type == typeid(Square*));
+    EXPECT_EQ(seen[0].kind, MayaFlux::LiveArenaKind::Shared);
+    EXPECT_EQ(seen[1].key, "persist_obs/second");
+    EXPECT_EQ(seen[1].kind, MayaFlux::LiveArenaKind::Arena);
+    EXPECT_EQ(seen[1].size, sizeof(int));
+}
+
+TEST(LiveArenaTest, AnObserverCanAlreadyLookTheNewEntryUp)
+{
+    bool found = false;
+    const auto id = MayaFlux::live_arena_observe(note_lookup, &found);
+
+    ASSERT_NE(MayaFlux::make_live<int>("persist_obs/lookup", 1), nullptr);
+
+    MayaFlux::live_arena_unobserve(id);
+    EXPECT_TRUE(found);
+}
+
+TEST(LiveArenaTest, AnObserverThatThrowsStopsNeitherTheOthersNorTheExposure)
+{
+    std::vector<Sighting> seen;
+    auto object = std::make_shared<Square>();
+    const auto thrower = MayaFlux::live_arena_observe(throwing_observer, nullptr);
+    const auto counter = MayaFlux::live_arena_observe(note_sighting, &seen);
+
+    EXPECT_TRUE(MayaFlux::expose_live("persist_obs/throwing", object));
+
+    MayaFlux::live_arena_unobserve(thrower);
+    MayaFlux::live_arena_unobserve(counter);
+    EXPECT_EQ(seen.size(), 1U);
+    EXPECT_EQ(MayaFlux::live_cast<Square>("persist_obs/throwing").get(), object.get());
+}
+
+TEST(LiveArenaTest, AnObserverMayExposeAndIsToldOfWhatItExposes)
+{
+    Echo echo;
+    const auto id = MayaFlux::live_arena_observe(expose_echo, &echo);
+
+    ASSERT_NE(MayaFlux::make_live<int>("persist_obs/trigger", 1), nullptr);
+
+    MayaFlux::live_arena_unobserve(id);
+    EXPECT_EQ(echo.calls, 2U);
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_obs/echo").get(), echo.held.get());
+}
+
+TEST(LiveArenaTest, ConcurrentExposuresAreEachReportedOnce)
+{
+    constexpr size_t k_threads = 8;
+    constexpr size_t k_each = 5;
+    std::atomic<size_t> reported {};
+    const auto id = MayaFlux::live_arena_observe(count_prefixed, &reported);
+
+    race(k_threads, [](size_t t) {
+        for (size_t i = 0; i < k_each; ++i) {
+            const std::string key = "persist_obs_race_" + std::to_string(t * k_each + i);
+            (void)MayaFlux::make_live<size_t>(key.c_str(), i);
+        }
+    });
+
+    MayaFlux::live_arena_unobserve(id);
+    EXPECT_EQ(reported.load(), k_threads * k_each);
+}
+
+TEST(LiveArenaTest, ObserversComingAndGoingDuringExposuresLeaveNoneBehind)
+{
+    std::atomic<size_t> ignored {};
+    race(4, [&ignored](size_t t) {
+        if (t == 0) {
+            for (int i = 0; i < 200; ++i) {
+                MayaFlux::live_arena_unobserve(MayaFlux::live_arena_observe(count_prefixed, &ignored));
+            }
+            return;
+        }
+        for (size_t i = 0; i < 5; ++i) {
+            const std::string key = "persist_obs_churn_" + std::to_string(t) + "_" + std::to_string(i);
+            (void)MayaFlux::make_live<size_t>(key.c_str(), i);
+        }
+    });
+
+    std::atomic<size_t> reported {};
+    const auto id = MayaFlux::live_arena_observe(count_prefixed, &reported);
+    ASSERT_NE(MayaFlux::make_live<int>("persist_obs_churn_last", 1), nullptr);
+    MayaFlux::live_arena_unobserve(id);
+
+    EXPECT_EQ(reported.load(), 1U);
+}
+
 } // namespace MayaFlux::Test
