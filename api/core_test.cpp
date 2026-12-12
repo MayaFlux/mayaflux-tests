@@ -182,6 +182,17 @@ TEST_F(ApiCoreTest, AGetterAfterEndCreatesAFreshEngine)
     EXPECT_TRUE(MayaFlux::is_initialized());
 }
 
+TEST_F(ApiCoreTest, EndReleasesWhatTheExecutableStored)
+{
+    (void)MayaFlux::get_context();
+    std::weak_ptr<int> watched = MayaFlux::store(std::make_shared<int>(1));
+    ASSERT_FALSE(watched.expired());
+
+    MayaFlux::End();
+
+    EXPECT_TRUE(watched.expired()) << "the library and this executable hold separate persistent stores";
+}
+
 TEST_P(ApiCoreThreadsTest, ConcurrentFirstGettersAgreeOnOneEngine)
 {
     const size_t thread_count = GetParam();
