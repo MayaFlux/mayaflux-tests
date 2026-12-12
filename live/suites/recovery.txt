@@ -3,3 +3,10 @@
 template_after_typo|auto fine = std::make_shared<std::atomic<long>>(2); T("template_after_typo", fine->load() == 2);
 @fails typo_capture|auto held_value = std::make_shared<std::vector<short>>(4); auto f = [held_value] { return 1; };
 template_after_capture|auto other = std::make_shared<std::vector<short>>(4); T("template_after_capture", other->size() == 4);
+@fails link_template|extern int nowhere_at_all(); auto lost = std::make_shared<std::atomic<char>>(static_cast<char>(nowhere_at_all()));
+template_after_link|auto again = std::make_shared<std::atomic<char>>(static_cast<char>(3)); T("template_after_link", again->load() == 3);
+@fails link_stream|extern int nowhere_either(); std::stringstream broken; broken << 1.5 << nowhere_either();
+stream_after_link|std::stringstream works; works << 1.5 << " " << 7; double d = 0; int i = 0; works >> d >> i; T("stream_after_link", d == 1.5 && i == 7);
+setup_tally|template <class T> struct Tally { static inline std::vector<int> seen { 5 }; static int total() { return seen.front(); } };
+@fails typo_tally|auto first = Tally<long>::total() + Tally<long>::seen.size(); this is not C++;
+tally_after_typo|T("tally_after_typo", Tally<long>::total() == 5 && Tally<long>::seen.size() == 1);
