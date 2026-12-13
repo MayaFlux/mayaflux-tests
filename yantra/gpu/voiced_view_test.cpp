@@ -1,5 +1,4 @@
 #include "../../support/forma_rig.hpp"
-#include "../../support/module_ids.hpp"
 #include "../../support/test_metadata.hpp"
 #include "config_note_support.hpp"
 
@@ -1681,7 +1680,6 @@ namespace {
 
     TEST_F(VoicedViewTest, AChangeOfLengthDropsTheRegionsThatReachIt)
     {
-        MAYAFLUX_SKIP_WHERE_MEMBER_IDS_DIFFER();
         open(2);
         for (const auto& [first, end] : { Stretch { 1000, 2000 }, Stretch { 11000, 12000 }, Stretch { 11500, 12001 }, Stretch { 30000, 36000 } }) {
             voiced->select(first, end);
@@ -1777,7 +1775,6 @@ namespace {
 
     TEST_F(VoicedViewTest, TheTakenRegionGivesWhatItCarriesAndNothingElse)
     {
-        MAYAFLUX_SKIP_WHERE_MEMBER_IDS_DIFFER();
         open();
         EXPECT_TRUE(voiced->records().trees.empty());
 

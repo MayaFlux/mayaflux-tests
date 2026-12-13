@@ -1,5 +1,6 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
+#include "../support/concurrent_support.hpp"
 
 #include "MayaFlux/Transitive/Memory/Persist.hpp"
 
@@ -33,28 +34,6 @@ namespace {
     struct alignas(64) OverAligned {
         double value {};
     };
-
-    /**
-     * @brief Run @p work on several threads released together.
-     */
-    template <typename Work>
-    void race(size_t thread_count, Work work)
-    {
-        std::atomic<bool> open { false };
-        std::vector<std::thread> threads;
-        for (size_t t = 0; t < thread_count; ++t) {
-            threads.emplace_back([&open, &work, t] {
-                while (!open.load(std::memory_order_acquire)) {
-                    std::this_thread::yield();
-                }
-                work(t);
-            });
-        }
-        open.store(true, std::memory_order_release);
-        for (auto& thread : threads) {
-            thread.join();
-        }
-    }
 
     class PersistentStoreTest : public ::testing::Test {
     protected:
@@ -200,7 +179,7 @@ TEST_F(PersistentStoreTest, ConcurrentStoresAreAllReleased)
 {
     auto object = std::make_shared<int>(5);
 
-    race(8, [&object](size_t) {
+    run_threads_together(8, [&object](size_t) {
         for (int i = 0; i < 500; ++i) {
             MayaFlux::store(object);
         }
@@ -306,7 +285,7 @@ TEST(LiveArenaTest, ThreadsRacingForOneKeyGetExactlyOneWinner)
             object = std::make_shared<int>(round);
         }
 
-        race(k_threads, [&](size_t t) { won[t] = MayaFlux::expose_live(key.c_str(), objects[t]); });
+        run_threads_together(k_threads, [&](size_t t) { won[t] = MayaFlux::expose_live(key.c_str(), objects[t]); });
 
         ASSERT_EQ(std::count(won.begin(), won.end(), true), 1);
         const size_t winner = std::find(won.begin(), won.end(), true) - won.begin();
@@ -318,7 +297,7 @@ TEST(LiveArenaTest, ConcurrentDistinctKeysAreAllReachableAndDoNotOverlap)
 {
     constexpr size_t k_threads = 8;
     constexpr size_t k_each = 3;
-    race(k_threads, [](size_t t) {
+    run_threads_together(k_threads, [](size_t t) {
         for (size_t i = 0; i < k_each; ++i) {
             const std::string key = "persist_many_" + std::to_string(t * k_each + i);
             (void)MayaFlux::make_live<size_t>(key.c_str(), t * k_each + i);
@@ -593,7 +572,7 @@ TEST(LiveArenaTest, ConcurrentExposuresAreEachReportedOnce)
     std::atomic<size_t> reported {};
     const auto id = MayaFlux::live_arena_observe(count_prefixed, &reported);
 
-    race(k_threads, [](size_t t) {
+    run_threads_together(k_threads, [](size_t t) {
         for (size_t i = 0; i < k_each; ++i) {
             const std::string key = "persist_obs_race_" + std::to_string(t * k_each + i);
             (void)MayaFlux::make_live<size_t>(key.c_str(), i);
@@ -607,7 +586,7 @@ TEST(LiveArenaTest, ConcurrentExposuresAreEachReportedOnce)
 TEST(LiveArenaTest, ObserversComingAndGoingDuringExposuresLeaveNoneBehind)
 {
     std::atomic<size_t> ignored {};
-    race(4, [&ignored](size_t t) {
+    run_threads_together(4, [&ignored](size_t t) {
         if (t == 0) {
             for (int i = 0; i < 200; ++i) {
                 MayaFlux::live_arena_unobserve(MayaFlux::live_arena_observe(count_prefixed, &ignored));
@@ -1153,7 +1132,7 @@ TEST(LiveArenaRemovalTest, ThreadsRemovingOneKeyRemoveItExactlyOnce)
     ASSERT_EQ(alive.load(), 1);
 
     std::atomic<int> removed {};
-    race(8, [&removed](size_t) {
+    run_threads_together(8, [&removed](size_t) {
         if (MayaFlux::live_arena_remove("persist_rm/contended")) {
             removed.fetch_add(1);
         }
@@ -1176,7 +1155,7 @@ TEST(LiveArenaRemovalTest, ExposuresAndRemovalsRacingLeaveNothingHeldAndNothingH
     const auto generation = MayaFlux::live_arena_begin();
     ASSERT_NE(generation, 0U);
 
-    race(threads, [&alive](size_t t) {
+    run_threads_together(threads, [&alive](size_t t) {
         const std::string key = "persist_rm_race_" + std::to_string(t);
         for (size_t i = 0; i < cycles; ++i) {
             while (!MayaFlux::expose_live(key.c_str(), std::make_shared<Tally>(alive))) {
@@ -1339,7 +1318,7 @@ TEST(LiveArenaReuseTest, ThreadsExposingOneNewKeyAtAFullDirectoryGetExactlyOneSl
     }
 
     std::atomic<int> won {};
-    race(8, [&alive, &won](size_t) {
+    run_threads_together(8, [&alive, &won](size_t) {
         if (MayaFlux::expose_live("persist_reuse/contended", std::make_shared<Tally>(alive))) {
             won.fetch_add(1);
         }

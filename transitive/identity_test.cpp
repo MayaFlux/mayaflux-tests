@@ -1,5 +1,6 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
+#include "../support/concurrent_support.hpp"
 
 #include "MayaFlux/Transitive/Facet/Facets.hpp"
 #include "MayaFlux/Transitive/Memory/Identity.hpp"
@@ -33,28 +34,6 @@ namespace {
     struct Derived : Base {
         double own {};
     };
-
-    /**
-     * @brief Run @p work on several threads released together.
-     */
-    template <typename Work>
-    void race(size_t thread_count, Work work)
-    {
-        std::atomic<bool> open { false };
-        std::vector<std::thread> threads;
-        for (size_t t = 0; t < thread_count; ++t) {
-            threads.emplace_back([&open, &work, t] {
-                while (!open.load(std::memory_order_acquire)) {
-                    std::this_thread::yield();
-                }
-                work(t);
-            });
-        }
-        open.store(true, std::memory_order_release);
-        for (auto& thread : threads) {
-            thread.join();
-        }
-    }
 
 } // namespace
 
@@ -95,7 +74,7 @@ TEST(CanonicalIdentityTest, ThreadsAskingAboutOneNewTypeAreAllHandedTheSameAddre
     constexpr size_t threads = 16;
     std::vector<const void*> answers(threads, nullptr);
 
-    race(threads, [&answers](size_t t) { answers[t] = internal::canonical_identity(typeid(Numbered<3000>)); });
+    run_threads_together(threads, [&answers](size_t t) { answers[t] = internal::canonical_identity(typeid(Numbered<3000>)); });
 
     for (const void* answer : answers) {
         EXPECT_EQ(answer, answers.front());
@@ -109,7 +88,7 @@ TEST(CanonicalIdentityTest, ThreadsAskingAboutManyTypesInDifferentOrdersAgreeOnE
     const auto& all = types();
     std::vector<std::vector<const void*>> answers(threads, std::vector<const void*>(all.size(), nullptr));
 
-    race(threads, [&](size_t t) {
+    run_threads_together(threads, [&](size_t t) {
         for (size_t i = 0; i < all.size(); ++i) {
             const size_t at = t % 2 == 0 ? i : all.size() - 1 - i;
             answers[t][at] = internal::canonical_identity(*all[at]);
@@ -140,7 +119,7 @@ TEST(CanonicalIdentityTest, MemberKeysAskedFromManyThreadsAgree)
     std::vector<const void*> own(threads, nullptr);
     std::vector<const void*> shared(threads, nullptr);
 
-    race(threads, [&](size_t t) {
+    run_threads_together(threads, [&](size_t t) {
         own[t] = FacetMember<&Derived::own>::id();
         shared[t] = FacetMember<&Derived::shared>::id();
     });

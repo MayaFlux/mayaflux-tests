@@ -1,4 +1,3 @@
-#include "../support/module_ids.hpp"
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Yantra/Sorters/RegionSelector.hpp"
@@ -64,7 +63,6 @@ namespace {
 
     TEST(GrainNotesTest, ASettingOfTheScatterIsExplainedWhereverItLiesInTheTree)
     {
-        MAYAFLUX_SKIP_WHERE_MEMBER_IDS_DIFFER();
         auto config = std::make_shared<Yantra::Granular::ScatterTransformerConfig>();
         config->steps.emplace_back();
         auto tree = members(config);
@@ -79,7 +77,6 @@ namespace {
 
     TEST(GrainNotesTest, TheSettingsOfTheContourAndTheSorterAndTheSelectorTheyShareAreExplainedToo)
     {
-        MAYAFLUX_SKIP_WHERE_MEMBER_IDS_DIFFER();
         auto contour = std::make_shared<Yantra::Granular::ContourTransformerConfig>();
         contour->steps.emplace_back();
         auto contour_tree = members(contour);
@@ -101,7 +98,6 @@ namespace {
 
     TEST(GrainNotesTest, TheColumnsOfTheRecordsTheyLeaveAreExplained)
     {
-        MAYAFLUX_SKIP_WHERE_MEMBER_IDS_DIFFER();
         auto scatter = std::make_shared<Yantra::Granular::GrainScatter>();
         auto scatter_tree = members(scatter);
         Yantra::Granular::explain(scatter_tree);
@@ -128,8 +124,6 @@ namespace {
         Yantra::Granular::explain(foreign);
         Yantra::Granular::explain(foreign);
         EXPECT_EQ(noted_values(foreign), 0U);
-
-        MAYAFLUX_SKIP_WHERE_MEMBER_IDS_DIFFER();
 
         auto config = std::make_shared<Yantra::Granular::ScatterTransformerConfig>();
         auto tree = members(config);
