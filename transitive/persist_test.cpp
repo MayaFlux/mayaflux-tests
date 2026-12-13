@@ -1422,4 +1422,10 @@ TEST(LiveArenaReuseTest, ReadersNeverSeeAKeyThatWasNotExposedWhileASlotIsReused)
     MayaFlux::live_arena_retire(generation);
 }
 
+TEST(LiveArenaLayoutTest, TheLoadedLibraryReportsTheLayoutTheHeadersCompute)
+{
+    EXPECT_NE(MayaFlux::internal::live_arena_loaded_layout(), 0U);
+    EXPECT_EQ(MayaFlux::internal::live_arena_loaded_layout(), MayaFlux::internal::live_arena_layout());
+}
+
 } // namespace MayaFlux::Test

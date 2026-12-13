@@ -44,3 +44,10 @@ facet_key_distinct|T("facet_key_distinct", MayaFlux::FacetMember<&MayaFlux::Kaks
 setup_registry_inc|#include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
 setup_temporal_inc|#include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
 facet_key_library|auto fk_reg = MayaFlux::Yantra::make_default_registry(); auto fk_at = std::ranges::find(fk_reg.entries(), std::string_view("TemporalTransformer"), &MayaFlux::Yantra::OperationRegistry::Entry::name); bool fk_ok = false; if (fk_at != fk_reg.entries().end()) { auto fk_made = fk_at->make(); fk_ok = fk_made.second.find(MayaFlux::FacetMember<&MayaFlux::Yantra::TemporalTransformerConfig::stretch_factor>::id()) != nullptr; } T("facet_key_library", fk_ok);
+setup_static_init|template <class T> struct Staged { static inline std::vector<int> seen { 5 }; };
+static_init_short|T("static_init_short", Staged<short>::seen.size() == 1);
+static_init_char|T("static_init_char", Staged<char>::seen.size() == 1);
+static_init_int|T("static_init_int", Staged<int>::seen.size() == 1);
+static_init_long|T("static_init_long", Staged<long>::seen.size() == 1);
+static_init_float|T("static_init_float", Staged<float>::seen.size() == 1);
+static_init_double|T("static_init_double", Staged<double>::seen.size() == 1);
