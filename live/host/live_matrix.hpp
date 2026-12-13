@@ -14,6 +14,10 @@ namespace hc {
 
 int host_only_function(int x) { return x + 1; }
 
+thread_local int host_thread_local = 17;
+
+int host_thread_local_value() { return host_thread_local; }
+
 inline void report(const char* side, const char* name, bool ok)
 {
     std::cout << side << ' ' << name << '=' << (ok ? "ok" : "FAIL") << std::endl;

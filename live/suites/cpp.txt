@@ -51,3 +51,10 @@ static_init_int|T("static_init_int", Staged<int>::seen.size() == 1);
 static_init_long|T("static_init_long", Staged<long>::seen.size() == 1);
 static_init_float|T("static_init_float", Staged<float>::seen.size() == 1);
 static_init_double|T("static_init_double", Staged<double>::seen.size() == 1);
+setup_dlfcn_inc|#include <dlfcn.h>
+setup_host_types_inc|#include "{ROOT}/tests/live/host/live_types.hpp"
+setup_view_inc|#include "MayaFlux/Yantra/Workflows/Common/View/View.hpp"
+@mac inline_static_exported|T("inline_static_exported", dlsym(RTLD_DEFAULT, "_ZZN8MayaFlux6Yantra6Common7paletteEvE4made") != nullptr);
+@mac inline_static_shared|T("inline_static_shared", dlsym(RTLD_DEFAULT, "_ZZN8MayaFlux6Yantra6Common7paletteEvE4made") == &MayaFlux::Yantra::Common::palette());
+@mac host_tls_shared|hc::host_thread_local = 23; T("host_tls_shared", hc::host_thread_local_value() == 23); hc::host_thread_local = 17;
+@mac host_tls_per_thread|void ht_worker(int* out) { *out = hc::host_thread_local; hc::host_thread_local = 5; } int ht_seen = 0; std::thread ht_t(ht_worker, &ht_seen); ht_t.join(); T("host_tls_per_thread", ht_seen == 17 && hc::host_thread_local == 17);

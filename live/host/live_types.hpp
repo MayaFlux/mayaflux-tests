@@ -64,4 +64,10 @@ struct Counter {
 /** @brief Defined in the host executable only, not in this header. */
 int host_only_function(int x);
 
+/** @brief A thread local the host executable defines, starting at 17 on every thread. */
+extern thread_local int host_thread_local;
+
+/** @brief Reads host_thread_local on the calling thread, from inside the host executable. */
+int host_thread_local_value();
+
 } // namespace hc
