@@ -18,6 +18,24 @@ python tests/live/run_live.py --project ~/MayaFluxChecks/LiveCheck --manual --on
 A failed case is run again in a fresh session, which separates a real failure from one caused by an earlier block.
 The `media` suite opens windows and makes a quiet tone.
 
+## Install, check and remove a local install
+
+```sh
+python tests/live/local_install.py check                       # what conflicts with this platform's prefix
+sudo python tests/live/local_install.py install --clean        # an elevated shell on Windows, no sudo on macOS
+python tests/live/local_install.py uninstall                   # dry run, lists counts
+sudo python tests/live/local_install.py uninstall --apply
+```
+
+The prefix is `/usr/local` on Linux, `/opt/homebrew` on macOS (the runtime paths compiled into the library) and
+`C:/MayaFlux` on Windows. `--build` names another tree, `--prefix` another prefix and `--config` the configuration of a
+multi config generator. `install` and `check` report what would conflict: on Linux a copy under `/usr`, which CMake and the
+loader find first, on macOS the Homebrew package, and on every platform a `share/MayaFlux/.version` that this tree's manifest
+does not list. `install` stops on a conflict unless `--force` is given, and `--clean` first removes this tree's earlier
+install so nothing stale is left. `uninstall` removes the files recorded in the tree's `install_manifest.txt`, inside the
+prefix and nowhere else, then empty directories named `MayaFlux`. Files an earlier install left that the latest manifest does
+not list are reported, not removed.
+
 ## Paste blocks by hand
 
 Every line of `suites/*.txt` is `name|block`. Paste the block into any client of a running session. Replace `{ROOT}`

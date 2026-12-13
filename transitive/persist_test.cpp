@@ -954,4 +954,245 @@ TEST(LiveArenaGenerationTest, ExposuresRacingOpeningAndRetiringLeaveNoHalfMadeEn
     EXPECT_GT(exposed.load(), 0U);
 }
 
+TEST(LiveArenaRemovalTest, RemovingASharedEntryReleasesItsReferenceAndTouchesNoOther)
+{
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    auto removed = std::make_shared<int>(1);
+    auto neighbour = std::make_shared<int>(2);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_rm/shared", removed));
+    ASSERT_TRUE(MayaFlux::expose_live("persist_rm/neighbour", neighbour));
+    ASSERT_EQ(removed.use_count(), 2);
+
+    EXPECT_TRUE(MayaFlux::live_arena_remove("persist_rm/shared"));
+
+    EXPECT_EQ(removed.use_count(), 1);
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_rm/shared"), nullptr);
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_rm/neighbour").get(), neighbour.get());
+    std::vector<Sighting> seen;
+    MayaFlux::live_arena_for_each(note_sighting, &seen);
+    EXPECT_EQ(sighting(seen, "persist_rm/shared"), nullptr);
+    EXPECT_NE(sighting(seen, "persist_rm/neighbour"), nullptr);
+
+    MayaFlux::live_arena_retire(generation);
+}
+
+TEST(LiveArenaRemovalTest, RemovingABorrowedEntryLeavesTheObjectAlone)
+{
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    int local = 7;
+    ASSERT_TRUE(MayaFlux::expose_live("persist_rm/borrowed", &local));
+
+    EXPECT_TRUE(MayaFlux::live_arena_remove("persist_rm/borrowed"));
+
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_rm/borrowed"), nullptr);
+    EXPECT_EQ(local, 7);
+    MayaFlux::live_arena_retire(generation);
+}
+
+TEST(LiveArenaRemovalTest, AnArenaEntryIsDestroyedOnceWhateverRetiresAfterwards)
+{
+    std::atomic<int> alive {};
+    const auto bytes = arena_bump();
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    ASSERT_NE(MayaFlux::make_live<Tally>("persist_rm/made", alive), nullptr);
+    const auto used = arena_bump();
+    ASSERT_EQ(alive.load(), 1);
+
+    EXPECT_TRUE(MayaFlux::live_arena_remove("persist_rm/made"));
+    EXPECT_EQ(alive.load(), 0);
+    EXPECT_EQ(MayaFlux::live_cast<Tally>("persist_rm/made"), nullptr);
+    EXPECT_EQ(arena_bump(), used);
+
+    MayaFlux::live_arena_retire(generation);
+    EXPECT_EQ(alive.load(), 0);
+    EXPECT_EQ(arena_bump(), bytes);
+}
+
+TEST(LiveArenaRemovalTest, ARemovedEntryIsSkippedWhenItsGenerationRetires)
+{
+    std::vector<int> log;
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    for (int i = 1; i <= 4; ++i) {
+        ASSERT_NE(MayaFlux::make_live<Ordered>(("persist_rm/order_" + std::to_string(i)).c_str(), i, log), nullptr);
+    }
+
+    EXPECT_TRUE(MayaFlux::live_arena_remove("persist_rm/order_2"));
+    EXPECT_EQ(log, (std::vector<int> { 2 }));
+
+    MayaFlux::live_arena_retire(generation);
+    EXPECT_EQ(log, (std::vector<int> { 2, 4, 3, 1 }));
+}
+
+TEST(LiveArenaRemovalTest, TheKeyCanBeExposedAgainAtOnceAndBelongsToTheNewObject)
+{
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    auto first = std::make_shared<int>(1);
+    auto second = std::make_shared<int>(2);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_rm/lead", first));
+    EXPECT_FALSE(MayaFlux::expose_live("persist_rm/lead", second));
+
+    ASSERT_TRUE(MayaFlux::live_arena_remove("persist_rm/lead"));
+    EXPECT_TRUE(MayaFlux::expose_live("persist_rm/lead", second));
+
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_rm/lead").get(), second.get());
+    EXPECT_EQ(first.use_count(), 1);
+    EXPECT_EQ(second.use_count(), 2);
+    std::vector<Sighting> seen;
+    MayaFlux::live_arena_for_each(note_sighting, &seen);
+    EXPECT_EQ(std::ranges::count_if(seen, [](const Sighting& one) { return one.key == "persist_rm/lead"; }), 1);
+
+    MayaFlux::live_arena_retire(generation);
+    EXPECT_EQ(second.use_count(), 1);
+}
+
+TEST(LiveArenaRemovalTest, ARemovedEntryKeepsItsSlotUntilItsGenerationRetires)
+{
+    const auto slots = MayaFlux::internal::live_arena_count();
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+
+    for (uint32_t cycle = 1; cycle <= 5; ++cycle) {
+        ASSERT_TRUE(MayaFlux::expose_live("persist_rm/edit", std::make_shared<int>(1)));
+        ASSERT_TRUE(MayaFlux::live_arena_remove("persist_rm/edit"));
+        EXPECT_EQ(MayaFlux::internal::live_arena_count(), slots + cycle);
+    }
+
+    MayaFlux::live_arena_retire(generation);
+    EXPECT_EQ(MayaFlux::internal::live_arena_count(), slots);
+}
+
+TEST(LiveArenaRemovalTest, KeysThatNameNothingAreRefusedAndChangeNothing)
+{
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    auto kept = std::make_shared<int>(1);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_rm/kept", kept));
+    const auto slots = MayaFlux::internal::live_arena_count();
+
+    const std::string too_long(MayaFlux::internal::LIVE_ARENA_KEY_MAX, 'k');
+    EXPECT_FALSE(MayaFlux::live_arena_remove(nullptr));
+    EXPECT_FALSE(MayaFlux::live_arena_remove(""));
+    EXPECT_FALSE(MayaFlux::live_arena_remove(too_long.c_str()));
+    EXPECT_FALSE(MayaFlux::live_arena_remove("persist_rm/never_exposed"));
+    EXPECT_FALSE(MayaFlux::live_arena_remove("persist_rm/kep"));
+
+    EXPECT_EQ(MayaFlux::internal::live_arena_count(), slots);
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_rm/kept").get(), kept.get());
+    EXPECT_EQ(kept.use_count(), 2);
+
+    EXPECT_TRUE(MayaFlux::live_arena_remove("persist_rm/kept"));
+    EXPECT_FALSE(MayaFlux::live_arena_remove("persist_rm/kept"));
+    MayaFlux::live_arena_retire(generation);
+}
+
+TEST(LiveArenaRemovalTest, AnEntryMadeBeforeAnyGenerationCanBeRemoved)
+{
+    auto outside = std::make_shared<int>(1);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_rm/outside", outside));
+
+    EXPECT_TRUE(MayaFlux::live_arena_remove("persist_rm/outside"));
+
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_rm/outside"), nullptr);
+    EXPECT_EQ(outside.use_count(), 1);
+    EXPECT_TRUE(MayaFlux::expose_live("persist_rm/outside", outside));
+    EXPECT_TRUE(MayaFlux::live_arena_remove("persist_rm/outside"));
+}
+
+TEST(LiveArenaRemovalTest, ADestructorCannotExposeWhileItsEntryIsRemoved)
+{
+    bool refused = false;
+    bool neighbour_found = false;
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_gen/neighbour", std::make_shared<int>(1)));
+    ASSERT_NE(MayaFlux::make_live<Greedy>("persist_rm/greedy", refused, neighbour_found), nullptr);
+
+    EXPECT_TRUE(MayaFlux::live_arena_remove("persist_rm/greedy"));
+
+    EXPECT_TRUE(refused);
+    EXPECT_TRUE(neighbour_found);
+    EXPECT_TRUE(MayaFlux::expose_live("persist_gen/late", std::make_shared<int>(2)));
+    MayaFlux::live_arena_retire(generation);
+}
+
+TEST(LiveArenaRemovalTest, ARemovalInsideAnInnerGenerationLeavesTheOuterOneIntact)
+{
+    const auto slots = MayaFlux::internal::live_arena_count();
+    const auto outer = MayaFlux::live_arena_begin();
+    ASSERT_NE(outer, 0U);
+    auto kept = std::make_shared<int>(1);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_rm/outer", kept));
+    const auto inner = MayaFlux::live_arena_begin();
+    ASSERT_NE(inner, 0U);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_rm/inner", std::make_shared<int>(2)));
+
+    EXPECT_TRUE(MayaFlux::live_arena_remove("persist_rm/inner"));
+    MayaFlux::live_arena_retire(inner);
+
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_rm/outer").get(), kept.get());
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_rm/inner"), nullptr);
+    MayaFlux::live_arena_retire(outer);
+    EXPECT_EQ(MayaFlux::internal::live_arena_count(), slots);
+}
+
+TEST(LiveArenaRemovalTest, ThreadsRemovingOneKeyRemoveItExactlyOnce)
+{
+    std::atomic<int> alive {};
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_rm/contended", std::make_shared<Tally>(alive)));
+    ASSERT_EQ(alive.load(), 1);
+
+    std::atomic<int> removed {};
+    race(8, [&removed](size_t) {
+        if (MayaFlux::live_arena_remove("persist_rm/contended")) {
+            removed.fetch_add(1);
+        }
+    });
+
+    EXPECT_EQ(removed.load(), 1);
+    EXPECT_EQ(alive.load(), 0);
+    EXPECT_EQ(MayaFlux::live_cast<Tally>("persist_rm/contended"), nullptr);
+    MayaFlux::live_arena_retire(generation);
+}
+
+TEST(LiveArenaRemovalTest, ExposuresAndRemovalsRacingLeaveNothingHeldAndNothingHalfMade)
+{
+    constexpr size_t threads = 3;
+    constexpr size_t cycles = 16;
+    ASSERT_LT(MayaFlux::internal::live_arena_count() + threads * cycles, MayaFlux::internal::LIVE_ARENA_MAX_ENTRIES);
+
+    std::atomic<int> alive {};
+    const auto slots = MayaFlux::internal::live_arena_count();
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+
+    race(threads, [&alive](size_t t) {
+        const std::string key = "persist_rm_race_" + std::to_string(t);
+        for (size_t i = 0; i < cycles; ++i) {
+            while (!MayaFlux::expose_live(key.c_str(), std::make_shared<Tally>(alive))) {
+                std::this_thread::yield();
+            }
+            while (!MayaFlux::live_arena_remove(key.c_str())) {
+                std::this_thread::yield();
+            }
+        }
+    });
+
+    EXPECT_EQ(alive.load(), 0);
+    std::vector<Sighting> seen;
+    MayaFlux::live_arena_for_each(note_sighting, &seen);
+    for (size_t t = 0; t < threads; ++t) {
+        EXPECT_EQ(sighting(seen, "persist_rm_race_" + std::to_string(t)), nullptr);
+    }
+
+    MayaFlux::live_arena_retire(generation);
+    EXPECT_EQ(MayaFlux::internal::live_arena_count(), slots);
+}
+
 } // namespace MayaFlux::Test
