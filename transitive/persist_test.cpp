@@ -931,6 +931,10 @@ TEST(LiveArenaGenerationTest, ExposuresRacingOpeningAndRetiringLeaveNoHalfMadeEn
         });
     }
 
+    while (exposed.load() == 0) {
+        std::this_thread::yield();
+    }
+
     for (int cycle = 0; cycle < 60; ++cycle) {
         const auto inner = MayaFlux::live_arena_begin();
         std::this_thread::yield();
