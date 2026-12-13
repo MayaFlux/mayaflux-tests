@@ -1050,7 +1050,7 @@ TEST(LiveArenaRemovalTest, TheKeyCanBeExposedAgainAtOnceAndBelongsToTheNewObject
     EXPECT_EQ(second.use_count(), 1);
 }
 
-TEST(LiveArenaRemovalTest, ARemovedEntryKeepsItsSlotUntilItsGenerationRetires)
+TEST(LiveArenaRemovalTest, ARemovedSlotIsOnlyReusedOnceTheDirectoryIsFull)
 {
     const auto slots = MayaFlux::internal::live_arena_count();
     const auto generation = MayaFlux::live_arena_begin();
@@ -1193,6 +1193,229 @@ TEST(LiveArenaRemovalTest, ExposuresAndRemovalsRacingLeaveNothingHeldAndNothingH
 
     MayaFlux::live_arena_retire(generation);
     EXPECT_EQ(MayaFlux::internal::live_arena_count(), slots);
+}
+
+namespace {
+
+    size_t fill_directory(std::string_view prefix)
+    {
+        size_t made = 0;
+        while (MayaFlux::expose_live_indexed(prefix, std::make_shared<int>(1))) {
+            ++made;
+        }
+        return made;
+    }
+
+    std::string fill_key(std::string_view prefix, size_t index)
+    {
+        return std::string(prefix) + "_" + std::to_string(index);
+    }
+
+} // namespace
+
+TEST(LiveArenaReuseTest, AFullDirectoryTakesARemovedSlotAndStaysFull)
+{
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    ASSERT_GT(fill_directory("persist_reuse_fill"), 4U);
+    ASSERT_EQ(MayaFlux::internal::live_arena_count(), MayaFlux::internal::LIVE_ARENA_MAX_ENTRIES);
+    EXPECT_FALSE(MayaFlux::expose_live("persist_reuse/refused", std::make_shared<int>(1)));
+
+    ASSERT_TRUE(MayaFlux::live_arena_remove("persist_reuse_fill_3"));
+    auto fresh = std::make_shared<int>(7);
+    EXPECT_TRUE(MayaFlux::expose_live("persist_reuse/fresh", fresh));
+
+    EXPECT_EQ(MayaFlux::internal::live_arena_count(), MayaFlux::internal::LIVE_ARENA_MAX_ENTRIES);
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_reuse/fresh").get(), fresh.get());
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_reuse_fill_3"), nullptr);
+    EXPECT_NE(MayaFlux::live_cast<int>("persist_reuse_fill_2"), nullptr);
+    EXPECT_NE(MayaFlux::live_cast<int>("persist_reuse_fill_4"), nullptr);
+    EXPECT_FALSE(MayaFlux::expose_live("persist_reuse/second", std::make_shared<int>(1)));
+
+    MayaFlux::live_arena_retire(generation);
+}
+
+TEST(LiveArenaReuseTest, AThousandEditsOfOneNameNeverRunOutOfSlots)
+{
+    std::atomic<int> alive {};
+    const auto slots = MayaFlux::internal::live_arena_count();
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    ASSERT_GT(fill_directory("persist_reuse_churn"), 0U);
+    ASSERT_TRUE(MayaFlux::live_arena_remove("persist_reuse_churn_0"));
+
+    for (int edit = 0; edit < 1000; ++edit) {
+        auto object = std::make_shared<Tally>(alive);
+        ASSERT_TRUE(MayaFlux::expose_live("persist_reuse/lead", object)) << edit;
+        ASSERT_EQ(MayaFlux::live_cast<Tally>("persist_reuse/lead").get(), object.get()) << edit;
+        object.reset();
+        ASSERT_EQ(alive.load(), 1);
+        ASSERT_TRUE(MayaFlux::live_arena_remove("persist_reuse/lead")) << edit;
+        ASSERT_EQ(alive.load(), 0);
+    }
+
+    EXPECT_EQ(MayaFlux::internal::live_arena_count(), MayaFlux::internal::LIVE_ARENA_MAX_ENTRIES);
+    MayaFlux::live_arena_retire(generation);
+    EXPECT_EQ(MayaFlux::internal::live_arena_count(), slots);
+}
+
+TEST(LiveArenaReuseTest, ASlotOfAnOlderGenerationIsNotGivenToANewerOne)
+{
+    const auto slots = MayaFlux::internal::live_arena_count();
+    const auto outer = MayaFlux::live_arena_begin();
+    ASSERT_NE(outer, 0U);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_reuse/outer", std::make_shared<int>(1)));
+    const auto inner = MayaFlux::live_arena_begin();
+    ASSERT_NE(inner, 0U);
+    ASSERT_GT(fill_directory("persist_reuse_inner"), 0U);
+
+    ASSERT_TRUE(MayaFlux::live_arena_remove("persist_reuse/outer"));
+    EXPECT_FALSE(MayaFlux::expose_live("persist_reuse/late", std::make_shared<int>(2)));
+
+    ASSERT_TRUE(MayaFlux::live_arena_remove("persist_reuse_inner_0"));
+    EXPECT_TRUE(MayaFlux::expose_live("persist_reuse/late", std::make_shared<int>(2)));
+
+    MayaFlux::live_arena_retire(inner);
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_reuse/late"), nullptr);
+    EXPECT_TRUE(MayaFlux::expose_live("persist_reuse/after", std::make_shared<int>(3)));
+    MayaFlux::live_arena_retire(outer);
+    EXPECT_EQ(MayaFlux::internal::live_arena_count(), slots);
+}
+
+TEST(LiveArenaReuseTest, AReusedSlotIsRetiredWithTheGenerationItIsIn)
+{
+    std::atomic<int> alive {};
+    const auto slots = MayaFlux::internal::live_arena_count();
+    auto outside = std::make_shared<int>(1);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_reuse/outside", outside));
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    ASSERT_GT(fill_directory("persist_reuse_gen"), 0U);
+    ASSERT_TRUE(MayaFlux::live_arena_remove("persist_reuse_gen_0"));
+    ASSERT_TRUE(MayaFlux::expose_live("persist_reuse/tally", std::make_shared<Tally>(alive)));
+    ASSERT_EQ(alive.load(), 1);
+
+    MayaFlux::live_arena_retire(generation);
+
+    EXPECT_EQ(alive.load(), 0);
+    EXPECT_EQ(MayaFlux::live_cast<Tally>("persist_reuse/tally"), nullptr);
+    EXPECT_EQ(MayaFlux::live_cast<int>("persist_reuse/outside").get(), outside.get());
+    EXPECT_EQ(MayaFlux::internal::live_arena_count(), slots + 1);
+    EXPECT_TRUE(MayaFlux::live_arena_remove("persist_reuse/outside"));
+}
+
+TEST(LiveArenaReuseTest, AnArenaEntryTakesARemovedSlotAndIsDestroyedOnce)
+{
+    std::atomic<int> alive {};
+    const auto bytes = arena_bump();
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    ASSERT_GT(fill_directory("persist_reuse_arena"), 0U);
+    ASSERT_TRUE(MayaFlux::live_arena_remove("persist_reuse_arena_0"));
+
+    ASSERT_NE(MayaFlux::make_live<Tally>("persist_reuse/made", alive), nullptr);
+    EXPECT_EQ(alive.load(), 1);
+    EXPECT_NE(MayaFlux::live_cast<Tally>("persist_reuse/made"), nullptr);
+    EXPECT_TRUE(MayaFlux::live_arena_remove("persist_reuse/made"));
+    EXPECT_EQ(alive.load(), 0);
+
+    MayaFlux::live_arena_retire(generation);
+    EXPECT_EQ(alive.load(), 0);
+    EXPECT_EQ(arena_bump(), bytes);
+}
+
+TEST(LiveArenaReuseTest, ThreadsExposingOneNewKeyAtAFullDirectoryGetExactlyOneSlot)
+{
+    std::atomic<int> alive {};
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    ASSERT_GT(fill_directory("persist_reuse_dup"), 3U);
+    for (size_t index = 0; index < 3; ++index) {
+        ASSERT_TRUE(MayaFlux::live_arena_remove(fill_key("persist_reuse_dup", index).c_str()));
+    }
+
+    std::atomic<int> won {};
+    race(8, [&alive, &won](size_t) {
+        if (MayaFlux::expose_live("persist_reuse/contended", std::make_shared<Tally>(alive))) {
+            won.fetch_add(1);
+        }
+    });
+
+    EXPECT_EQ(won.load(), 1);
+    EXPECT_EQ(alive.load(), 1);
+    EXPECT_NE(MayaFlux::live_cast<Tally>("persist_reuse/contended"), nullptr);
+    std::vector<Sighting> seen;
+    MayaFlux::live_arena_for_each(note_sighting, &seen);
+    EXPECT_EQ(std::ranges::count_if(seen, [](const Sighting& one) { return one.key == "persist_reuse/contended"; }), 1);
+    MayaFlux::live_arena_retire(generation);
+    EXPECT_EQ(alive.load(), 0);
+}
+
+TEST(LiveArenaReuseTest, ReadersNeverSeeAKeyThatWasNotExposedWhileASlotIsReused)
+{
+    const std::string first(MayaFlux::internal::LIVE_ARENA_KEY_MAX - 1, 'a');
+    const std::string second(MayaFlux::internal::LIVE_ARENA_KEY_MAX - 1, 'b');
+    std::vector<std::string> mixed;
+    for (size_t front = 1; front < first.size(); ++front) {
+        mixed.push_back(std::string(front, 'b') + std::string(first.size() - front, 'a'));
+        mixed.push_back(std::string(front, 'a') + std::string(first.size() - front, 'b'));
+    }
+
+    const auto generation = MayaFlux::live_arena_begin();
+    ASSERT_NE(generation, 0U);
+    auto stable = std::make_shared<int>(5);
+    ASSERT_TRUE(MayaFlux::expose_live("persist_reuse/stable", stable));
+    ASSERT_GT(fill_directory("persist_reuse_read"), 0U);
+    ASSERT_TRUE(MayaFlux::live_arena_remove("persist_reuse_read_0"));
+
+    std::atomic<bool> done { false };
+    std::atomic<int> invented {};
+    std::atomic<int> lost {};
+    std::atomic<int> torn {};
+    std::atomic<int> refused {};
+    std::vector<std::thread> readers;
+    const size_t reader_count = std::clamp<size_t>(std::thread::hardware_concurrency() * 2, 8, 48);
+    for (size_t t = 0; t < reader_count; ++t) {
+        readers.emplace_back([&, t] {
+            size_t next = t;
+            while (!done.load(std::memory_order_acquire)) {
+                if (MayaFlux::live_cast_impl(mixed[next++ % mixed.size()].c_str()) != nullptr) {
+                    invented.fetch_add(1);
+                }
+                if (MayaFlux::live_cast<int>("persist_reuse/stable").get() != stable.get()) {
+                    lost.fetch_add(1);
+                }
+                std::vector<Sighting> seen;
+                MayaFlux::live_arena_for_each(note_sighting, &seen);
+                for (const auto& one : seen) {
+                    if (one.key.find_first_not_of("ab") == std::string::npos && one.key != first && one.key != second) {
+                        torn.fetch_add(1);
+                    }
+                }
+            }
+        });
+    }
+
+    for (int cycle = 0; cycle < 20000; ++cycle) {
+        for (const std::string* key : { &first, &second }) {
+            if (!MayaFlux::expose_live(key->c_str(), std::make_shared<int>(cycle))) {
+                refused.fetch_add(1);
+            }
+            if (!MayaFlux::live_arena_remove(key->c_str())) {
+                refused.fetch_add(1);
+            }
+        }
+    }
+    done.store(true, std::memory_order_release);
+    for (auto& reader : readers) {
+        reader.join();
+    }
+
+    EXPECT_EQ(invented.load(), 0);
+    EXPECT_EQ(lost.load(), 0);
+    EXPECT_EQ(torn.load(), 0);
+    EXPECT_EQ(refused.load(), 0);
+    MayaFlux::live_arena_retire(generation);
 }
 
 } // namespace MayaFlux::Test
