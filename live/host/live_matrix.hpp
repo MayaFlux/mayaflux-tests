@@ -231,6 +231,8 @@ inline void run_stop_check()
 
     auto destroyed = std::make_shared<std::atomic<int>>(0);
     MayaFlux::expose_live("stop_destroyed", destroyed);
+    auto static_destroyed = std::make_shared<std::atomic<int>>(0);
+    MayaFlux::expose_live("stop_static_destroyed", static_destroyed);
 
     const auto restarted = Host::start_session();
     report("HOST", "stop_then_start_again", restarted.has_value());
@@ -248,13 +250,21 @@ inline void run_stop_check()
         "MayaFlux::live_cast<std::atomic<int>>(\"stop_destroyed\").get());")
                           .has_value();
     const bool reused = Host::eval("MayaFlux::store(\"h_pod\", std::make_shared<int>(1));").has_value();
-    report("HOST", "stop_session_exposes", declared && exposed && made && reused);
+    const bool static_defined = Host::eval(
+        "struct StaticProbe { std::atomic<int>* n; explicit StaticProbe(std::atomic<int>* c) : n(c) {} "
+        "~StaticProbe() { n->fetch_add(1); } }; "
+        "StaticProbe static_probe(MayaFlux::live_cast<std::atomic<int>>(\"stop_static_destroyed\").get());")
+                                     .has_value();
+    report("HOST", "stop_session_exposes", declared && exposed && made && reused && static_defined);
     report("HOST", "stop_key_of_the_last_session_is_free", arena_entries_named("h_pod") == 1);
     report("HOST", "stop_entries_listed_while_running",
         arena_entries_named("stop_shared") == 1 && arena_entries_named("stop_probe") == 1);
 
     Host::stop_session(true);
     report("HOST", "stop_runs_the_live_destructor", destroyed->load() == 1);
+#if defined(__linux__)
+    report("HOST", "stop_runs_static_destructors", static_destroyed->load() == 1);
+#endif
     report("HOST", "stop_removes_the_entries",
         arena_entries_named("stop_shared") == 0 && arena_entries_named("stop_probe") == 0
             && arena_entries_named("h_pod") == 0);
