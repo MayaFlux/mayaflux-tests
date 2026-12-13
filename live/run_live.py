@@ -32,15 +32,18 @@ class Case:
         self.fails = name.startswith("@fails ")
         self.only_mac = name.startswith("@mac ")
         self.not_mac = name.startswith("@notmac ")
+        self.only_linux = name.startswith("@linux ")
         self.name = (name.removeprefix("@manual ").removeprefix("@fails ")
-                     .removeprefix("@mac ").removeprefix("@notmac "))
+                     .removeprefix("@mac ").removeprefix("@notmac ").removeprefix("@linux "))
         self.code = code.replace("{ROOT}", ROOT.as_posix())
         self.expects = f'T("{self.name}"' in self.code
 
     def applies(self):
         """False for a case written for another platform."""
         on_mac = sys.platform == "darwin"
-        return not (self.only_mac and not on_mac) and not (self.not_mac and on_mac)
+        on_linux = sys.platform.startswith("linux")
+        return (not (self.only_mac and not on_mac) and not (self.not_mac and on_mac)
+                and not (self.only_linux and not on_linux))
 
 
 def load_suite(path):
