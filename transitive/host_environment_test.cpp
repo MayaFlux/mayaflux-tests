@@ -729,5 +729,83 @@ namespace {
     }
 #endif
 
+#ifndef MAYAFLUX_PLATFORM_WINDOWS
+#if defined(MAYAFLUX_PLATFORM_MACOS)
+    constexpr std::string_view k_orc_triple = "arm64-apple-darwin25.6.0";
+    constexpr std::string_view k_orc_legacy = "lib/darwin/liborc_rt_osx.a";
+#else
+    constexpr std::string_view k_orc_triple = "x86_64-unknown-linux-gnu";
+    constexpr std::string_view k_orc_legacy = "lib/linux/liborc_rt-x86_64.a";
+#endif
+
+    TEST(HostEnvironmentTest, OrcRuntimeRefusesAnEmptyRequest)
+    {
+        FixtureTree fixture;
+        fixture.make_file(std::filesystem::path("lib") / k_orc_triple / "liborc_rt.a");
+
+        const auto no_directory = MayaFlux::Platform::SystemConfig::find_orc_runtime({}, k_orc_triple);
+        ASSERT_FALSE(no_directory.has_value());
+        EXPECT_EQ(no_directory.error().reason, MayaFlux::Platform::AcquireFailure::Reason::EmptyRequest);
+
+        const auto no_triple = MayaFlux::Platform::SystemConfig::find_orc_runtime(fixture.root(), {});
+        ASSERT_FALSE(no_triple.has_value());
+        EXPECT_EQ(no_triple.error().reason, MayaFlux::Platform::AcquireFailure::Reason::EmptyRequest);
+    }
+
+    TEST(HostEnvironmentTest, OrcRuntimePrefersTheTripleLayoutOverTheOlderOne)
+    {
+        FixtureTree fixture;
+        const auto per_triple = fixture.make_file(std::filesystem::path("lib") / k_orc_triple / "liborc_rt.a");
+        fixture.make_file(k_orc_legacy);
+
+        const auto found = MayaFlux::Platform::SystemConfig::find_orc_runtime(fixture.root(), k_orc_triple);
+        ASSERT_TRUE(found.has_value());
+        EXPECT_EQ(*found, per_triple);
+    }
+
+    TEST(HostEnvironmentTest, OrcRuntimeFallsBackToTheOlderLayout)
+    {
+        FixtureTree fixture;
+        const auto legacy = fixture.make_file(k_orc_legacy);
+
+        const auto found = MayaFlux::Platform::SystemConfig::find_orc_runtime(fixture.root(), k_orc_triple);
+        ASSERT_TRUE(found.has_value());
+        EXPECT_EQ(*found, legacy);
+    }
+
+    TEST(HostEnvironmentTest, OrcRuntimeMissListsBothLayoutsInOrder)
+    {
+        FixtureTree fixture;
+        std::filesystem::create_directories(fixture.root() / "lib" / k_orc_triple / "liborc_rt.a");
+
+        const auto found = MayaFlux::Platform::SystemConfig::find_orc_runtime(fixture.root(), k_orc_triple);
+        ASSERT_FALSE(found.has_value());
+        EXPECT_EQ(found.error().reason, MayaFlux::Platform::AcquireFailure::Reason::Missing);
+        ASSERT_EQ(found.error().tried.size(), 2U);
+        EXPECT_EQ(found.error().tried[0], fixture.root() / "lib" / k_orc_triple / "liborc_rt.a");
+        EXPECT_EQ(found.error().tried[1], fixture.root() / k_orc_legacy);
+    }
+#endif
+
+    MAYAFLUX_TEST_WITH(TEST, HostEnvironmentTest, InterpreterResourceDirRefusesAnotherClangMajor, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::process_exec>() }))
+    {
+        for (const unsigned major : { 0U, 9999U }) {
+            const auto found = MayaFlux::Platform::SystemConfig::find_interpreter_resource_dir(major);
+            ASSERT_FALSE(found.has_value()) << "clang " << major << " has no resource directory, yet one was accepted: " << found->string();
+            EXPECT_EQ(found.error().reason, MayaFlux::Platform::AcquireFailure::Reason::Missing);
+        }
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, HostEnvironmentTest, InterpreterFlagsForAnotherClangNameNoResourceDirAsItsOwn, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::process_exec>() }))
+    {
+        const auto assembled = MayaFlux::Platform::SystemConfig::interpreter_flags({}, 9999U);
+        ASSERT_TRUE(assembled.has_value()) << "pch.h should be found in the source tree";
+        EXPECT_TRUE(assembled->resource_dir.empty());
+        EXPECT_TRUE(std::ranges::any_of(assembled->notes, [](const auto& note) {
+            return note.level == MayaFlux::Platform::InterpreterFlagNote::Level::Warn
+                && note.text.find("clang 9999") != std::string::npos;
+        }));
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

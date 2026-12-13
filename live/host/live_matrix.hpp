@@ -262,7 +262,7 @@ inline void run_stop_check()
 
     Host::stop_session(true);
     report("HOST", "stop_runs_the_live_destructor", destroyed->load() == 1);
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     report("HOST", "stop_runs_static_destructors", static_destroyed->load() == 1);
 #endif
     report("HOST", "stop_removes_the_entries",
