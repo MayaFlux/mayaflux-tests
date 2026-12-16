@@ -501,6 +501,151 @@ namespace {
         expect_matches_oracle(vertices, *skin, palette);
     }
 
+    TEST_F(MeshBufferReplayDeviceTest, EachCycleShowsThePaletteSetBeforeItAndNotAnEarlierOne)
+    {
+        const auto vertices = replay_triangles(1);
+        make(*replay_frame(vertices, replay_indices(1)));
+        const auto skin = skinning::follow_first_joint(vertices.size());
+        mesh->set_skin(skin);
+        attach_mesh();
+        render_mesh();
+        ASSERT_TRUE(has_skin_pass());
+
+        const std::vector<glm::mat4> raised { glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 3.0F, 0.0F)) };
+        const std::vector<glm::mat4> turned { glm::rotate(glm::mat4(1.0F), glm::radians(90.0F), glm::vec3(0.0F, 0.0F, 1.0F)) };
+
+        ASSERT_TRUE(mesh->set_palette(raised));
+        run_cycles(1);
+        expect_matches_oracle(vertices, *skin, raised);
+
+        ASSERT_TRUE(mesh->set_palette(turned));
+        run_cycles(1);
+        expect_matches_oracle(vertices, *skin, turned);
+
+        ASSERT_TRUE(mesh->set_palette(raised));
+        run_cycles(1);
+        expect_matches_oracle(vertices, *skin, raised);
+
+        run_cycles(2);
+        expect_matches_oracle(vertices, *skin, raised);
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, OnlyTheNewestOfSeveralPalettesSetBetweenCyclesIsShown)
+    {
+        const auto vertices = replay_triangles(2);
+        make(*replay_frame(vertices, replay_indices(2)));
+        const auto skin = skinning::follow_first_joint(vertices.size());
+        mesh->set_skin(skin);
+        attach_mesh();
+        render_mesh();
+
+        for (int step = 1; step <= 5; ++step) {
+            ASSERT_TRUE(mesh->set_palette({ glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 0.0F, static_cast<float>(step))) }));
+        }
+        run_cycles(1);
+
+        expect_matches_oracle(vertices, *skin, { glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 0.0F, 5.0F)) });
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, APaletteLargerThanOneCommandBufferUpdateArrivesWhole)
+    {
+        constexpr uint32_t joints = 1100;
+        const auto vertices = replay_triangles(1);
+        make(*replay_frame(vertices, replay_indices(1)));
+        Kakshya::MeshSkin built;
+        built.inverse_bind.assign(joints, glm::mat4(1.0F));
+        built.add_vertices(1, { { 0U, 1.0F } });
+        built.add_vertices(1, { { 1023U, 0.5F }, { 1024U, 0.5F } });
+        built.add_vertices(1, { { joints - 1, 1.0F } });
+        const auto skin = std::make_shared<const Kakshya::MeshSkin>(std::move(built));
+        mesh->set_skin(skin);
+        attach_mesh();
+        render_mesh();
+        ASSERT_TRUE(has_skin_pass());
+
+        std::vector<glm::mat4> palette;
+        palette.reserve(joints);
+        for (uint32_t j = 0; j < joints; ++j) {
+            palette.push_back(glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, static_cast<float>(j), 0.0F)));
+        }
+        ASSERT_TRUE(mesh->set_palette(palette));
+        run_cycles(1);
+
+        expect_matches_oracle(vertices, *skin, palette);
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, RestVerticesReplacedRightAfterASkinnedCycleAreSkinnedOnTheNext)
+    {
+        const auto vertices = replay_triangles(2);
+        make(*replay_frame(vertices, replay_indices(2)));
+        const auto skin = skinning::follow_first_joint(vertices.size());
+        mesh->set_skin(skin);
+        attach_mesh();
+        render_mesh();
+        ASSERT_TRUE(has_skin_pass());
+
+        const std::vector<glm::mat4> turned { glm::rotate(glm::mat4(1.0F), glm::radians(90.0F), glm::vec3(0.0F, 0.0F, 1.0F)) };
+        const std::vector<glm::mat4> raised { glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 3.0F, 0.0F)) };
+        ASSERT_TRUE(mesh->set_palette(turned));
+        run_cycles(1);
+        expect_matches_oracle(vertices, *skin, turned);
+
+        auto rest = vertices;
+        for (int round = 1; round <= 4; ++round) {
+            for (auto& vertex : rest) {
+                vertex.position += glm::vec3(0.0F, 0.0F, 0.5F);
+            }
+            mesh->set_vertex_data(std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(rest.data()), rest.size() * sizeof(MeshVertex)));
+            const auto& palette = round % 2 == 0 ? turned : raised;
+            ASSERT_TRUE(mesh->set_palette(palette));
+            run_cycles(1);
+            SCOPED_TRACE(round);
+            expect_matches_oracle(rest, *skin, palette);
+        }
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, MorphWeightsShowTheirStartingValueThenEachNewestSetPerCycle)
+    {
+        const glm::vec3 reach(0.0F, 0.0F, 4.0F);
+        const auto vertices = replay_triangles(1);
+        make(*replay_frame(vertices, replay_indices(1)));
+        std::vector<MeshVertex> shape = vertices;
+        for (auto& vertex : shape) {
+            vertex.position += reach;
+            vertex.weight = 0.25F;
+        }
+        mesh->set_morphs(std::make_shared<const Kakshya::MeshMorphTargets>(
+            Kakshya::MeshMorphTargets { { "lift", shape } }));
+        attach_mesh();
+        render_mesh();
+        ASSERT_TRUE(has_skin_pass());
+
+        const auto expect_lifted = [&](float weight, const char* when) {
+            const auto read_vertices = read_mesh_vertices(vertices.size());
+            for (size_t i = 0; i < vertices.size(); ++i) {
+                EXPECT_NEAR(glm::length(read_vertices[i].position - (vertices[i].position + weight * reach)), 0.0F, 1e-4F)
+                    << when << ", vertex " << i;
+            }
+        };
+
+        run_cycles(1);
+        expect_lifted(0.25F, "the targets' own weight");
+
+        ASSERT_TRUE(mesh->set_morph_weights({ 1.0F }));
+        run_cycles(1);
+        expect_lifted(1.0F, "a weight of one");
+
+        ASSERT_TRUE(mesh->set_morph_weights({ 0.1F }));
+        ASSERT_TRUE(mesh->set_morph_weights({ 0.5F }));
+        run_cycles(1);
+        expect_lifted(0.5F, "the newer of two weights set between cycles");
+
+        EXPECT_FALSE(mesh->set_morph_weights({ 1.0F, 1.0F }));
+        run_cycles(2);
+        expect_lifted(0.5F, "after a refused weight count");
+    }
+
     TEST_F(MeshBufferReplayDeviceTest, AVertexFollowsMoreThanFourJointsAndVerticesDifferInHowMany)
     {
         constexpr size_t k_joints = 11;
