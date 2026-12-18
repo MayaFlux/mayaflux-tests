@@ -8,6 +8,7 @@
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/Input/InputAudioBuffer.hpp"
 #include "MayaFlux/Buffers/Node/NodeBuffer.hpp"
+#include "MayaFlux/Buffers/Root/RootParallelAudioBuffer.hpp"
 #include "MayaFlux/Core/ProcessingArchitecture.hpp"
 #include "MayaFlux/Core/SubsystemManager.hpp"
 #include "MayaFlux/Core/Subsystems/AudioSubsystem.hpp"
@@ -222,6 +223,17 @@ namespace {
             [probe](const double* data, uint32_t size) { probe->record(data, size); });
     }
 
+    /**
+     * @brief Lands the parallel lead on every channel, as the graphics subsystem does before audio hears the unit.
+     */
+    void land_parallel(SubsystemRig& rig, uint32_t lead = 2)
+    {
+        rig.buffers->set_parallel_lead_blocks(lead);
+        for (uint32_t block = 0; block < lead; ++block) {
+            rig.buffers->process_token(Buffers::ProcessingToken::AUDIO_PARALLEL, k_buffer_size);
+        }
+    }
+
     TEST(AudioSubsystemTest, ProcessOutputReadsTheParallelUnitAsTheChannelRoot)
     {
         SubsystemRig rig(2);
@@ -234,7 +246,7 @@ namespace {
             std::ranges::fill(child->get_data(), levels[channel]);
             rig.buffers->add_buffer(child, Buffers::ProcessingToken::AUDIO_PARALLEL, channel);
         }
-        rig.buffers->process_token(Buffers::ProcessingToken::AUDIO_PARALLEL, k_buffer_size);
+        land_parallel(rig);
 
         const auto output = rig.render(k_buffer_size);
 
@@ -258,7 +270,7 @@ namespace {
         add_level_child(rig, Buffers::ProcessingToken::AUDIO_BACKEND, 0, 0.3);
         add_level_child(rig, Buffers::ProcessingToken::AUDIO_BACKEND, 1, 0.6);
         add_level_child(rig, Buffers::ProcessingToken::AUDIO_PARALLEL, 0, 0.25);
-        rig.buffers->process_token(Buffers::ProcessingToken::AUDIO_PARALLEL, k_buffer_size);
+        land_parallel(rig);
 
         const auto output = rig.render(k_buffer_size);
 
@@ -275,7 +287,7 @@ namespace {
 
         add_level_child(rig, Buffers::ProcessingToken::AUDIO_BACKEND, 0, 0.9);
         add_level_child(rig, Buffers::ProcessingToken::AUDIO_PARALLEL, 0, 0.9);
-        rig.buffers->process_token(Buffers::ProcessingToken::AUDIO_PARALLEL, k_buffer_size);
+        land_parallel(rig);
 
         const auto output = rig.render(k_buffer_size);
 
@@ -293,7 +305,7 @@ namespace {
         for (uint32_t channel = 0; channel < 3; ++channel) {
             add_level_child(rig, Buffers::ProcessingToken::AUDIO_PARALLEL, channel, 0.1 * (channel + 1));
         }
-        rig.buffers->process_token(Buffers::ProcessingToken::AUDIO_PARALLEL, k_buffer_size);
+        land_parallel(rig);
 
         const auto output = rig.render(k_buffer_size);
 
@@ -304,18 +316,84 @@ namespace {
         EXPECT_DOUBLE_EQ(output[output.size() - 1], 0.2);
     }
 
-    TEST(AudioSubsystemTest, RepeatedCallbacksRereadTheParallelRootWithoutAccumulating)
+    TEST(AudioSubsystemTest, TheLandedBlocksAreHeardOnceEachAndThenSilenceNotARepeat)
     {
         SubsystemRig rig(2);
         REQUIRE_AUDIO(rig);
 
         add_level_child(rig, Buffers::ProcessingToken::AUDIO_PARALLEL, 0, 0.25);
-        rig.buffers->process_token(Buffers::ProcessingToken::AUDIO_PARALLEL, k_buffer_size);
+        land_parallel(rig, 2);
 
         for (int callback = 0; callback < 4; ++callback) {
+            const double expected = callback < 2 ? 0.25 : 0.0;
             const auto output = rig.render(k_buffer_size);
-            ASSERT_DOUBLE_EQ(output[0], 0.25) << "callback " << callback;
-            ASSERT_DOUBLE_EQ(output[output.size() - 2], 0.25) << "callback " << callback;
+            ASSERT_DOUBLE_EQ(output[0], expected) << "callback " << callback;
+            ASSERT_DOUBLE_EQ(output[output.size() - 2], expected) << "callback " << callback;
+        }
+    }
+
+    TEST(AudioSubsystemTest, TheParallelUnitIsSilentUntilEveryChannelHasLandedTheLeadAndThenStartsAligned)
+    {
+        SubsystemRig rig(2);
+        REQUIRE_AUDIO(rig);
+
+        rig.buffers->set_parallel_lead_blocks(3);
+        std::array<std::shared_ptr<Buffers::AudioBuffer>, 2> children;
+        for (uint32_t channel = 0; channel < 2; ++channel) {
+            children[channel] = std::make_shared<Buffers::AudioBuffer>(channel, k_buffer_size);
+            children[channel]->resize(k_buffer_size);
+            rig.buffers->add_buffer(children[channel], Buffers::ProcessingToken::AUDIO_PARALLEL, channel);
+        }
+
+        const auto land = [&](uint32_t channel, double first) {
+            for (int block = 0; block < 3; ++block) {
+                std::ranges::fill(children[channel]->get_data(), first + 0.1 * block);
+                rig.buffers->process_channel(Buffers::ProcessingToken::AUDIO_PARALLEL, channel, k_buffer_size);
+            }
+        };
+
+        land(0, 0.1);
+        std::ranges::fill(children[1]->get_data(), 0.4);
+        rig.buffers->process_channel(Buffers::ProcessingToken::AUDIO_PARALLEL, 1, k_buffer_size);
+        rig.buffers->process_channel(Buffers::ProcessingToken::AUDIO_PARALLEL, 1, k_buffer_size);
+
+        const auto closed = rig.render(k_buffer_size);
+        EXPECT_DOUBLE_EQ(closed[0], 0.0);
+        EXPECT_DOUBLE_EQ(closed[1], 0.0);
+
+        std::ranges::fill(children[1]->get_data(), 0.6);
+        rig.buffers->process_channel(Buffers::ProcessingToken::AUDIO_PARALLEL, 1, k_buffer_size);
+
+        for (int block = 0; block < 3; ++block) {
+            const auto output = rig.render(k_buffer_size);
+            EXPECT_DOUBLE_EQ(output[0], 0.1 + 0.1 * block) << "block " << block;
+            EXPECT_DOUBLE_EQ(output[1], block == 2 ? 0.6 : 0.4) << "block " << block;
+        }
+    }
+
+    TEST(AudioSubsystemTest, CallbacksOfAnotherSizeThanTheBlockHearEverySampleOnceAcrossBlockEdges)
+    {
+        SubsystemRig rig(2);
+        REQUIRE_AUDIO(rig);
+
+        auto child = std::make_shared<Buffers::AudioBuffer>(0, k_buffer_size);
+        child->resize(k_buffer_size);
+        rig.buffers->add_buffer(child, Buffers::ProcessingToken::AUDIO_PARALLEL, 0);
+        rig.buffers->set_parallel_lead_blocks(2);
+        std::ranges::fill(child->get_data(), 0.1);
+        rig.buffers->process_token(Buffers::ProcessingToken::AUDIO_PARALLEL, k_buffer_size);
+        std::ranges::fill(child->get_data(), 0.2);
+        rig.buffers->process_token(Buffers::ProcessingToken::AUDIO_PARALLEL, k_buffer_size);
+
+        uint64_t position = 0;
+        for (const uint32_t frames : { 300U, 300U, 500U }) {
+            const auto output = rig.render(frames);
+            for (uint32_t frame = 0; frame < frames; ++frame) {
+                const uint64_t at = position + frame;
+                const double expected = at < k_buffer_size ? 0.1 : (at < 2 * k_buffer_size ? 0.2 : 0.0);
+                ASSERT_DOUBLE_EQ(output[static_cast<size_t>(frame) * 2], expected) << "position " << at;
+            }
+            position += frames;
         }
     }
 
@@ -325,7 +403,7 @@ namespace {
         REQUIRE_AUDIO(rig);
 
         add_level_child(rig, Buffers::ProcessingToken::AUDIO_PARALLEL, 0, 0.25);
-        rig.buffers->process_token(Buffers::ProcessingToken::AUDIO_PARALLEL, k_buffer_size);
+        land_parallel(rig);
 
         auto& working = rig.buffers->get_buffer_data(Buffers::ProcessingToken::AUDIO_PARALLEL, 0);
         std::ranges::fill(working, 0.9);
@@ -333,7 +411,7 @@ namespace {
         EXPECT_DOUBLE_EQ(rig.render(k_buffer_size)[0], 0.25);
     }
 
-    TEST(AudioSubsystemTest, ParallelRootFollowsItsOwnReprocessing)
+    TEST(AudioSubsystemTest, ABlockMadeAfterItsTimeIsSkippedTheNextIsHeardAtOnceAndTheGateStaysOpen)
     {
         SubsystemRig rig(2);
         REQUIRE_AUDIO(rig);
@@ -342,14 +420,22 @@ namespace {
         child->resize(k_buffer_size);
         std::ranges::fill(child->get_data(), 0.25);
         rig.buffers->add_buffer(child, Buffers::ProcessingToken::AUDIO_PARALLEL, 0);
-        rig.buffers->process_token(Buffers::ProcessingToken::AUDIO_PARALLEL, k_buffer_size);
+        land_parallel(rig, 2);
         ASSERT_DOUBLE_EQ(rig.render(k_buffer_size)[0], 0.25);
 
         std::ranges::fill(child->get_data(), 0.5);
         EXPECT_DOUBLE_EQ(rig.render(k_buffer_size)[0], 0.25);
+        EXPECT_DOUBLE_EQ(rig.render(k_buffer_size)[0], 0.0);
 
         rig.buffers->process_token(Buffers::ProcessingToken::AUDIO_PARALLEL, k_buffer_size);
-        EXPECT_DOUBLE_EQ(rig.render(k_buffer_size)[0], 0.5);
+        const auto root = std::dynamic_pointer_cast<Buffers::RootParallelAudioBuffer>(
+            rig.buffers->get_root_audio_buffer(Buffers::ProcessingToken::AUDIO_PARALLEL, 0));
+        ASSERT_NE(root, nullptr);
+        EXPECT_EQ(root->skipped_blocks(), 1U);
+
+        const auto output = rig.render(k_buffer_size);
+        EXPECT_DOUBLE_EQ(output[0], 0.5);
+        EXPECT_DOUBLE_EQ(output[output.size() - 2], 0.5);
     }
 
     TEST(AudioSubsystemTest, ProcessOutputNeverCreatesAParallelUnit)

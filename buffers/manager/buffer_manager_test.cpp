@@ -38,6 +38,33 @@ namespace {
         uint32_t m_saved;
     };
 
+    class FrameRateGuard {
+    public:
+        FrameRateGuard()
+            : m_sample_rate(Buffers::s_registered_sample_rate)
+            , m_frame_rate(Buffers::s_preferred_frame_rate)
+            , m_buffer_size(Buffers::s_preferred_buffer_size)
+        {
+        }
+
+        FrameRateGuard(const FrameRateGuard&) = delete;
+        FrameRateGuard& operator=(const FrameRateGuard&) = delete;
+        FrameRateGuard(FrameRateGuard&&) = delete;
+        FrameRateGuard& operator=(FrameRateGuard&&) = delete;
+
+        ~FrameRateGuard()
+        {
+            Buffers::s_registered_sample_rate = m_sample_rate;
+            Buffers::s_preferred_frame_rate = m_frame_rate;
+            Buffers::s_preferred_buffer_size = m_buffer_size;
+        }
+
+    private:
+        uint64_t m_sample_rate;
+        uint32_t m_frame_rate;
+        uint32_t m_buffer_size;
+    };
+
     class FillProcessor final : public Buffers::BufferProcessor {
     public:
         explicit FillProcessor(double value)
@@ -514,7 +541,7 @@ TEST_F(BufferManagerTest, TheParallelUnitMixesItsChildrenAndLeavesTheBackendUnit
     EXPECT_DOUBLE_EQ(manager->get_buffer_data(ProcessingToken::AUDIO_BACKEND, 0).front(), 0.0);
 }
 
-TEST_F(BufferManagerTest, EachParallelCycleCompletesAsOnePublishedBlockPerChannel)
+TEST_F(BufferManagerTest, EachParallelCycleLandsAsTheNextBlockOfEveryChannel)
 {
     manager = make_manager(2, 0, 512);
     manager->add_buffer(make_child(0.25), ProcessingToken::AUDIO_PARALLEL, 0);
@@ -527,9 +554,71 @@ TEST_F(BufferManagerTest, EachParallelCycleCompletesAsOnePublishedBlockPerChanne
         const auto root = std::dynamic_pointer_cast<Buffers::RootParallelAudioBuffer>(
             manager->get_root_audio_buffer(ProcessingToken::AUDIO_PARALLEL, channel));
         ASSERT_NE(root, nullptr);
-        EXPECT_DOUBLE_EQ(root->read_block().front(), channel == 0 ? 0.25 : 0.5);
-        EXPECT_EQ(root->block_generation(), 2U);
+        EXPECT_EQ(root->landed_end(), 1024U);
+        for (uint64_t block = 1; block <= 2; ++block) {
+            EXPECT_DOUBLE_EQ(root->read_block().front(), channel == 0 ? 0.25 : 0.5);
+            EXPECT_EQ(root->block_generation(), block);
+        }
+        EXPECT_DOUBLE_EQ(root->read_block().front(), 0.0);
     }
+}
+
+TEST_F(BufferManagerTest, TheParallelLeadIsDerivedFromTheRatesWhenNoneIsSet)
+{
+    struct Case {
+        uint64_t rate;
+        uint32_t block;
+        uint32_t frame_rate;
+        uint32_t lead;
+    };
+    const FrameRateGuard frame_rate_guard;
+
+    for (const Case& c : { Case { 48000, 512, 60, 6 }, Case { 48000, 1024, 240, 4 }, Case { 48000, 64, 30, 52 }, Case { 44100, 441, 100, 4 } }) {
+        manager = std::make_shared<BufferManager>(2, 0, c.rate, c.block, c.frame_rate);
+        EXPECT_EQ(manager->get_parallel_lead_blocks(), c.lead)
+            << c.rate << " Hz, block " << c.block << ", " << c.frame_rate << " frames a second";
+    }
+}
+
+TEST_F(BufferManagerTest, ADerivedLeadNeverReachesTheRingCapacity)
+{
+    const FrameRateGuard frame_rate_guard;
+    manager = std::make_shared<BufferManager>(2, 0, 192000, 16, 1);
+
+    EXPECT_EQ(manager->get_parallel_lead_blocks(), Buffers::RootParallelAudioBuffer::k_capacity_blocks - 1);
+}
+
+TEST_F(BufferManagerTest, ASetLeadIsClampedAndZeroReturnsToTheDerivedLead)
+{
+    const FrameRateGuard frame_rate_guard;
+    manager = std::make_shared<BufferManager>(2, 0, 48000, 512, 60);
+    const uint32_t most = Buffers::RootParallelAudioBuffer::k_capacity_blocks - 1;
+
+    manager->set_parallel_lead_blocks(1);
+    EXPECT_EQ(manager->get_parallel_lead_blocks(), 2U);
+
+    manager->set_parallel_lead_blocks(most);
+    EXPECT_EQ(manager->get_parallel_lead_blocks(), most);
+
+    manager->set_parallel_lead_blocks(most + 1);
+    EXPECT_EQ(manager->get_parallel_lead_blocks(), most);
+
+    manager->set_parallel_lead_blocks(std::numeric_limits<uint32_t>::max());
+    EXPECT_EQ(manager->get_parallel_lead_blocks(), most);
+
+    manager->set_parallel_lead_blocks(0);
+    EXPECT_EQ(manager->get_parallel_lead_blocks(), 6U);
+}
+
+TEST_F(BufferManagerTest, TheDerivedLeadFollowsAResizedParallelUnit)
+{
+    const FrameRateGuard frame_rate_guard;
+    manager = std::make_shared<BufferManager>(2, 0, 48000, 512, 60);
+    ASSERT_EQ(manager->get_parallel_lead_blocks(), 6U);
+
+    manager->resize_buffers(ProcessingToken::AUDIO_PARALLEL, 128);
+
+    EXPECT_EQ(manager->get_parallel_lead_blocks(), 16U);
 }
 
 TEST_F(BufferManagerTest, TheBackendRootIsReadAsItsOwnDataAndNoParallelRootExistsForIt)
