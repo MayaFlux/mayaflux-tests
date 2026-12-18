@@ -3,10 +3,14 @@
 
 #include <stdexcept>
 
+#include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
+#include "MayaFlux/Buffers/BufferProcessor.hpp"
+#include "MayaFlux/Buffers/Root/RootParallelAudioBuffer.hpp"
 #include "MayaFlux/Core/GlobalGraphicsInfo.hpp"
 #include "MayaFlux/Core/GlobalInputConfig.hpp"
 #include "MayaFlux/Core/GlobalNetworkConfig.hpp"
+#include "MayaFlux/Core/ProcessingArchitecture.hpp"
 #include "MayaFlux/Core/SubsystemManager.hpp"
 #include "MayaFlux/Core/Subsystems/NetworkSubsystem.hpp"
 #include "MayaFlux/Nodes/NodeGraphManager.hpp"
@@ -665,27 +669,244 @@ namespace {
         EXPECT_DOUBLE_EQ(backend.read_channel_data(0).front(), 0.0);
     }
 
-    TEST(BufferProcessingHandleTest, ReadChannelBlockReturnsTheLatestPublishedParallelBlock)
+    /**
+     * @brief Fills its buffer, on each run, with values that encode the absolute sample positions of that run's block.
+     */
+    class PositionProcessor final : public Buffers::BufferProcessor {
+    public:
+        explicit PositionProcessor(double sign)
+            : m_sign(sign)
+        {
+        }
+
+        static double encode(uint64_t position, double sign) { return sign * static_cast<double>(position + 1) * 1e-6; }
+
+        void processing_function(const std::shared_ptr<Buffers::Buffer>& buffer) override
+        {
+            if (auto audio = std::dynamic_pointer_cast<Buffers::AudioBuffer>(buffer)) {
+                auto& data = audio->get_data();
+                for (size_t i = 0; i < data.size(); ++i) {
+                    data[i] = encode(m_runs * data.size() + i, m_sign);
+                }
+                ++m_runs;
+            }
+        }
+
+    private:
+        double m_sign;
+        uint64_t m_runs { 0 };
+    };
+
+    struct ParallelRig {
+        explicit ParallelRig(uint32_t lead = 0)
+            : manager(std::make_shared<Buffers::BufferManager>(2, 0, 48000, 512, 60))
+            , backend(manager, Buffers::ProcessingToken::AUDIO_BACKEND)
+            , parallel(backend.for_token(Buffers::ProcessingToken::AUDIO_PARALLEL))
+        {
+            manager->set_parallel_lead_blocks(lead);
+        }
+
+        void add_positions()
+        {
+            for (uint32_t channel = 0; channel < 2; ++channel) {
+                auto child = std::make_shared<Buffers::AudioBuffer>(channel, 512);
+                child->resize(512);
+                manager->add_buffer(child, Buffers::ProcessingToken::AUDIO_PARALLEL, channel);
+                manager->add_processor(std::make_shared<PositionProcessor>(channel == 0 ? 1.0 : -1.0),
+                    child, Buffers::ProcessingToken::AUDIO_PARALLEL);
+            }
+        }
+
+        uint32_t produce()
+        {
+            const uint32_t most = parallel.parallel_lead_blocks();
+            uint32_t made = 0;
+            for (; made < most && parallel.parallel_wants_block(); ++made) {
+                parallel.process(512);
+            }
+            return made;
+        }
+
+        [[nodiscard]] std::shared_ptr<Buffers::RootParallelAudioBuffer> root(uint32_t channel) const
+        {
+            return std::dynamic_pointer_cast<Buffers::RootParallelAudioBuffer>(
+                manager->get_root_audio_buffer(Buffers::ProcessingToken::AUDIO_PARALLEL, channel));
+        }
+
+        std::shared_ptr<Buffers::BufferManager> manager;
+        Core::BufferProcessingHandle backend;
+        Core::BufferProcessingHandle parallel;
+    };
+
+    TEST(BufferProcessingHandleTest, ReadChannelBlockReadsEachParallelBlockOnceAndSilenceWhereNoneLanded)
     {
-        auto manager = std::make_shared<Buffers::BufferManager>(2, 0, 48000, 512);
-        Core::BufferProcessingHandle backend(manager, Buffers::ProcessingToken::AUDIO_BACKEND);
-        auto parallel = backend.for_token(Buffers::ProcessingToken::AUDIO_PARALLEL);
+        ParallelRig rig;
 
         auto child = std::make_shared<Buffers::AudioBuffer>(0, 512);
         child->resize(512);
         std::ranges::fill(child->get_data(), 0.5);
-        manager->add_buffer(child, Buffers::ProcessingToken::AUDIO_PARALLEL, 0);
+        rig.manager->add_buffer(child, Buffers::ProcessingToken::AUDIO_PARALLEL, 0);
 
-        EXPECT_DOUBLE_EQ(parallel.read_channel_block(0).front(), 0.0);
+        EXPECT_DOUBLE_EQ(rig.parallel.read_channel_block(0).front(), 0.0);
 
-        parallel.process(512);
-        EXPECT_DOUBLE_EQ(parallel.read_channel_block(0).front(), 0.5);
+        rig.parallel.process(512);
+        EXPECT_DOUBLE_EQ(rig.parallel.read_channel_block(0).front(), 0.5);
 
         std::ranges::fill(child->get_data(), 0.9);
-        EXPECT_DOUBLE_EQ(parallel.read_channel_block(0).front(), 0.5);
+        EXPECT_DOUBLE_EQ(rig.parallel.read_channel_block(0).front(), 0.0);
 
-        parallel.process(512);
-        EXPECT_DOUBLE_EQ(parallel.read_channel_block(0).front(), 0.9);
+        rig.parallel.process(512);
+        EXPECT_DOUBLE_EQ(rig.parallel.read_channel_block(0).front(), 0.9);
+    }
+
+    TEST(BufferProcessingHandleTest, TheParallelQueriesAreFalseOnAnyOtherToken)
+    {
+        ParallelRig rig;
+
+        EXPECT_FALSE(rig.backend.parallel_wants_block());
+        EXPECT_FALSE(rig.backend.parallel_has_landed(0, 2));
+        EXPECT_FALSE(rig.parallel.parallel_has_landed(0, 0));
+        EXPECT_EQ(rig.backend.read_channel_block_at(0, 4096, 512).data(), rig.backend.read_channel_data(0).data());
+    }
+
+    TEST(BufferProcessingHandleTest, ProductionWithNoReaderStopsExactlyAtTheLeadAndDropsNothing)
+    {
+        ParallelRig rig(5);
+
+        uint32_t made = 0;
+        while (made < 1000 && rig.parallel.parallel_wants_block()) {
+            rig.parallel.process(512);
+            ++made;
+        }
+
+        EXPECT_EQ(made, 5U);
+        for (uint32_t channel = 0; channel < 2; ++channel) {
+            EXPECT_EQ(rig.root(channel)->landed_end(), 5U * 512);
+            EXPECT_EQ(rig.root(channel)->dropped_blocks(), 0U);
+        }
+        EXPECT_EQ(rig.produce(), 0U);
+    }
+
+    TEST(BufferProcessingHandleTest, TheLeadHasLandedOnlyWhenEveryChannelHasAllOfIt)
+    {
+        ParallelRig rig(3);
+
+        rig.parallel.process(512);
+        rig.parallel.process(512);
+        EXPECT_FALSE(rig.parallel.parallel_has_landed(0, 2));
+
+        rig.parallel.process_channel(0, 512);
+        EXPECT_FALSE(rig.parallel.parallel_has_landed(0, 2));
+        EXPECT_TRUE(rig.parallel.parallel_has_landed(0, 1));
+
+        rig.parallel.process_channel(1, 512);
+        EXPECT_TRUE(rig.parallel.parallel_has_landed(0, 2));
+        EXPECT_FALSE(rig.parallel.parallel_has_landed(512, 2));
+    }
+
+    TEST(BufferProcessingHandleTest, AChannelAddedLaterHoldsTheGateUntilItHasTheLeadToo)
+    {
+        ParallelRig rig(2);
+        ASSERT_EQ(rig.produce(), 2U);
+        ASSERT_TRUE(rig.parallel.parallel_has_landed(0, 2));
+
+        rig.manager->ensure_channels(Buffers::ProcessingToken::AUDIO_PARALLEL, 3);
+
+        EXPECT_FALSE(rig.parallel.parallel_has_landed(0, 3));
+        EXPECT_TRUE(rig.parallel.parallel_wants_block());
+    }
+
+    TEST(BufferProcessingHandleTest, ReadingOneChannelIsEnoughToAskForTheNextBlock)
+    {
+        ParallelRig rig(4);
+        ASSERT_EQ(rig.produce(), 4U);
+        ASSERT_FALSE(rig.parallel.parallel_wants_block());
+
+        (void)rig.parallel.read_channel_block_at(0, 0, 512);
+
+        EXPECT_TRUE(rig.parallel.parallel_wants_block());
+        EXPECT_EQ(rig.produce(), 1U);
+        EXPECT_FALSE(rig.parallel.parallel_wants_block());
+        EXPECT_EQ(rig.root(1)->dropped_blocks(), 0U);
+    }
+
+    TEST(BufferProcessingHandleTest, AlwaysProducingToTheLeadHearsEverySampleAtItsPositionOnEveryChannel)
+    {
+        ParallelRig rig;
+        rig.add_positions();
+        constexpr uint32_t frames = 441;
+
+        uint64_t position = 0;
+        bool open = false;
+        for (int callback = 0; callback < 300; ++callback) {
+            (void)rig.produce();
+            if (!open) {
+                open = rig.parallel.parallel_has_landed(position, 2);
+                ASSERT_TRUE(open) << "callback " << callback;
+            }
+            for (uint32_t channel = 0; channel < 2; ++channel) {
+                const double sign = channel == 0 ? 1.0 : -1.0;
+                const auto heard = rig.parallel.read_channel_block_at(channel, position, frames);
+                ASSERT_EQ(heard.size(), frames);
+                for (uint32_t i = 0; i < frames; ++i) {
+                    ASSERT_EQ(heard[i], PositionProcessor::encode(position + i, sign))
+                        << "channel " << channel << " position " << (position + i);
+                }
+            }
+            position += frames;
+        }
+
+        for (uint32_t channel = 0; channel < 2; ++channel) {
+            EXPECT_EQ(rig.root(channel)->late_reads(), 0U);
+            EXPECT_EQ(rig.root(channel)->dropped_blocks(), 0U);
+            EXPECT_EQ(rig.root(channel)->skipped_blocks(), 0U);
+        }
+    }
+
+    TEST(BufferProcessingHandleTest, AStarvedProducerIsSilentThenOnTimeWithinOneCallbackAndNeverRepeats)
+    {
+        ParallelRig rig(4);
+        rig.add_positions();
+        constexpr uint32_t frames = 441;
+        constexpr int starve_from = 50;
+        constexpr int starve_to = 62;
+
+        uint64_t position = 0;
+        double last = 0.0;
+        bool silence_seen = false;
+        for (int callback = 0; callback < 200; ++callback) {
+            if (callback < starve_from || callback >= starve_to) {
+                (void)rig.produce();
+            }
+            if (callback == 0) {
+                ASSERT_TRUE(rig.parallel.parallel_has_landed(0, 2));
+            }
+
+            const auto heard = rig.parallel.read_channel_block_at(0, position, frames);
+            bool silent = false;
+            for (uint32_t i = 0; i < frames; ++i) {
+                if (heard[i] == 0.0) {
+                    silent = true;
+                    continue;
+                }
+                ASSERT_GT(heard[i], last) << "callback " << callback << " repeats or reorders at frame " << i;
+                last = heard[i];
+                if (callback < starve_from) {
+                    ASSERT_EQ(heard[i], PositionProcessor::encode(position + i, 1.0)) << "callback " << callback;
+                }
+            }
+            (void)rig.parallel.read_channel_block_at(1, position, frames);
+
+            if (callback < starve_from || callback > starve_to) {
+                ASSERT_FALSE(silent) << "callback " << callback;
+            }
+            silence_seen = silence_seen || silent;
+            position += frames;
+        }
+
+        EXPECT_TRUE(silence_seen);
+        EXPECT_GT(rig.root(0)->skipped_blocks(), 0U);
+        EXPECT_GT(rig.root(0)->late_reads(), 0U);
     }
 
     TEST(BufferProcessingHandleTest, ReadChannelBlockOnTheBackendIsTheRootsOwnData)
