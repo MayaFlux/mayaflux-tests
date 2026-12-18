@@ -175,6 +175,34 @@ void main() {
         processor->on_detach(child);
     }
 
+    TYPED_TEST(AudioContextProcessorGpuTest, ManyCallsInARowEachDeliverTheBlockFromDepthCallsEarlierAndNoneIsMissed)
+    {
+        constexpr size_t calls = 300;
+        constexpr uint32_t depth = 2;
+        auto child = this->make_child(64);
+        auto processor = std::make_shared<AudioContextProcessor>(&invert_context, depth);
+        child->set_default_processor(processor);
+
+        std::vector<std::vector<double>> inputs;
+        inputs.reserve(calls);
+        for (size_t call = 0; call < calls; ++call) {
+            inputs.push_back(ramp(64, static_cast<double>(call) - 150.0));
+            this->run(child, inputs.back());
+            if (call < depth) {
+                expect_silent(child->get_data());
+            } else {
+                audio_context_processor_expect_bits_equal(
+                    child->get_data(), audio_context_processor_sign_flipped(inputs[call - depth]));
+            }
+            if (::testing::Test::HasFailure()) {
+                FAIL() << "call " << call;
+            }
+        }
+
+        EXPECT_EQ(processor->missed(), uint64_t { 0 });
+        processor->on_detach(child);
+    }
+
     TYPED_TEST(AudioContextProcessorGpuTest, DepthOneDeliversOnTheNextCall)
     {
         auto child = this->make_child(64);

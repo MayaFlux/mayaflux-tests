@@ -5,6 +5,7 @@
 
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
+#include "MayaFlux/Nodes/Graphics/GpuComputeNode.hpp"
 #include "MayaFlux/Portal/Graphics/SamplerForge.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 #include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
@@ -391,6 +392,41 @@ void main()
         const auto it = collected.aux.find(1);
         ASSERT_NE(it, collected.aux.end());
         EXPECT_EQ(words_from(it->second), scaled(input, k_factor));
+    }
+
+    TYPED_TEST(ShaderExecutionContextGpuTest, AContinuousComputeNodeDeliversEveryResultOverManyDispatches)
+    {
+        const auto shader = load_compute(k_scale_words_source);
+        ASSERT_NE(shader, Portal::Graphics::INVALID_SHADER);
+
+        const auto input = ascending(k_count);
+        auto executor = std::make_shared<ShaderExecutionContext<>>(
+            shader_config(shader, sizeof(ScalePush), { 16, 1, 1 }));
+        executor->input(0, input, GpuBufferBinding::ElementType::UINT32)
+            .output(1, k_count * sizeof(uint32_t), GpuBufferBinding::ElementType::UINT32)
+            .push(ScalePush { .count = static_cast<uint32_t>(k_count), .factor = k_factor });
+
+        auto node = std::make_shared<Nodes::GpuSync::GpuComputeNode>(executor, true);
+        int completed = 0;
+        int wrong = 0;
+        node->on_complete([&](Nodes::GpuSync::GpuComputeContext& context) {
+            ++completed;
+            const auto it = context.gpu_result.aux.find(1);
+            if (it == context.gpu_result.aux.end() || words_from(it->second) != scaled(input, k_factor)) {
+                ++wrong;
+            }
+        });
+
+        node->set_dirty();
+        for (int frame = 0; frame < 400; ++frame) {
+            node->compute_frame();
+            foundry().wait_submitted();
+        }
+
+        EXPECT_EQ(completed, 200);
+        EXPECT_EQ(wrong, 0);
+        EXPECT_FALSE(node->is_pending());
+        EXPECT_TRUE(node->is_ready());
     }
 
     TYPED_TEST(ShaderExecutionContextGpuTest, RecordedDispatchIsReadBackOnCollect)
