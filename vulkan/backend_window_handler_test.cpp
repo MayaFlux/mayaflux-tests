@@ -198,8 +198,8 @@ namespace {
         std::shared_ptr<Window> capturing_window(uint32_t width, uint32_t height)
         {
             auto info = native_window_info("capture-" + std::to_string(width) + "x" + std::to_string(height));
-            info.width = width;
-            info.height = height;
+            info.width = window_units(width);
+            info.height = window_units(height);
             auto window = make_window(info);
             if (!window || !backend().register_window(window)) {
                 return nullptr;
@@ -210,6 +210,21 @@ namespace {
             window->register_rendering_buffer(buffer);
             rendering_buffers.push_back(buffer);
             return window;
+        }
+
+        /**
+         * @brief Window size that yields a swapchain of the given pixel size.
+         *
+         * Cocoa windows are sized in points, so the listed pixel size is divided by the display's
+         * backing scale. Other platforms size windows in pixels.
+         */
+        static uint32_t window_units(uint32_t pixels)
+        {
+#if defined(MAYAFLUX_PLATFORM_MACOS)
+            return static_cast<uint32_t>(std::lround(pixels / CocoaInput::main_screen_scale()));
+#else
+            return pixels;
+#endif
         }
 
         /** False if a present fails or the frames could not be offered at 60 per second. */

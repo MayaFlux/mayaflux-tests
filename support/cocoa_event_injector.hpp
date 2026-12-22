@@ -100,6 +100,11 @@ bool close_requested(void* window);
 [[nodiscard]] std::pair<double, double> content_origin(void* window);
 
 [[nodiscard]] double backing_scale(void* window);
+
+/**
+ * @brief Backing scale of the primary display, known before any window exists.
+ */
+[[nodiscard]] double main_screen_scale();
 [[nodiscard]] bool is_metal_layer(void* layer);
 [[nodiscard]] double layer_scale(void* layer);
 

@@ -289,6 +289,11 @@ double backing_scale(void* window)
     return as_window(window).backingScaleFactor;
 }
 
+double main_screen_scale()
+{
+    return NSScreen.screens.firstObject.backingScaleFactor;
+}
+
 bool is_metal_layer(void* layer)
 {
     return layer && [(__bridge CALayer*)layer isKindOfClass:[CAMetalLayer class]];

@@ -35,8 +35,8 @@ namespace {
     using Map = Yantra::Common::TimeMapPart;
     using Shape = Yantra::Common::TimeShape;
 
-    constexpr uint32_t k_wide = 1200;
-    constexpr uint32_t k_tall = 700;
+    constexpr uint32_t k_voiced_view_wide = 1200;
+    constexpr uint32_t k_voiced_view_tall = 700;
     constexpr uint64_t k_frames = 48000;
 
     class VoicedViewTest : public FormaRigTest {
@@ -52,7 +52,7 @@ namespace {
             Portal::Graphics::get_compute_press().shutdown();
             ASSERT_TRUE(Portal::Graphics::get_compute_press().initialize());
 
-            target =Portal::Graphics::get_texture_manager().create_image_target({ .width = k_wide, .height = k_tall });
+            target =Portal::Graphics::get_texture_manager().create_image_target({ .width = k_voiced_view_wide, .height = k_voiced_view_tall });
             ASSERT_NE(target, nullptr);
             Yantra::Voiced::VoicedOptions options;
             options.pitch_weights = "data/tensors/none/missing.pt";
@@ -120,8 +120,8 @@ namespace {
         void feed_click(const Kinesis::AABB2D& box)
         {
             auto& ctx = voiced->surface().ctx();
-            const double x = (box.center().x + 1.0) * 0.5 * k_wide;
-            const double y = (1.0 - box.center().y) * 0.5 * k_tall;
+            const double x = (box.center().x + 1.0) * 0.5 * k_voiced_view_wide;
+            const double y = (1.0 - box.center().y) * 0.5 * k_voiced_view_tall;
             ctx.feed_move(x, y);
             ctx.feed_press(x, y, IO::MouseButtons::Left);
             ctx.feed_release(x, y, IO::MouseButtons::Left);
@@ -148,7 +148,7 @@ namespace {
         {
             const auto box = area(take, part...).value();
             const std::pair<double, double> middle {
-                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+                (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall
             };
             drag(middle, middle, IO::MouseButtons::Left);
             frames.tick(3);
@@ -159,7 +159,7 @@ namespace {
             const auto time = area(take, Part::Time).value();
             const float x = time.min.x + time.width() * static_cast<float>(frame) / static_cast<float>(k_frames);
             const float y = lane.value().min.y + lane->height() * up;
-            return { (x + 1.0) * 0.5 * k_wide, (1.0 - y) * 0.5 * k_tall };
+            return { (x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - y) * 0.5 * k_voiced_view_tall };
         }
 
         std::pair<double, double> at(Lane lane, uint64_t frame, float up = 0.5F) const
@@ -359,7 +359,7 @@ namespace {
         ASSERT_TRUE(box);
         ASSERT_TRUE(take->tap_routed(0, 0));
         const std::pair<double, double> middle {
-            (box->center().x + 1.0) * 0.5 * k_wide, (1.0 - box->center().y) * 0.5 * k_tall
+            (box->center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box->center().y) * 0.5 * k_voiced_view_tall
         };
         drag(middle, middle, IO::MouseButtons::Left);
         frames.tick(3);
@@ -486,7 +486,7 @@ namespace {
         const auto press = [&](std::string_view part) {
             const auto box = panel->area(part).value();
             const std::pair<double, double> middle {
-                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+                (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall
             };
             drag(middle, middle, IO::MouseButtons::Left);
             frames.tick(2);
@@ -598,7 +598,7 @@ namespace {
         const auto press = [this](std::string_view part) {
             const auto box = voiced->toolbar_area(part).value();
             const std::pair<double, double> middle {
-                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+                (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall
             };
             drag(middle, middle, IO::MouseButtons::Left);
             frames.tick(3);
@@ -654,7 +654,7 @@ namespace {
         const auto press = [this](std::string_view part) {
             const auto box = voiced->toolbar_area(part).value();
             const std::pair<double, double> middle {
-                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+                (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall
             };
             drag(middle, middle, IO::MouseButtons::Left);
             frames.tick(3);
@@ -696,7 +696,7 @@ namespace {
         const auto press = [this](std::string_view part) {
             const auto box = voiced->toolbar_area(part).value();
             const std::pair<double, double> middle {
-                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+                (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall
             };
             drag(middle, middle, IO::MouseButtons::Left);
             frames.tick(3);
@@ -744,7 +744,7 @@ namespace {
         const auto press = [this](std::string_view part) {
             const auto box = voiced->toolbar_area(part).value();
             const std::pair<double, double> middle {
-                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+                (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall
             };
             drag(middle, middle, IO::MouseButtons::Left);
             frames.tick(3);
@@ -820,7 +820,7 @@ namespace {
         auto& ctx = voiced->surface().ctx();
         const auto view = voiced->view(take);
         ASSERT_TRUE(view);
-        const uint64_t slack = 2 * k_frames / k_wide;
+        const uint64_t slack = 2 * k_frames / k_voiced_view_wide;
         const auto from = at(Lane::Waveform, 12000);
         const auto first = at(Lane::Waveform, 20000);
         const auto last = at(Lane::Waveform, 36000);
@@ -929,7 +929,7 @@ namespace {
         const auto press = [this](std::string_view part) {
             const auto box = voiced->toolbar_area(part).value();
             const std::pair<double, double> middle {
-                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+                (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall
             };
             drag(middle, middle, IO::MouseButtons::Left);
             frames.tick(3);
@@ -948,8 +948,8 @@ namespace {
     {
         open();
         const auto box = voiced->toolbar_area("Plots").value();
-        drag({ (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall },
-            { (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall }, IO::MouseButtons::Left);
+        drag({ (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall },
+            { (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall }, IO::MouseButtons::Left);
         frames.tick(3);
         ASSERT_TRUE(voiced->toolbar_area("waveform"));
 
@@ -973,7 +973,7 @@ namespace {
 
         const auto press_box = [&](const Kinesis::AABB2D& box) {
             const std::pair<double, double> middle {
-                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+                (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall
             };
             drag(middle, middle, IO::MouseButtons::Left);
             frames.tick(3);
@@ -1080,7 +1080,7 @@ namespace {
         open();
         const auto press_at = [this](const Kinesis::AABB2D& box) {
             const std::pair<double, double> middle {
-                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+                (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall
             };
             drag(middle, middle, IO::MouseButtons::Left);
             frames.tick(3);
@@ -1127,7 +1127,7 @@ namespace {
         const auto press = [this](std::string_view part) {
             const auto box = voiced->toolbar_area(part).value();
             const std::pair<double, double> middle {
-                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+                (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall
             };
             drag(middle, middle, IO::MouseButtons::Left);
             frames.tick(3);
@@ -1178,7 +1178,7 @@ namespace {
         ASSERT_NE(panel, nullptr);
         const auto press_box = [this](const Kinesis::AABB2D& box) {
             const std::pair<double, double> middle {
-                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+                (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall
             };
             drag(middle, middle, IO::MouseButtons::Left);
             frames.tick(3);
@@ -1230,7 +1230,7 @@ namespace {
         ASSERT_NE(panel, nullptr);
         const float before = panel->area("apply all").value().min.x;
         const auto metrics = Yantra::Common::View::Metrics::of(voiced->surface());
-        const std::pair<double, double> grab { (before - metrics.gap.x + 1.0) * 0.5 * k_wide, 0.5 * k_tall };
+        const std::pair<double, double> grab { (before - metrics.gap.x + 1.0) * 0.5 * k_voiced_view_wide, 0.5 * k_voiced_view_tall };
 
         drag(grab, { grab.first - 150.0, grab.second }, IO::MouseButtons::Left);
         frames.tick(3);
@@ -1238,7 +1238,7 @@ namespace {
         const float wider = voiced->stack_panel()->area("apply all").value().min.x;
         EXPECT_LT(wider, before) << "the column took room from the views";
 
-        const std::pair<double, double> again { (wider - metrics.gap.x + 1.0) * 0.5 * k_wide, 0.5 * k_tall };
+        const std::pair<double, double> again { (wider - metrics.gap.x + 1.0) * 0.5 * k_voiced_view_wide, 0.5 * k_voiced_view_tall };
         drag(again, { again.first + 400.0, again.second }, IO::MouseButtons::Left);
         frames.tick(3);
         const float narrower = voiced->stack_panel()->area("apply all").value().min.x;
@@ -1347,7 +1347,7 @@ namespace {
 
         ctx.feed_key(IO::Keys::RightBracket, Core::WindowEventType::KEY_PRESSED, IO::Modifiers::None);
         frames.tick(3);
-        EXPECT_NEAR(static_cast<double>(voiced->selection()->second), 40000.0, 2.0 * k_frames / k_wide) << "] the later edge in time";
+        EXPECT_NEAR(static_cast<double>(voiced->selection()->second), 40000.0, 2.0 * k_frames / k_voiced_view_wide) << "] the later edge in time";
         EXPECT_EQ(voiced->selection()->first, first.first);
     }
 
@@ -1404,7 +1404,7 @@ namespace {
             ctx.feed_move(to.first, to.second);
             frames.tick(1);
         };
-        const uint64_t slack = 2 * k_frames / k_wide;
+        const uint64_t slack = 2 * k_frames / k_voiced_view_wide;
 
         hover(at(Lane::Waveform, 30000));
         press(IO::Keys::RightBracket);
@@ -1894,7 +1894,7 @@ namespace {
 
         const auto middle = [this] {
             const auto box = area(take, Part::Switch).value();
-            return std::pair<double, double> { (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall };
+            return std::pair<double, double> { (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall };
         };
         drag(middle(), middle(), IO::MouseButtons::Left);
         frames.tick(3);
@@ -1951,7 +1951,7 @@ namespace {
         const auto box = area(take, Part::Zoom).value();
         const auto along = [&box](float share) {
             return std::pair<double, double> {
-                (box.min.x + box.width() * share + 1.0) * 0.5 * k_wide, (1.0 - box.center().y) * 0.5 * k_tall
+                (box.min.x + box.width() * share + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - box.center().y) * 0.5 * k_voiced_view_tall
             };
         };
 
@@ -2040,7 +2040,7 @@ namespace {
 
         const auto graph = area(take, Map::Graph).value();
         const auto pixel = [](glm::vec2 at) {
-            return std::pair<double, double> { (at.x + 1.0) * 0.5 * k_wide, (1.0 - at.y) * 0.5 * k_tall };
+            return std::pair<double, double> { (at.x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - at.y) * 0.5 * k_voiced_view_tall };
         };
         drag(pixel(graph.max), pixel({ graph.min.x + graph.width() * 0.5F, graph.min.y + graph.height() * 0.5F }), IO::MouseButtons::Left);
         frames.tick(3);
@@ -2079,7 +2079,7 @@ namespace {
         const auto graph = area(take, Map::Graph).value();
         const auto unit = [&graph](float x, float y) {
             const glm::vec2 at = graph.min + glm::vec2(x * graph.width(), y * graph.height());
-            return std::pair<double, double> { (at.x + 1.0) * 0.5 * k_wide, (1.0 - at.y) * 0.5 * k_tall };
+            return std::pair<double, double> { (at.x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - at.y) * 0.5 * k_voiced_view_tall };
         };
         drag(unit(0.125F, 0.9F), unit(0.125F, 0.9F), IO::MouseButtons::Left);
         frames.tick(3);
@@ -2118,7 +2118,7 @@ namespace {
         const auto graph = area(take, Map::Graph).value();
         const auto unit = [&graph](float x, float y) {
             const glm::vec2 at = graph.min + glm::vec2(x * graph.width(), y * graph.height());
-            return std::pair<double, double> { (at.x + 1.0) * 0.5 * k_wide, (1.0 - at.y) * 0.5 * k_tall };
+            return std::pair<double, double> { (at.x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - at.y) * 0.5 * k_voiced_view_tall };
         };
         drag(unit(0.25F, 0.9F), unit(0.75F, 0.9F), IO::MouseButtons::Left);
         frames.tick(3);
@@ -2248,10 +2248,10 @@ namespace {
         open();
         const Stretch before = voiced->shown();
         const auto box = area(take, Part::Height).value();
-        EXPECT_GT(box.height() * k_tall, box.width() * k_wide) << "it stands up";
+        EXPECT_GT(box.height() * k_voiced_view_tall, box.width() * k_voiced_view_wide) << "it stands up";
         const auto along = [&box](float share) {
             return std::pair<double, double> {
-                (box.center().x + 1.0) * 0.5 * k_wide, (1.0 - (box.min.y + box.height() * share)) * 0.5 * k_tall
+                (box.center().x + 1.0) * 0.5 * k_voiced_view_wide, (1.0 - (box.min.y + box.height() * share)) * 0.5 * k_voiced_view_tall
             };
         };
 
@@ -2293,7 +2293,7 @@ namespace {
 
         const auto first = area(added.front(), Lane::Regions);
         ASSERT_TRUE(first);
-        EXPECT_GT(first->height() * 0.5F * k_tall, 12.0F);
+        EXPECT_GT(first->height() * 0.5F * k_voiced_view_tall, 12.0F);
         EXPECT_FALSE(voiced->view(added.back()));
 
         voiced->activate(added.back());
