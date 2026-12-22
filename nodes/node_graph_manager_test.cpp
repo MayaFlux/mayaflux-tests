@@ -881,6 +881,120 @@ namespace {
         EXPECT_EQ(network->batches, 1);
     }
 
+    TEST_F(NodeGraphManagerTest, NetworksAddedDuringAnAudioPassJoinFromTheNextOne)
+    {
+        auto adder = std::make_shared<RecordingNetwork>(OutputMode::AUDIO_SINK, 0.5);
+        std::vector<std::shared_ptr<RecordingNetwork>> added;
+        adder->on_batch = [&] {
+            if (!added.empty()) {
+                return;
+            }
+            for (int i = 0; i < 64; ++i) {
+                added.push_back(std::make_shared<RecordingNetwork>(OutputMode::AUDIO_SINK, 0.25));
+                manager.add_network(added.back(), ProcessingToken::AUDIO_RATE);
+            }
+        };
+        manager.add_network(adder, ProcessingToken::AUDIO_RATE);
+
+        const auto during = manager.process_audio_networks(ProcessingToken::AUDIO_RATE, 2, 0);
+        const auto after = manager.process_audio_networks(ProcessingToken::AUDIO_RATE, 2, 0);
+
+        EXPECT_EQ(during.size(), 1U);
+        EXPECT_EQ(after.size(), 65U);
+        EXPECT_EQ(adder->batches, 2);
+        for (const auto& network : added) {
+            EXPECT_EQ(network->batches, 1);
+        }
+    }
+
+    TEST_F(NodeGraphManagerTest, ANetworkRemovingItselfDuringAnAudioPassDoesNotCostItsNeighbourTheBlock)
+    {
+        auto leaving = std::make_shared<RecordingNetwork>(OutputMode::AUDIO_SINK, 0.5);
+        auto staying = std::make_shared<RecordingNetwork>(OutputMode::AUDIO_SINK, 0.25);
+        leaving->on_batch = [&] { manager.remove_network(leaving, ProcessingToken::AUDIO_RATE); };
+        manager.add_network(leaving, ProcessingToken::AUDIO_RATE);
+        manager.add_network(staying, ProcessingToken::AUDIO_RATE);
+
+        const auto during = manager.process_audio_networks(ProcessingToken::AUDIO_RATE, 2, 0);
+
+        EXPECT_EQ(during.size(), 2U);
+        EXPECT_EQ(staying->batches, 1);
+
+        const auto after = manager.process_audio_networks(ProcessingToken::AUDIO_RATE, 2, 0);
+
+        EXPECT_EQ(after.size(), 1U);
+        EXPECT_EQ(leaving->batches, 1);
+        EXPECT_EQ(staying->batches, 2);
+    }
+
+    TEST_F(NodeGraphManagerTest, NetworksAddedDuringAVisualPassJoinFromTheNextOne)
+    {
+        auto adder = std::make_shared<RecordingNetwork>();
+        std::vector<std::shared_ptr<RecordingNetwork>> added;
+        adder->on_batch = [&] {
+            if (!added.empty()) {
+                return;
+            }
+            for (int i = 0; i < 64; ++i) {
+                added.push_back(std::make_shared<RecordingNetwork>());
+                manager.add_network(added.back(), ProcessingToken::VISUAL_RATE);
+            }
+        };
+        manager.add_network(adder, ProcessingToken::VISUAL_RATE);
+
+        manager.process_token(ProcessingToken::VISUAL_RATE, 1);
+        for (const auto& network : added) {
+            EXPECT_EQ(network->batches, 0);
+        }
+
+        manager.process_token(ProcessingToken::VISUAL_RATE, 1);
+
+        EXPECT_EQ(adder->batches, 2);
+        ASSERT_EQ(added.size(), 64U);
+        for (const auto& network : added) {
+            EXPECT_EQ(network->batches, 1);
+        }
+    }
+
+    TEST_F(NodeGraphManagerTest, NetworksComeAndGoWhileAnotherThreadProcessesAudio)
+    {
+        auto steady = std::make_shared<RecordingNetwork>(OutputMode::AUDIO_SINK, 0.5);
+        manager.add_network(steady, ProcessingToken::AUDIO_RATE);
+        manager.process_audio_networks(ProcessingToken::AUDIO_RATE, 2, 0);
+
+        std::atomic<bool> done { false };
+        std::atomic<size_t> passes { 0 };
+        std::atomic<size_t> empty_passes { 0 };
+        std::thread audio([&] {
+            while (!done.load()) {
+                if (manager.process_audio_networks(ProcessingToken::AUDIO_RATE, 2, 0).empty()) {
+                    ++empty_passes;
+                }
+                ++passes;
+            }
+        });
+        while (passes.load() == 0) {
+            std::this_thread::yield();
+        }
+
+        for (int round = 0; round < 50; ++round) {
+            std::vector<std::shared_ptr<RecordingNetwork>> burst;
+            for (int i = 0; i < 12; ++i) {
+                burst.push_back(std::make_shared<RecordingNetwork>(OutputMode::AUDIO_SINK, 0.25));
+                manager.add_network(burst.back(), ProcessingToken::AUDIO_RATE);
+            }
+            for (const auto& network : burst) {
+                manager.remove_network(network, ProcessingToken::AUDIO_RATE);
+            }
+        }
+
+        done = true;
+        audio.join();
+
+        EXPECT_EQ(empty_passes.load(), 0U);
+        EXPECT_EQ(manager.get_network_count(ProcessingToken::AUDIO_RATE), 1U);
+    }
+
     struct FadeCase {
         const char* name;
         uint32_t fade_cycles;
