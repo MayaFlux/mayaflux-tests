@@ -20,7 +20,7 @@ namespace {
 
     constexpr const char* TARGET = "target";
 
-    Count make_count()
+    Count make_event_count()
     {
         return std::make_shared<std::atomic<int>>(0);
     }
@@ -148,20 +148,20 @@ namespace {
         }
     }
 
-    enum class Kind : uint8_t {
+    enum class SourceKind : uint8_t {
         Window,
         Broadcast,
         Network
     };
 
-    std::string kind_name(Kind kind)
+    std::string kind_name(SourceKind kind)
     {
         switch (kind) {
-        case Kind::Window:
+        case SourceKind::Window:
             return "Window";
-        case Kind::Broadcast:
+        case SourceKind::Broadcast:
             return "Broadcast";
-        case Kind::Network:
+        case SourceKind::Network:
             return "Network";
         }
         return "Unknown";
@@ -171,22 +171,22 @@ namespace {
      * @brief One event source plus the means to drive it without a window or socket.
      */
     struct Rig {
-        Kind kind;
+        SourceKind kind;
         std::shared_ptr<Vruta::WindowEventSource> window;
         std::shared_ptr<Vruta::BroadcastSource<int>> broadcast;
         std::shared_ptr<Vruta::NetworkSource> network;
 
-        explicit Rig(Kind k)
+        explicit Rig(SourceKind k)
             : kind(k)
         {
             switch (kind) {
-            case Kind::Window:
+            case SourceKind::Window:
                 window = std::make_shared<Vruta::WindowEventSource>();
                 break;
-            case Kind::Broadcast:
+            case SourceKind::Broadcast:
                 broadcast = std::make_shared<Vruta::BroadcastSource<int>>();
                 break;
-            case Kind::Network:
+            case SourceKind::Network:
                 network = std::make_shared<Vruta::NetworkSource>(Core::EndpointInfo {});
                 break;
             }
@@ -195,12 +195,12 @@ namespace {
         [[nodiscard]] std::shared_ptr<Vruta::Event> make(const Count& count, int limit = 0) const
         {
             switch (kind) {
-            case Kind::Window:
+            case SourceKind::Window:
                 return std::make_shared<Vruta::Event>(window_listener(
                     window, Vruta::WindowEventFilter { Core::WindowEventType::KEY_PRESSED }, count, limit));
-            case Kind::Broadcast:
+            case SourceKind::Broadcast:
                 return std::make_shared<Vruta::Event>(broadcast_listener(broadcast, count, limit));
-            case Kind::Network:
+            case SourceKind::Network:
                 return std::make_shared<Vruta::Event>(network_listener(network, count, limit));
             }
             return nullptr;
@@ -209,13 +209,13 @@ namespace {
         void fire() const
         {
             switch (kind) {
-            case Kind::Window:
+            case SourceKind::Window:
                 window->signal(key_event(Core::WindowEventType::KEY_PRESSED, IO::Keys::A));
                 break;
-            case Kind::Broadcast:
+            case SourceKind::Broadcast:
                 broadcast->signal(1);
                 break;
-            case Kind::Network: {
+            case SourceKind::Network: {
                 Core::NetworkMessage message;
                 message.data = { 1 };
                 network->signal(message);
@@ -225,14 +225,14 @@ namespace {
         }
     };
 
-    std::string kind_param_name(const ::testing::TestParamInfo<Kind>& info)
+    std::string kind_param_name(const ::testing::TestParamInfo<SourceKind>& info)
     {
         return kind_name(info.param);
     }
 
 } // namespace
 
-class EventManagerTest : public ::testing::TestWithParam<Kind> {
+class EventManagerTest : public ::testing::TestWithParam<SourceKind> {
 protected:
     Vruta::EventManager manager;
     std::unique_ptr<Rig> rig;
@@ -252,7 +252,7 @@ protected:
 
 TEST_P(EventManagerTest, AddedHandlerRespondsToEveryEvent)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     add(count);
 
     rig->fire();
@@ -264,7 +264,7 @@ TEST_P(EventManagerTest, AddedHandlerRespondsToEveryEvent)
 
 TEST_P(EventManagerTest, NamedEventsAreLookedUp)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     auto event = add(count, "named");
 
     EXPECT_EQ(manager.get_event("named"), event);
@@ -275,7 +275,7 @@ TEST_P(EventManagerTest, NamedEventsAreLookedUp)
 
 TEST_P(EventManagerTest, UnnamedEventsAreManagedButNotNamed)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     auto event = rig->make(count);
     manager.add_event(event);
 
@@ -286,7 +286,7 @@ TEST_P(EventManagerTest, UnnamedEventsAreManagedButNotNamed)
 
 TEST_P(EventManagerTest, CancelByNameFlagsAndDetaches)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     auto event = add(count);
     rig->fire();
 
@@ -299,7 +299,7 @@ TEST_P(EventManagerTest, CancelByNameFlagsAndDetaches)
 
 TEST_P(EventManagerTest, CancelByPointerAlsoDropsTheName)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     auto event = add(count);
 
     EXPECT_TRUE(manager.cancel_event(event));
@@ -312,7 +312,7 @@ TEST_P(EventManagerTest, CancelByPointerAlsoDropsTheName)
 
 TEST_P(EventManagerTest, CancelByPointerOfUnknownEventIsRejected)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     auto stranger = rig->make(count);
 
     EXPECT_FALSE(manager.cancel_event(stranger));
@@ -321,7 +321,7 @@ TEST_P(EventManagerTest, CancelByPointerOfUnknownEventIsRejected)
 
 TEST_P(EventManagerTest, RemoveByNameFlagsAndDetaches)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     auto event = add(count);
 
     EXPECT_TRUE(manager.remove_event(TARGET));
@@ -333,9 +333,9 @@ TEST_P(EventManagerTest, RemoveByNameFlagsAndDetaches)
 
 TEST_P(EventManagerTest, ReplacingByNameTerminatesTheOldHandlerOnly)
 {
-    auto old_count = make_count();
-    auto new_count = make_count();
-    auto old_completions = make_count();
+    auto old_count = make_event_count();
+    auto new_count = make_event_count();
+    auto old_completions = make_event_count();
     {
         auto old_event = add(old_count);
         old_event->on_complete([old_completions] { old_completions->fetch_add(1); });
@@ -354,7 +354,7 @@ TEST_P(EventManagerTest, ReplacingByNameTerminatesTheOldHandlerOnly)
 
 TEST_P(EventManagerTest, TerminateAllEmptiesBothContainersAndFlagsEverything)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     auto named_a = add(count, "a");
     auto named_b = add(count, "b");
     auto unnamed = rig->make(count);
@@ -373,12 +373,12 @@ TEST_P(EventManagerTest, TerminateAllEmptiesBothContainersAndFlagsEverything)
 
 TEST_P(EventManagerTest, TerminateAllIsRepeatableAndTheManagerStaysUsable)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     add(count);
     manager.terminate_all_events();
     manager.terminate_all_events();
 
-    auto again = make_count();
+    auto again = make_event_count();
     add(again);
     rig->fire();
     EXPECT_EQ(again->load(), 1);
@@ -386,7 +386,7 @@ TEST_P(EventManagerTest, TerminateAllIsRepeatableAndTheManagerStaysUsable)
 
 TEST_P(EventManagerTest, FiniteHandlerEndsOnItsOwnAndStaysRegistered)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     auto finite = add(count, TARGET, 1);
 
     rig->fire();
@@ -399,7 +399,7 @@ TEST_P(EventManagerTest, FiniteHandlerEndsOnItsOwnAndStaysRegistered)
 
 TEST_P(EventManagerTest, CallbackCancellingAnotherEventDuringCancelIsSafe)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     auto first = add(count, "first");
     auto second = add(count, "second");
     first->on_complete([this] { manager.cancel_event("second"); });
@@ -413,7 +413,7 @@ TEST_P(EventManagerTest, CallbackCancellingAnotherEventDuringCancelIsSafe)
 
 TEST_P(EventManagerTest, CallbackReenteringTheManagerDuringTerminateAllSeesItEmpty)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     auto first = add(count, "first");
     auto second = add(count, "second");
     auto observed_empty = std::make_shared<std::atomic<bool>>(false);
@@ -432,11 +432,11 @@ TEST_P(EventManagerTest, CallbackReenteringTheManagerDuringTerminateAllSeesItEmp
 
 TEST_P(EventManagerTest, CallbackRegisteredAfterCancelRunsImmediately)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     auto event = add(count);
     manager.cancel_event(TARGET);
 
-    auto late = make_count();
+    auto late = make_event_count();
     event->on_complete([late] { late->fetch_add(1); });
 
     EXPECT_EQ(late->load(), 1);
@@ -444,8 +444,8 @@ TEST_P(EventManagerTest, CallbackRegisteredAfterCancelRunsImmediately)
 
 TEST_P(EventManagerTest, HeldCancelledHandlerRunsItsActionOnceMore)
 {
-    auto count = make_count();
-    auto completions = make_count();
+    auto count = make_event_count();
+    auto completions = make_event_count();
     auto event = add(count);
     event->on_complete([completions] { completions->fetch_add(1); });
     rig->fire();
@@ -465,7 +465,7 @@ TEST_P(EventManagerTest, HeldCancelledHandlerRunsItsActionOnceMore)
 
 TEST_P(EventManagerTest, UnheldCancelledHandlerStaysSilent)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     auto event = add(count);
     rig->fire();
     ASSERT_EQ(count->load(), 1);
@@ -481,7 +481,7 @@ TEST_P(EventManagerTest, UnheldCancelledHandlerStaysSilent)
 INSTANTIATE_TEST_SUITE_P(
     Sources,
     EventManagerTest,
-    ::testing::Values(Kind::Window, Kind::Broadcast, Kind::Network),
+    ::testing::Values(SourceKind::Window, SourceKind::Broadcast, SourceKind::Network),
     kind_param_name);
 
 enum class Cause : uint8_t {
@@ -494,7 +494,7 @@ enum class Cause : uint8_t {
 };
 
 struct CompletionCase {
-    Kind kind;
+    SourceKind kind;
     Cause cause;
 };
 
@@ -522,7 +522,7 @@ namespace {
     std::vector<CompletionCase> completion_cases()
     {
         std::vector<CompletionCase> cases;
-        for (auto kind : { Kind::Window, Kind::Broadcast, Kind::Network }) {
+        for (auto kind : { SourceKind::Window, SourceKind::Broadcast, SourceKind::Network }) {
             for (auto cause : { Cause::Natural, Cause::CancelByName, Cause::CancelByPointer,
                      Cause::Remove, Cause::Replace, Cause::TerminateAll }) {
                 cases.push_back({ kind, cause });
@@ -544,8 +544,8 @@ protected:
 
     Vruta::EventManager manager;
     std::unique_ptr<Rig> rig;
-    Count events_seen = make_count();
-    Count completions = make_count();
+    Count events_seen = make_event_count();
+    Count completions = make_event_count();
     std::shared_ptr<Vruta::Event> event;
 
     void SetUp() override
@@ -574,7 +574,7 @@ protected:
             manager.remove_event(TARGET);
             break;
         case Cause::Replace:
-            manager.add_event(rig->make(make_count()), TARGET);
+            manager.add_event(rig->make(make_event_count()), TARGET);
             break;
         case Cause::TerminateAll:
             manager.terminate_all_events();
@@ -625,7 +625,7 @@ TEST_P(WindowFilterTest, ResumesOnlyOnAMatchingEvent)
 
     Vruta::EventManager manager;
     auto source = std::make_shared<Vruta::WindowEventSource>();
-    auto count = make_count();
+    auto count = make_event_count();
     manager.add_event(std::make_shared<Vruta::Event>(window_listener(source, std::get<1>(param), count, 0)), TARGET);
 
     source->signal(std::get<2>(param));
@@ -670,8 +670,8 @@ protected:
 
 TEST_F(WindowSourceTest, ListenersOnDifferentKeysEachSeeTheirOwnKey)
 {
-    auto count_a = make_count();
-    auto count_b = make_count();
+    auto count_a = make_event_count();
+    auto count_b = make_event_count();
     listen("a", Vruta::WindowEventFilter { IO::Keys::A }, count_a);
     listen("b", Vruta::WindowEventFilter { IO::Keys::B }, count_b);
 
@@ -685,8 +685,8 @@ TEST_F(WindowSourceTest, ListenersOnDifferentKeysEachSeeTheirOwnKey)
 
 TEST_F(WindowSourceTest, TwoListenersForTheSameEventBothFire)
 {
-    auto count_a = make_count();
-    auto count_b = make_count();
+    auto count_a = make_event_count();
+    auto count_b = make_event_count();
     listen("a", Vruta::WindowEventFilter { IO::Keys::A }, count_a);
     listen("b", Vruta::WindowEventFilter { IO::Keys::A }, count_b);
 
@@ -713,8 +713,8 @@ TEST_F(WindowSourceTest, EveryListenerOnOneEventFiresInRegistrationOrder)
 
 TEST_F(WindowSourceTest, ABroadAndANarrowFilterBothSeeAMatchingEvent)
 {
-    auto broad = make_count();
-    auto narrow = make_count();
+    auto broad = make_event_count();
+    auto narrow = make_event_count();
     listen("broad", Vruta::WindowEventFilter { Core::WindowEventType::KEY_PRESSED }, broad);
     listen("narrow", Vruta::WindowEventFilter { IO::Keys::A }, narrow);
 
@@ -727,8 +727,8 @@ TEST_F(WindowSourceTest, ABroadAndANarrowFilterBothSeeAMatchingEvent)
 
 TEST_F(WindowSourceTest, AnEventTakenByListenersIsNotQueued)
 {
-    listen("a", Vruta::WindowEventFilter { IO::Keys::A }, make_count());
-    listen("b", Vruta::WindowEventFilter { IO::Keys::A }, make_count());
+    listen("a", Vruta::WindowEventFilter { IO::Keys::A }, make_event_count());
+    listen("b", Vruta::WindowEventFilter { IO::Keys::A }, make_event_count());
 
     source->signal(key_event(Core::WindowEventType::KEY_PRESSED, IO::Keys::A));
 
@@ -737,7 +737,7 @@ TEST_F(WindowSourceTest, AnEventTakenByListenersIsNotQueued)
 
 TEST_F(WindowSourceTest, AnEventNoListenerMatchesIsStillQueued)
 {
-    auto count = make_count();
+    auto count = make_event_count();
     listen("b", Vruta::WindowEventFilter { IO::Keys::B }, count);
 
     source->signal(key_event(Core::WindowEventType::KEY_PRESSED, IO::Keys::A));
@@ -748,8 +748,8 @@ TEST_F(WindowSourceTest, AnEventNoListenerMatchesIsStillQueued)
 
 TEST_F(WindowSourceTest, ListenerCancelledDuringDispatchIsNotResumed)
 {
-    auto canceller_count = make_count();
-    auto victim_count = make_count();
+    auto canceller_count = make_event_count();
+    auto victim_count = make_event_count();
     manager.add_event(std::make_shared<Vruta::Event>(
                           canceling_listener(source, &manager, "victim", canceller_count)),
         "canceller");
@@ -784,7 +784,7 @@ TEST_F(WindowSourceTest, UnconsumedEventsQueueUntilAListenerArrives)
     EXPECT_TRUE(source->has_pending());
     EXPECT_EQ(source->pending_count(), 1U);
 
-    auto count = make_count();
+    auto count = make_event_count();
     listen(TARGET, Vruta::WindowEventFilter { IO::Keys::A }, count);
 
     EXPECT_EQ(count->load(), 1);
@@ -799,7 +799,7 @@ TEST_F(WindowSourceTest, AFloodOfOneEventTypeNeverEvictsAnotherType)
 
     EXPECT_EQ(source->pending_count(), Vruta::WindowEventSource::k_max_pending_events + 1);
 
-    auto count = make_count();
+    auto count = make_event_count();
     listen(TARGET, Vruta::WindowEventFilter { IO::Keys::A }, count);
 
     EXPECT_EQ(count->load(), 1);
@@ -813,7 +813,7 @@ TEST_F(WindowSourceTest, EachEventTypeIsCappedAndDropsItsOldestEvent)
 
     EXPECT_EQ(source->pending_count(), Vruta::WindowEventSource::k_max_pending_events);
 
-    auto count = make_count();
+    auto count = make_event_count();
     listen(TARGET, Vruta::WindowEventFilter { IO::Keys::A }, count);
 
     EXPECT_EQ(count->load(), 0);
@@ -852,7 +852,7 @@ TEST_F(BroadcastSourceTest, ValueSignalledBeforeAnyListenerIsDeliveredToTheFirst
     source->signal(7);
     EXPECT_TRUE(source->has_pending());
 
-    auto last = make_count();
+    auto last = make_event_count();
     manager.add_event(std::make_shared<Vruta::Event>(broadcast_recorder(source, last)), TARGET);
 
     EXPECT_EQ(last->load(), 7);
@@ -864,7 +864,7 @@ TEST_F(BroadcastSourceTest, LaterSignalOverwritesAnUnconsumedValue)
     source->signal(1);
     source->signal(2);
 
-    auto last = make_count();
+    auto last = make_event_count();
     manager.add_event(std::make_shared<Vruta::Event>(broadcast_recorder(source, last)), TARGET);
 
     EXPECT_EQ(last->load(), 2);
@@ -875,7 +875,7 @@ TEST_F(BroadcastSourceTest, ClearDiscardsThePendingValue)
     source->signal(9);
     source->clear();
 
-    auto last = make_count();
+    auto last = make_event_count();
     manager.add_event(std::make_shared<Vruta::Event>(broadcast_recorder(source, last)), TARGET);
 
     EXPECT_EQ(last->load(), 0);
@@ -885,7 +885,7 @@ TEST_F(BroadcastSourceTest, ClearDiscardsThePendingValue)
 
 TEST_F(BroadcastSourceTest, ListenerReceivesEachValueInOrder)
 {
-    auto last = make_count();
+    auto last = make_event_count();
     manager.add_event(std::make_shared<Vruta::Event>(broadcast_recorder(source, last)), TARGET);
 
     for (int value : { 1, 2, 3 }) {
@@ -914,7 +914,7 @@ TEST_F(NetworkSourceTest, MessagesQueueUntilAListenerArrives)
     EXPECT_TRUE(source->has_pending());
     EXPECT_EQ(source->pending_count(), 2U);
 
-    auto count = make_count();
+    auto count = make_event_count();
     manager.add_event(std::make_shared<Vruta::Event>(network_listener(source, count, 0)), TARGET);
 
     EXPECT_EQ(count->load(), 2);
@@ -932,8 +932,8 @@ TEST_F(NetworkSourceTest, ClearDiscardsQueuedMessages)
 
 TEST_F(NetworkSourceTest, EveryParkedListenerReceivesAMessage)
 {
-    auto count_a = make_count();
-    auto count_b = make_count();
+    auto count_a = make_event_count();
+    auto count_b = make_event_count();
     manager.add_event(std::make_shared<Vruta::Event>(network_listener(source, count_a, 0)), "a");
     manager.add_event(std::make_shared<Vruta::Event>(network_listener(source, count_b, 0)), "b");
 
