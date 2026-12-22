@@ -56,7 +56,7 @@ set(MAYAFLUX_TEST_COMPILE_OPTIONS "${MAYAFLUX_TEST_COMPILE_OPTIONS_DEFAULT}" CAC
 
 option(MAYAFLUX_TEST_UNITY "Compile each test target as unity batches" OFF)
 
-set(MAYAFLUX_TEST_PCH_GROUPS_full api buffers kriya models nexus portal vulkan yantra)
+set(MAYAFLUX_TEST_PCH_GROUPS_full api buffers kriya models nexus portal vulkan workflows yantra)
 set(MAYAFLUX_TEST_PCH_GROUPS_math io kakshya kinesis nodes)
 
 set(MAYAFLUX_TEST_PCH_HEADERS_base

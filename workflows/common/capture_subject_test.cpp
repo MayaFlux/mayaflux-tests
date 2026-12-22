@@ -1,7 +1,7 @@
 #include "gtest/gtest.h"
-#include "../support/test_metadata.hpp"
+#include "../../support/test_metadata.hpp"
 
-#include "../io/io_manager_fixture.hpp"
+#include "../../io/io_manager_fixture.hpp"
 
 #include "MayaFlux/Yantra/Workflows/Common/Audio/CaptureSubject.hpp"
 
