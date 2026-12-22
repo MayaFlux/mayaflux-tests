@@ -498,6 +498,59 @@ void main()
         EXPECT_EQ(result.primary, float_scaled(values, 2.5F));
     }
 
+    TYPED_TEST(GpuDispatchCoreTest, ChannelValuesForAUintBindingAreConvertedAndSaturated)
+    {
+        DispatchCoreProbe core(count_factor_config(), unit_bindings());
+        ASSERT_TRUE(core.ensure_gpu_ready());
+        core.set_output_size(1, k_bytes);
+        core.set_push_constants(std::array<uint32_t, 2> { static_cast<uint32_t>(k_words), 1 });
+
+        std::vector<double> values(k_words, 0.0);
+        values[0] = 7.0;
+        values[1] = 2.75;
+        values[2] = -3.0;
+        values[3] = 1.0e20;
+        values[4] = std::numeric_limits<double>::quiet_NaN();
+        values[k_words - 1] = 42.0;
+
+        std::vector<uint32_t> expected(k_words, 0U);
+        expected[0] = 7U;
+        expected[1] = 2U;
+        expected[3] = std::numeric_limits<uint32_t>::max();
+        expected[k_words - 1] = 42U;
+
+        const auto result = core.run_with({ values }, DataStructureInfo {});
+
+        EXPECT_EQ(as_words(result.primary), expected);
+    }
+
+    TYPED_TEST(GpuDispatchCoreTest, ChannelValuesForAnIntBindingKeepTheirSignAndSaturate)
+    {
+        auto bindings = unit_bindings();
+        bindings[0].element_type = GpuBufferBinding::ElementType::INT32;
+        DispatchCoreProbe core(count_factor_config(), bindings);
+        ASSERT_TRUE(core.ensure_gpu_ready());
+        core.set_output_size(1, k_bytes);
+        core.set_push_constants(std::array<uint32_t, 2> { static_cast<uint32_t>(k_words), 1 });
+
+        std::vector<double> values(k_words, 0.0);
+        values[0] = -7.0;
+        values[1] = -2.75;
+        values[2] = -1.0e20;
+        values[3] = 1.0e20;
+        values[4] = std::numeric_limits<double>::quiet_NaN();
+
+        std::vector<uint32_t> expected(k_words, 0U);
+        expected[0] = static_cast<uint32_t>(int32_t { -7 });
+        expected[1] = static_cast<uint32_t>(int32_t { -2 });
+        expected[2] = static_cast<uint32_t>(std::numeric_limits<int32_t>::min());
+        expected[3] = static_cast<uint32_t>(std::numeric_limits<int32_t>::max());
+
+        const auto result = core.run_with({ values }, DataStructureInfo {});
+
+        EXPECT_EQ(as_words(result.primary), expected);
+    }
+
     TYPED_TEST(GpuDispatchCoreTest, NativeBytesStagedBeforeDispatchReachTheGpu)
     {
         DispatchCoreProbe core(float_scale_config(), native_float_bindings());

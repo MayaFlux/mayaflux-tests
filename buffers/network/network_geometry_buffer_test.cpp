@@ -370,5 +370,47 @@ namespace {
         EXPECT_EQ(buffer->get_render_processor()->get_mill_spec().point_scale, plain.point_scale);
     }
 
+    MAYAFLUX_TEST_WITH(TEST_F, NetworkBufferDeviceTest, AChainProcessorGivenExtentsIsMilledAtItsVerticesSizes, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        attach(physics_particles(16));
+        render();
+        RenderConfig config { .target_window = window };
+        config.unit_extents = true;
+
+        buffer->add_chain_operator_rendering(config);
+
+        const auto chain = buffer->get_chain_render_processor(0);
+        ASSERT_NE(chain, nullptr);
+        EXPECT_EQ(chain->get_mill_spec().width_scale, 1.0F);
+        EXPECT_EQ(chain->get_mill_spec().point_scale, 1.0F);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NetworkBufferDeviceTest, AChainProcessorWithoutExtentsKeepsTheMillScales, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        attach(physics_particles(16));
+        render();
+
+        buffer->add_chain_operator_rendering(RenderConfig { .target_window = window, .triangulate = true });
+
+        const Portal::Graphics::MillSpec plain;
+        const auto chain = buffer->get_chain_render_processor(0);
+        ASSERT_NE(chain, nullptr);
+        EXPECT_EQ(chain->get_mill_spec().width_scale, plain.width_scale);
+        EXPECT_EQ(chain->get_mill_spec().point_scale, plain.point_scale);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NetworkBufferDeviceTest, AMilledPointChainStopsUsingTheVertexExtent, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        attach(physics_particles(16));
+        render();
+
+        buffer->add_chain_operator_rendering(
+            RenderConfig { .target_window = window, .polygon_mode = PolygonMode::POINT, .triangulate = true });
+
+        const auto chain = buffer->get_chain_render_processor(0);
+        ASSERT_NE(chain, nullptr);
+        EXPECT_FALSE(chain->get_mill_spec().use_vertex_extent);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
