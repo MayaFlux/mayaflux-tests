@@ -14,6 +14,7 @@
 #include "MayaFlux/Core/Subsystems/AudioSubsystem.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kinesis/Scalar.hpp"
+#include "MayaFlux/Kriya/BroadcastEvents.hpp"
 #include "MayaFlux/Kriya/BufferPipeline.hpp"
 #include "MayaFlux/Nodes/Generators/Polynomial.hpp"
 #include "MayaFlux/Nodes/NodeGraphManager.hpp"
@@ -919,6 +920,152 @@ namespace {
         std::this_thread::sleep_for(100ms);
 
         EXPECT_EQ(probe->calls(), calls_at_stop);
+    }
+
+    TEST(AudioSubsystemServiceTest, AnObserverMayUnregisterItselfFromItsOwnCallback)
+    {
+        SubsystemRig rig;
+        REQUIRE_AUDIO(rig);
+        auto* service = rig.service();
+        auto probe = std::make_shared<ObserverProbe>();
+        auto own_id = std::make_shared<std::atomic<uint32_t>>(0);
+
+        own_id->store(service->register_output_observer([service, own_id, probe](const double* data, uint32_t size) {
+            service->unregister_output_observer(own_id->load());
+            probe->record(data, size);
+        }));
+
+        (void)rig.render(64);
+        ASSERT_TRUE(probe->wait_for_calls(1));
+        (void)rig.render(64);
+        std::this_thread::sleep_for(100ms);
+
+        EXPECT_EQ(probe->calls(), 1);
+    }
+
+    TEST(AudioSubsystemServiceTest, AnObserverMayRegisterAnotherThatHearsTheNextCycle)
+    {
+        SubsystemRig rig;
+        REQUIRE_AUDIO(rig);
+        auto* service = rig.service();
+        auto first = std::make_shared<ObserverProbe>();
+        auto second = std::make_shared<ObserverProbe>();
+        auto added = std::make_shared<std::atomic<bool>>(false);
+
+        service->register_output_observer([service, first, second, added](const double* data, uint32_t size) {
+            if (!added->exchange(true))
+                observe(*service, second);
+            first->record(data, size);
+        });
+
+        (void)rig.render(64);
+        ASSERT_TRUE(first->wait_for_calls(1));
+        EXPECT_EQ(second->calls(), 0);
+
+        (void)rig.render(64);
+        ASSERT_TRUE(second->wait_for_calls(1));
+        EXPECT_EQ(second->calls(), 1);
+    }
+
+    TEST(AudioSubsystemServiceTest, UnregisteringReleasesWhatTheObserverCaptured)
+    {
+        SubsystemRig rig;
+        REQUIRE_AUDIO(rig);
+        auto probe = std::make_shared<ObserverProbe>();
+        auto token = std::make_shared<int>(0);
+        const std::weak_ptr<int> held = token;
+
+        const auto id = rig.service()->register_output_observer(
+            [probe, token](const double* data, uint32_t size) { probe->record(data, size); });
+        token.reset();
+
+        (void)rig.render(64);
+        ASSERT_TRUE(probe->wait_for_calls(1));
+        std::this_thread::sleep_for(100ms);
+        EXPECT_FALSE(held.expired());
+
+        rig.service()->unregister_output_observer(id);
+        EXPECT_TRUE(held.expired());
+    }
+
+    TEST(AudioSubsystemServiceTest, ShutdownReleasesObserversStillRegistered)
+    {
+        SubsystemRig rig;
+        REQUIRE_AUDIO(rig);
+        auto token = std::make_shared<int>(0);
+        const std::weak_ptr<int> held = token;
+
+        rig.service()->register_output_observer([token](const double*, uint32_t) { });
+        token.reset();
+        EXPECT_FALSE(held.expired());
+
+        rig.subsystem->shutdown();
+
+        EXPECT_TRUE(held.expired());
+    }
+
+    TEST(AudioSubsystemServiceTest, RegistrationChurnOnOtherThreadsCostsASteadyObserverNothing)
+    {
+        constexpr int k_cycles = 50;
+        SubsystemRig rig;
+        REQUIRE_AUDIO(rig);
+        auto* service = rig.service();
+        auto steady = std::make_shared<ObserverProbe>();
+        observe(*service, steady);
+        service->unregister_output_observer(0xFFFFFFFFU);
+
+        std::atomic<bool> churning { true };
+        std::vector<std::thread> churn;
+        for (int i = 0; i < 2; ++i) {
+            churn.emplace_back([service, &churning] {
+                while (churning.load()) {
+                    const auto id = service->register_output_observer([](const double*, uint32_t) { });
+                    service->unregister_output_observer(id);
+                }
+            });
+        }
+
+        int heard = 0;
+        for (int cycle = 0; cycle < k_cycles; ++cycle) {
+            (void)rig.render(64);
+            if (!steady->wait_for_calls(cycle + 1))
+                break;
+            ++heard;
+        }
+        churning.store(false);
+        for (auto& thread : churn)
+            thread.join();
+
+        EXPECT_EQ(heard, k_cycles);
+        EXPECT_EQ(steady->calls(), k_cycles);
+    }
+
+    TEST(AudioSubsystemServiceTest, ATickSourceHeldPastItsSubsystemLeavesTheNextOnesObserversAlone)
+    {
+        std::shared_ptr<Vruta::BroadcastSource<bool>> stale;
+        uint32_t first_id = 0;
+        {
+            SubsystemRig rig;
+            REQUIRE_AUDIO(rig);
+            first_id = rig.service()->register_output_observer([](const double*, uint32_t) { });
+            stale = Kriya::audio_output_tick();
+            ASSERT_NE(stale, nullptr);
+        }
+
+        SubsystemRig rig;
+        REQUIRE_AUDIO(rig);
+        auto probe = std::make_shared<ObserverProbe>();
+        const auto id = observe(*rig.service(), probe);
+        const auto other = std::make_shared<ObserverProbe>();
+        const auto other_id = observe(*rig.service(), other);
+        EXPECT_GT(id, first_id + 1);
+        EXPECT_GT(other_id, id);
+
+        stale.reset();
+        (void)rig.render(64);
+
+        EXPECT_TRUE(probe->wait_for_calls(1));
+        EXPECT_TRUE(other->wait_for_calls(1));
     }
 
     double record_value(uint64_t block, uint32_t frame)

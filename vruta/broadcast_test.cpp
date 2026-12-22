@@ -2,6 +2,9 @@
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Kriya/BroadcastEvents.hpp"
+#include "MayaFlux/Registry/BackendRegistry.hpp"
+#include "MayaFlux/Registry/Service/AudioBackendService.hpp"
+#include "MayaFlux/Registry/Service/DisplayService.hpp"
 #include "MayaFlux/Vruta/BroadcastSource.hpp"
 #include "MayaFlux/Vruta/Event.hpp"
 #include "MayaFlux/Vruta/EventManager.hpp"
@@ -26,7 +29,175 @@ namespace {
         }
     }
 
+    using Registry::Service::AudioBackendService;
+
+    /**
+     * @brief Stands in for the audio subsystem's service, holding the observers so a test can run them.
+     */
+    class ScriptedAudioService {
+    public:
+        using Observer = std::function<void(const double*, uint32_t)>;
+
+        ScriptedAudioService()
+        {
+            m_service->register_output_observer = [this](Observer observer) {
+                observers.emplace(++m_last, std::move(observer));
+                return m_last;
+            };
+            m_service->unregister_output_observer = [this](uint32_t id) { observers.erase(id); };
+            Registry::BackendRegistry::instance().register_service<AudioBackendService>(
+                [service = m_service]() -> void* { return service.get(); });
+        }
+
+        ~ScriptedAudioService()
+        {
+            Registry::BackendRegistry::instance().unregister_service<AudioBackendService>();
+        }
+
+        ScriptedAudioService(const ScriptedAudioService&) = delete;
+        ScriptedAudioService& operator=(const ScriptedAudioService&) = delete;
+        ScriptedAudioService(ScriptedAudioService&&) = delete;
+        ScriptedAudioService& operator=(ScriptedAudioService&&) = delete;
+
+        /** @brief Takes the service out of the registry while it stays alive to be inspected. */
+        void withdraw()
+        {
+            Registry::BackendRegistry::instance().unregister_service<AudioBackendService>();
+        }
+
+        /** @brief Runs one observer from a copy, as a notification holding its own snapshot does. */
+        [[nodiscard]] Observer observer() const
+        {
+            return observers.empty() ? Observer {} : observers.begin()->second;
+        }
+
+        std::map<uint32_t, Observer> observers;
+
+    private:
+        std::shared_ptr<AudioBackendService> m_service = std::make_shared<AudioBackendService>();
+        uint32_t m_last { 0 };
+    };
+
+    Vruta::Event drop_the_source_when_signalled(
+        std::shared_ptr<Vruta::BroadcastSource<bool>>* holder, bool* alive_while_signalled)
+    {
+        co_await (*holder)->next();
+        const std::weak_ptr<Vruta::BroadcastSource<bool>> watch = *holder;
+        holder->reset();
+        *alive_while_signalled = !watch.expired();
+    }
+
+    using Registry::Service::DisplayService;
+
+    /** @brief Stands in for the window backend's service, counting what is registered with it. */
+    class ScriptedDisplayService {
+    public:
+        ScriptedDisplayService()
+        {
+            m_service->register_frame_observer = [this](const std::shared_ptr<void>&, const auto&) -> uint32_t {
+                ids.insert(++m_last);
+                return m_last;
+            };
+            m_service->unregister_frame_observer = [this](const std::shared_ptr<void>&, uint32_t id) {
+                ids.erase(id);
+            };
+            Registry::BackendRegistry::instance().register_service<DisplayService>(
+                [service = m_service]() -> void* { return service.get(); });
+        }
+
+        ~ScriptedDisplayService() { withdraw(); }
+
+        ScriptedDisplayService(const ScriptedDisplayService&) = delete;
+        ScriptedDisplayService& operator=(const ScriptedDisplayService&) = delete;
+        ScriptedDisplayService(ScriptedDisplayService&&) = delete;
+        ScriptedDisplayService& operator=(ScriptedDisplayService&&) = delete;
+
+        /** @brief Takes the service out of the registry while it stays alive to be inspected. */
+        void withdraw()
+        {
+            Registry::BackendRegistry::instance().unregister_service<DisplayService>();
+        }
+
+        std::set<uint32_t> ids;
+
+    private:
+        std::shared_ptr<DisplayService> m_service = std::make_shared<DisplayService>();
+        uint32_t m_last { 0 };
+    };
+
+    /** @brief A window handle that is only ever passed along, never looked into. */
+    std::shared_ptr<Core::Window> opaque_window()
+    {
+        const auto storage = std::make_shared<std::max_align_t>();
+        return { storage, reinterpret_cast<Core::Window*>(storage.get()) };
+    }
+
 } // namespace
+
+TEST(AudioOutputTickTest, EachNotificationSignalsTheSource)
+{
+    ScriptedAudioService service;
+    auto tick = Kriya::audio_output_tick();
+    ASSERT_NE(tick, nullptr);
+    ASSERT_EQ(service.observers.size(), 1U);
+    EXPECT_FALSE(tick->has_pending());
+
+    const auto notify = service.observer();
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        notify(nullptr, 0);
+        EXPECT_TRUE(tick->has_pending()) << "cycle " << cycle;
+        tick->clear();
+    }
+}
+
+TEST(AudioOutputTickTest, ReleasingTheSourceUnregistersItsObserverAndNoOther)
+{
+    ScriptedAudioService service;
+    auto first = Kriya::audio_output_tick();
+    auto second = Kriya::audio_output_tick();
+    ASSERT_EQ(service.observers.size(), 2U);
+
+    first.reset();
+    ASSERT_EQ(service.observers.size(), 1U);
+    service.observer()(nullptr, 0);
+    EXPECT_TRUE(second->has_pending());
+
+    second.reset();
+    EXPECT_TRUE(service.observers.empty());
+}
+
+TEST(AudioOutputTickTest, ANotificationAlreadyUnderwayDoesNotTouchAReleasedSource)
+{
+    ScriptedAudioService service;
+    auto tick = Kriya::audio_output_tick();
+    ASSERT_NE(tick, nullptr);
+    const std::weak_ptr<Vruta::BroadcastSource<bool>> watch = tick;
+    const auto underway = service.observer();
+
+    tick.reset();
+    ASSERT_TRUE(watch.expired());
+
+    underway(nullptr, 0);
+    EXPECT_TRUE(watch.expired());
+    EXPECT_TRUE(service.observers.empty());
+}
+
+TEST(AudioOutputTickTest, TheSourceLivesUntilTheSignalThatReleasedItHasReturned)
+{
+    ScriptedAudioService service;
+    auto tick = Kriya::audio_output_tick();
+    ASSERT_NE(tick, nullptr);
+    const std::weak_ptr<Vruta::BroadcastSource<bool>> watch = tick;
+
+    bool alive_while_signalled = false;
+    auto handler = drop_the_source_when_signalled(&tick, &alive_while_signalled);
+    const auto notify = service.observer();
+    notify(nullptr, 0);
+
+    EXPECT_TRUE(alive_while_signalled);
+    EXPECT_TRUE(watch.expired());
+    EXPECT_TRUE(service.observers.empty());
+}
 
 TEST(BroadcastAwaiterTest, SuspendedHandlerReceivesTheNextSignalledValue)
 {
@@ -210,6 +381,42 @@ TEST(BroadcastSubscribeTest, ValueSignalledBeforeSubscribeIsDeliveredToTheNewLis
 
     EXPECT_EQ(seen, std::vector<int> { 9 });
     EXPECT_FALSE(source->has_pending());
+}
+
+TEST(AudioOutputTickTest, ASourceReleasedAfterItsServiceWasWithdrawnTouchesNothingOfIt)
+{
+    ScriptedAudioService service;
+    auto tick = Kriya::audio_output_tick();
+    ASSERT_NE(tick, nullptr);
+
+    service.withdraw();
+    tick.reset();
+
+    EXPECT_EQ(service.observers.size(), 1U);
+}
+
+TEST(WindowFrameTickTest, ReleasingTheSourceUnregistersItsObserver)
+{
+    ScriptedDisplayService service;
+    auto tick = Kriya::window_frame_tick(opaque_window());
+    ASSERT_NE(tick, nullptr);
+    ASSERT_EQ(service.ids.size(), 1U);
+
+    tick.reset();
+
+    EXPECT_TRUE(service.ids.empty());
+}
+
+TEST(WindowFrameTickTest, ASourceReleasedAfterItsServiceWasWithdrawnTouchesNothingOfIt)
+{
+    ScriptedDisplayService service;
+    auto tick = Kriya::window_frame_tick(opaque_window());
+    ASSERT_NE(tick, nullptr);
+
+    service.withdraw();
+    tick.reset();
+
+    EXPECT_EQ(service.ids.size(), 1U);
 }
 
 } // namespace MayaFlux::Test
