@@ -1,9 +1,9 @@
 #include "MayaFlux/Yantra/Workflows/Granular/GrainSorter.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/ScatterTransformer.hpp"
-#include "../support/audio_container.hpp"
+#include "../../support/audio_container.hpp"
 
 #include <gtest/gtest.h>
-#include "../support/test_metadata.hpp"
+#include "../../support/test_metadata.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 

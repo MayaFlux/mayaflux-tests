@@ -455,4 +455,44 @@ TEST_F(SoundFileFixture, OpenWithZeroChannelsFails)
     EXPECT_FALSE(writer.is_open());
 }
 
+// =========================================================================
+// SoundFileWriter: the block queue
+// =========================================================================
+
+TEST_F(SoundFileFixture, MoreBlocksThanTheQueueHoldsArriveWholeAndInOrder)
+{
+    constexpr uint32_t k_block = 16;
+    constexpr uint32_t k_burst = 1000;
+    constexpr uint32_t k_total = 5 * k_burst;
+    const auto level = [](uint32_t n) { return (static_cast<int>(n % 9) - 4) * 0.2; };
+
+    {
+        IO::SoundFileWriter writer;
+        ASSERT_TRUE(writer.open(path_of("long.wav"), 1, 8000, AV_CODEC_ID_NONE)) << writer.last_error();
+
+        std::vector<double> block(k_block);
+        for (uint32_t n = 0; n < k_total; ++n) {
+            std::fill(block.begin(), block.end(), level(n));
+            writer.write(std::span<const double>(block), k_block);
+            std::fill(block.begin(), block.end(), 1.0);
+            if ((n + 1) % k_burst == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            }
+        }
+        ASSERT_TRUE(writer.close().get()) << writer.last_error();
+    }
+
+    IO::SoundFileReader reader;
+    ASSERT_TRUE(reader.open(path_of("long.wav"))) << reader.get_last_error();
+
+    auto data = reader.read_all();
+    ASSERT_EQ(data.size(), 1U);
+    const auto& samples = channel(data, 0);
+    ASSERT_EQ(samples.size(), static_cast<size_t>(k_total) * k_block);
+    for (uint32_t n = 0; n < k_total; ++n) {
+        ASSERT_NEAR(samples[static_cast<size_t>(n) * k_block], level(n), 1e-3) << "block " << n;
+        ASSERT_NEAR(samples[static_cast<size_t>(n) * k_block + k_block - 1], level(n), 1e-3) << "block " << n;
+    }
+}
+
 }

@@ -643,4 +643,72 @@ TEST_F(VideoFileFixture, VideoFramesStayAlignedWhenAudioIsExtracted)
     reader.close();
 }
 
+// =========================================================================
+// VideoFileWriter: the frame queue
+// =========================================================================
+
+TEST_F(VideoFileFixture, FramesKeepTheirPixelsWhenTheCallerReusesItsBufferAtOnce)
+{
+    {
+        IO::VideoFileWriter writer;
+        ASSERT_TRUE(writer.open(path_of("reused.mp4"), k_width, k_height, k_fps, AV_PIX_FMT_RGBA, AV_CODEC_ID_MPEG4))
+            << writer.last_error();
+
+        std::vector<uint8_t> pixels(static_cast<size_t>(k_width) * k_height * 4U);
+        for (uint32_t f = 0; f < k_frames; ++f) {
+            std::fill(pixels.begin(), pixels.end(), static_cast<uint8_t>(f * 20U));
+            writer.write(pixels.data(), pixels.size());
+            std::fill(pixels.begin(), pixels.end(), uint8_t { 255 });
+        }
+        ASSERT_TRUE(writer.close().get()) << writer.last_error();
+    }
+
+    IO::VideoFileReader reader;
+    ASSERT_TRUE(reader.open(path_of("reused.mp4"))) << reader.get_last_error();
+    auto container = reader.create_container();
+    ASSERT_TRUE(reader.load_into_container(container)) << reader.get_last_error();
+    auto video = std::dynamic_pointer_cast<Kakshya::VideoFileContainer>(container);
+    ASSERT_NE(video, nullptr);
+
+    for (uint32_t f = 0; f < k_frames; ++f) {
+        EXPECT_NEAR(static_cast<double>(first_byte(video->get_frame_pixels(f))), f * 20.0, 10.0) << "frame " << f;
+    }
+}
+
+TEST_F(VideoFileFixture, MoreFramesThanTheQueueHoldsAllArriveInOrder)
+{
+    constexpr uint32_t k_burst = 200;
+    constexpr uint32_t k_total = 4 * k_burst;
+    const auto level = [](uint32_t f) { return static_cast<uint8_t>((f % 8) * 30U); };
+
+    {
+        IO::VideoFileWriter writer;
+        ASSERT_TRUE(writer.open(path_of("long.mp4"), k_width, k_height, k_fps, AV_PIX_FMT_RGBA, AV_CODEC_ID_MPEG4))
+            << writer.last_error();
+
+        std::vector<uint8_t> pixels(static_cast<size_t>(k_width) * k_height * 4U);
+        for (uint32_t f = 0; f < k_total; ++f) {
+            std::fill(pixels.begin(), pixels.end(), level(f));
+            writer.write(pixels.data(), pixels.size());
+            if ((f + 1) % k_burst == 0) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+        }
+        ASSERT_TRUE(writer.close().get()) << writer.last_error();
+    }
+
+    IO::VideoFileReader reader;
+    reader.set_ring_capacity(1024);
+    ASSERT_TRUE(reader.open(path_of("long.mp4"))) << reader.get_last_error();
+    ASSERT_EQ(reader.get_dimension_sizes()[0], k_total);
+    auto container = reader.create_container();
+    ASSERT_TRUE(reader.load_into_container(container)) << reader.get_last_error();
+    auto video = std::dynamic_pointer_cast<Kakshya::VideoFileContainer>(container);
+    ASSERT_NE(video, nullptr);
+
+    for (uint32_t f = 0; f < k_total; ++f) {
+        ASSERT_NEAR(static_cast<double>(first_byte(video->get_frame_pixels(f))), level(f), 10.0) << "frame " << f;
+    }
+}
+
 }

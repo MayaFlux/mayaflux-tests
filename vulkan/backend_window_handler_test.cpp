@@ -3,6 +3,7 @@
 
 #include "../support/log_capture.hpp"
 #include "../support/native_window_test_support.hpp"
+#include "../support/scoped_working_dir.hpp"
 
 #if defined(MAYAFLUX_TEST_NATIVE_WINDOWS)
 
@@ -16,6 +17,8 @@
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VulkanBackend.hpp"
 #include "MayaFlux/Core/Windowing/WindowManager.hpp"
+#include "MayaFlux/IO/Video/VideoFileReader.hpp"
+#include "MayaFlux/IO/Video/VideoFileWriter.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/DisplayService.hpp"
 
@@ -28,6 +31,46 @@ namespace {
     using Core::Window;
     using Core::WindowManager;
     using Registry::Service::DisplayService;
+
+    constexpr uint32_t k_paced_frames = 90;
+    constexpr std::chrono::nanoseconds k_display_period { 1'000'000'000 / 60 };
+
+    constexpr std::array<std::array<float, 4>, 6> k_sequence { {
+        { 1.0F, 0.0F, 0.0F, 1.0F },
+        { 0.0F, 1.0F, 0.0F, 1.0F },
+        { 0.0F, 0.0F, 1.0F, 1.0F },
+        { 1.0F, 1.0F, 0.0F, 1.0F },
+        { 0.0F, 1.0F, 1.0F, 1.0F },
+        { 1.0F, 0.0F, 1.0F, 1.0F },
+    } };
+
+    /** The first pixel of each delivered frame, in the order the observer saw them. */
+    struct SequenceLog {
+        std::array<std::atomic<uint32_t>, 2UZ * k_paced_frames> pixels {};
+        std::atomic<uint32_t> count { 0 };
+    };
+
+    std::optional<uint32_t> packed_pixel(const std::array<float, 4>& color, vk::Format format)
+    {
+        const auto byte = [](float value) { return static_cast<uint8_t>(value * 255.0F); };
+        std::array<uint8_t, 4> bytes { byte(color[0]), byte(color[1]), byte(color[2]), byte(color[3]) };
+        if (format == vk::Format::eB8G8R8A8Unorm || format == vk::Format::eB8G8R8A8Srgb) {
+            std::swap(bytes[0], bytes[2]);
+        } else if (format != vk::Format::eR8G8B8A8Unorm && format != vk::Format::eR8G8B8A8Srgb) {
+            return std::nullopt;
+        }
+        return std::bit_cast<uint32_t>(bytes);
+    }
+
+    template <typename Predicate>
+    bool settle_until(const Predicate& done, std::chrono::milliseconds timeout = std::chrono::milliseconds(2000))
+    {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return done();
+    }
 
     class BackendWindowHandlerTest : public PresentingVulkanTest {
     protected:
@@ -152,8 +195,117 @@ namespace {
             return done();
         }
 
+        std::shared_ptr<Window> capturing_window(uint32_t width, uint32_t height)
+        {
+            auto info = native_window_info("capture-" + std::to_string(width) + "x" + std::to_string(height));
+            info.width = width;
+            info.height = height;
+            auto window = make_window(info);
+            if (!window || !backend().register_window(window)) {
+                return nullptr;
+            }
+            window->set_capture_enabled(true);
+            auto buffer = std::make_shared<Buffers::VKBuffer>(
+                64, Buffers::VKBuffer::Usage::STAGING, Kakshya::DataModality::IMAGE_COLOR);
+            window->register_rendering_buffer(buffer);
+            rendering_buffers.push_back(buffer);
+            return window;
+        }
+
+        /** False if a present fails or the frames could not be offered at 60 per second. */
+        testing::AssertionResult present_at_display_rate(const std::shared_ptr<Window>& window)
+        {
+            const auto began = std::chrono::steady_clock::now();
+            auto next = began;
+            for (uint32_t i = 0; i < k_paced_frames; ++i) {
+                if (!present_external_frame(window, k_sequence[i % k_sequence.size()])) {
+                    return testing::AssertionFailure() << "present failed at frame " << i;
+                }
+                next += k_display_period;
+                std::this_thread::sleep_until(next);
+            }
+            const auto took = std::chrono::steady_clock::now() - began;
+            if (took > k_display_period * k_paced_frames * 5 / 4) {
+                return testing::AssertionFailure() << "presenting ran below 60 per second, took "
+                                                   << std::chrono::duration_cast<std::chrono::milliseconds>(took).count() << " ms";
+            }
+            return testing::AssertionSuccess();
+        }
+
+        void expect_every_frame_in_order(uint32_t width, uint32_t height)
+        {
+            auto window = capturing_window(width, height);
+            ASSERT_NE(window, nullptr);
+            auto* display = service();
+            ASSERT_NE(display, nullptr);
+
+            uint32_t actual_width = 0;
+            uint32_t actual_height = 0;
+            display->get_swapchain_extent(window, actual_width, actual_height);
+            if (actual_width != width || actual_height != height) {
+                GTEST_SKIP() << "Compositor gave " << actual_width << "x" << actual_height;
+            }
+            const auto format = static_cast<vk::Format>(display->get_swapchain_format(window));
+            if (!packed_pixel(k_sequence[0], format)) {
+                GTEST_SKIP() << "Swapchain is not an 8 bit four channel format";
+            }
+
+            auto log = std::make_shared<SequenceLog>();
+            const uint32_t id = display->register_frame_observer(window,
+                [log](const std::shared_ptr<std::vector<uint8_t>>& frame, uint32_t, uint32_t, uint32_t) {
+                    const uint32_t at = log->count.load();
+                    if (at < log->pixels.size() && frame && frame->size() >= sizeof(uint32_t)) {
+                        uint32_t first = 0;
+                        std::memcpy(&first, frame->data(), sizeof(first));
+                        log->pixels[at].store(first);
+                    }
+                    log->count.store(at + 1);
+                });
+            ASSERT_NE(id, 0U);
+
+            ASSERT_TRUE(present_at_display_rate(window));
+            settle_until([&] { return log->count.load() >= k_paced_frames; });
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+            const uint32_t delivered = log->count.load();
+            EXPECT_EQ(delivered, k_paced_frames);
+            for (uint32_t i = 0; i < std::min(delivered, k_paced_frames); ++i) {
+                ASSERT_EQ(log->pixels[i].load(), *packed_pixel(k_sequence[i % k_sequence.size()], format))
+                    << "delivery " << i << " is not the frame presented " << i << "th";
+            }
+        }
+
         std::vector<std::shared_ptr<Buffers::VKBuffer>> rendering_buffers;
     };
+
+    struct CaptureSize {
+        const char* name;
+        uint32_t width;
+        uint32_t height;
+    };
+
+    /** Common PC displays, then the built in and Apple external panels of Macs. */
+    constexpr std::array<CaptureSize, 16> k_capture_sizes { {
+        { "Small", 320, 240 },
+        { "HD", 1280, 720 },
+        { "WXGA", 1366, 768 },
+        { "FullHD", 1920, 1080 },
+        { "WUXGA", 1920, 1200 },
+        { "QHD", 2560, 1440 },
+        { "WQXGA", 2560, 1600 },
+        { "UltrawideQHD", 3440, 1440 },
+        { "UHD", 3840, 2160 },
+        { "MacBookNeo", 2408, 1506 },
+        { "MacBookAir13", 2560, 1664 },
+        { "MacBookAir15", 2880, 1864 },
+        { "MacBookPro14", 3024, 1964 },
+        { "MacBookPro16", 3456, 2234 },
+        { "IMac24", 4480, 2520 },
+        { "StudioDisplay5K", 5120, 2880 },
+    } };
+
+    class BackendWindowCaptureTest : public BackendWindowHandlerTest,
+                                     public ::testing::WithParamInterface<CaptureSize> { };
 
 }
 
@@ -830,6 +982,49 @@ TEST_F(BackendWindowHandlerTest, ObserversCanBeAddedAndRemovedWhileFramesArrive)
 
     EXPECT_TRUE(delivered);
 }
+
+TEST_P(BackendWindowCaptureTest, DeliversEveryFramePresentedAt60HzInOrder)
+{
+    expect_every_frame_in_order(GetParam().width, GetParam().height);
+}
+
+MAYAFLUX_TEST_WITH(TEST_P, BackendWindowCaptureTest, RecordingHoldsEveryFramePresentedAt60Hz, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::display, ::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_present, ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+{
+    ScopedWorkingDir files;
+    const auto path = (std::filesystem::current_path() / "capture.mp4").string();
+
+    const auto size = GetParam();
+    auto window = capturing_window(size.width, size.height);
+    ASSERT_NE(window, nullptr);
+    auto* display = service();
+    ASSERT_NE(display, nullptr);
+
+    uint32_t width = 0;
+    uint32_t height = 0;
+    display->get_swapchain_extent(window, width, height);
+    if (width != size.width || height != size.height) {
+        GTEST_SKIP() << "Compositor gave " << width << "x" << height;
+    }
+
+    IO::VideoFileWriter writer;
+    ASSERT_TRUE(writer.record(window, path, 60.0, AV_CODEC_ID_MPEG4)) << writer.last_error();
+    auto seen = std::make_shared<FrameLog>();
+    ASSERT_NE(display->register_frame_observer(window,
+                  [seen](const std::shared_ptr<std::vector<uint8_t>>&, uint32_t, uint32_t, uint32_t) { ++seen->count; }),
+        0U);
+
+    ASSERT_TRUE(present_at_display_rate(window));
+    settle_until([&] { return seen->count.load() >= k_paced_frames; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    ASSERT_TRUE(writer.stop_recording().get()) << writer.last_error();
+
+    IO::VideoFileReader reader;
+    ASSERT_TRUE(reader.open(path)) << reader.get_last_error();
+    EXPECT_EQ(reader.get_dimension_sizes()[0], k_paced_frames);
+}
+
+INSTANTIATE_TEST_SUITE_P(CommonScreens, BackendWindowCaptureTest, ::testing::ValuesIn(k_capture_sizes),
+    [](const ::testing::TestParamInfo<CaptureSize>& info) { return std::string(info.param.name); });
 
 TEST_F(BackendWindowHandlerTest, CaptureDisabledNeverProducesAFrame)
 {

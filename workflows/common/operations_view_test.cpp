@@ -1,7 +1,7 @@
 #include "../../support/forma_rig.hpp"
 #include "../../support/test_metadata.hpp"
 #include "config_note_support.hpp"
-#include "../transformer_helpers.hpp"
+#include "../../yantra/transformer_helpers.hpp"
 
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"

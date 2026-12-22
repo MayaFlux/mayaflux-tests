@@ -1,4 +1,4 @@
-#include "../support/audio_container.hpp"
+#include "../../support/audio_container.hpp"
 #include "MayaFlux/Kinesis/Discrete/Spectral.hpp"
 #include "MayaFlux/Kinesis/Discrete/Taper.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
@@ -7,7 +7,7 @@
 #include <gtest/gtest.h>
 #include <random>
 
-#include "../support/test_metadata.hpp"
+#include "../../support/test_metadata.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 

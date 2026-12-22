@@ -1,7 +1,7 @@
 #include "../../support/forma_rig.hpp"
 #include "../../support/module_ids.hpp"
 #include "../../support/test_metadata.hpp"
-#include "config_note_support.hpp"
+#include "../common/config_note_support.hpp"
 
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"

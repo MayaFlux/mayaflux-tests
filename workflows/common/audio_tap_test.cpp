@@ -1,4 +1,4 @@
-#include "../support/test_metadata.hpp"
+#include "../../support/test_metadata.hpp"
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
