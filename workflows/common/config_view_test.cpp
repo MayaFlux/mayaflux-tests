@@ -20,8 +20,8 @@ namespace {
     using Yantra::TemporalTransformerConfig;
     using Yantra::Common::ConfigView;
 
-    constexpr uint32_t k_wide = 900;
-    constexpr uint32_t k_tall = 480;
+    constexpr uint32_t k_config_view_wide = 900;
+    constexpr uint32_t k_config_view_tall = 480;
 
     class ConfigViewTest : public FormaRigTest {
     protected:
@@ -30,7 +30,7 @@ namespace {
             FormaRigTest::SetUp();
             if (IsSkipped())
                 return;
-            target = Portal::Graphics::get_texture_manager().create_image_target({ .width = k_wide, .height = k_tall });
+            target = Portal::Graphics::get_texture_manager().create_image_target({ .width = k_config_view_wide, .height = k_config_view_tall });
             ASSERT_NE(target, nullptr);
             surface = std::make_unique<Portal::Forma::Surface>(
                 Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }));
@@ -61,7 +61,7 @@ namespace {
 
         static std::pair<double, double> pixel(glm::vec2 at)
         {
-            return { (at.x + 1.0) * 0.5 * k_wide, (1.0 - at.y) * 0.5 * k_tall };
+            return { (at.x + 1.0) * 0.5 * k_config_view_wide, (1.0 - at.y) * 0.5 * k_config_view_tall };
         }
 
         void drag(std::pair<double, double> from, std::pair<double, double> to)

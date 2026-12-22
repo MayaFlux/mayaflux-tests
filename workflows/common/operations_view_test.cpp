@@ -31,8 +31,8 @@ namespace {
     using Yantra::Common::OperationsView;
     using Samples = std::vector<double>;
 
-    constexpr uint32_t k_wide = 1500;
-    constexpr uint32_t k_tall = 900;
+    constexpr uint32_t k_operations_view_wide = 1500;
+    constexpr uint32_t k_operations_view_tall = 900;
 
     class OperationsViewTest : public FormaRigTest {
     protected:
@@ -41,7 +41,7 @@ namespace {
             FormaRigTest::SetUp();
             if (IsSkipped())
                 return;
-            target = Portal::Graphics::get_texture_manager().create_image_target({ .width = k_wide, .height = k_tall });
+            target = Portal::Graphics::get_texture_manager().create_image_target({ .width = k_operations_view_wide, .height = k_operations_view_tall });
             ASSERT_NE(target, nullptr);
             surface = std::make_unique<Portal::Forma::Surface>(
                 Portal::Forma::create_surface(Portal::Forma::SurfaceConfig { .image = target }));
@@ -70,7 +70,7 @@ namespace {
 
         static std::pair<double, double> pixel(glm::vec2 at)
         {
-            return { (at.x + 1.0) * 0.5 * k_wide, (1.0 - at.y) * 0.5 * k_tall };
+            return { (at.x + 1.0) * 0.5 * k_operations_view_wide, (1.0 - at.y) * 0.5 * k_operations_view_tall };
         }
 
         void click(std::string_view part)
