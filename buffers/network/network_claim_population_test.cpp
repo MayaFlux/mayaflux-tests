@@ -259,6 +259,37 @@ namespace {
         }
     }
 
+    TEST_F(NetworkClaimTest, SwallowWritesTheThicknessOfALineLayout)
+    {
+        prepare();
+        op = std::make_shared<GpuFieldOperator>(Kakshya::VertexLayout::for_lines(), SpatialFieldConfig {});
+        lay_chain(20);
+        add_claim();
+        add(std::make_shared<ClaimAccumulateProcessor>(claim, nullptr, 0U, op, false));
+        add(std::make_shared<ClaimSwallowProcessor>(claim, op, false));
+
+        run_stages();
+
+        const auto expected = expected_claims(positions, uniform_radius(k_particles, k_absorb));
+        const auto counts = members_per_root(expected);
+        const auto floats = floats_of(read_vertices(static_cast<size_t>(k_particles) * stride_words * 4));
+
+        for (uint32_t i = 0; i < k_particles; ++i) {
+            if (expected.root[i] != i)
+                continue;
+            const float width = std::clamp(10.0F + static_cast<float>(counts[i]) * 0.6F, 10.0F, 70.0F);
+            EXPECT_NEAR(floats[static_cast<size_t>(i) * stride_words + k_size_word], width, 1e-4F) << "root " << i;
+        }
+    }
+
+    TEST_F(NetworkClaimTest, SwallowRefusesALayoutWhoseScalarIsNotAWidth)
+    {
+        prepare();
+        const auto mesh_op = std::make_shared<GpuFieldOperator>(Kakshya::VertexLayout::for_meshes(), SpatialFieldConfig {});
+
+        EXPECT_THROW(std::make_shared<ClaimSwallowProcessor>(claim, mesh_op, false), std::invalid_argument);
+    }
+
     TEST_F(NetworkClaimTest, CaptureGrowthSetThroughTheControlReachesAnAlreadyBuiltClaimProcessor)
     {
         prepare();

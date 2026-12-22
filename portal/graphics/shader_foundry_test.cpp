@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "../../support/concurrent_support.hpp"
+#include "../../support/log_capture.hpp"
 #include "../../support/scoped_working_dir.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
@@ -194,12 +195,29 @@ void main() {
         EXPECT_TRUE(shader_foundry().is_cached("dilate.comp"));
     }
 
-    TEST_F(ShaderFoundryTest, UnknownFileNameIsRefused)
+    TEST_F(ShaderFoundryTest, AMissingFileNameIsReportedAsMissingWithTheDirectoriesSearched)
+    {
+        ASSERT_TRUE(shader_foundry().initialize(backend()));
+        LogCapture::install();
+
+        for (const std::string name : { "no_such_shader_file.comp", "no_such_shader_file.spv", "NO_SUCH_SHADER_FILE.FRAG" }) {
+            LogCapture::clear();
+
+            EXPECT_EQ(shader_foundry().load_shader(name), INVALID_SHADER) << name;
+            EXPECT_TRUE(LogCapture::contains("Shader file not found: '" + name + "'")) << name;
+            EXPECT_TRUE(LogCapture::contains("searched: data/shaders")) << name;
+        }
+
+        EXPECT_EQ(shader_foundry().load_shader("no_such_shader_file.comp", ShaderStage::COMPUTE), INVALID_SHADER);
+    }
+
+    TEST_F(ShaderFoundryTest, MultiLineSourceEndingLikeAFileNameIsStillCompiled)
     {
         ASSERT_TRUE(shader_foundry().initialize(backend()));
 
-        EXPECT_EQ(shader_foundry().load_shader("no_such_shader_file.comp"), INVALID_SHADER);
-        EXPECT_EQ(shader_foundry().load_shader("no_such_shader_file.comp", ShaderStage::COMPUTE), INVALID_SHADER);
+        const std::string source = std::string(k_shader_foundry_compute_source) + "// replaces dilate.comp";
+
+        EXPECT_NE(shader_foundry().load_shader(source, ShaderStage::COMPUTE), INVALID_SHADER);
     }
 
     TEST_F(ShaderFoundryTest, GeneratedAssemblyShaderReturnsTheSameIdForTheSameSpec)
