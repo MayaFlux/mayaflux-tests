@@ -17,9 +17,9 @@ namespace {
     using Kakshya::SoundStreamContainer;
 
     constexpr uint32_t k_cursor_access_processor_rate = 1000;
-    constexpr uint32_t k_channels = 2;
+    constexpr uint32_t k_cursor_access_processor_channels = 2;
     constexpr uint64_t k_cursor_access_processor_frames = 16;
-    constexpr uint64_t k_block = 4;
+    constexpr uint64_t k_cursor_access_processor_block = 4;
 
     double cursor_access_processor_sample(uint64_t frame, uint32_t channel)
     {
@@ -35,7 +35,7 @@ namespace {
         return values;
     }
 
-    std::shared_ptr<DynamicSoundStream> make_stream(OrganizationStrategy organization, uint64_t frames = k_cursor_access_processor_frames, uint32_t channels = k_channels)
+    std::shared_ptr<DynamicSoundStream> make_stream(OrganizationStrategy organization, uint64_t frames = k_cursor_access_processor_frames, uint32_t channels = k_cursor_access_processor_channels)
     {
         auto stream = std::make_shared<DynamicSoundStream>(k_cursor_access_processor_rate, channels);
         stream->get_structure().organization = organization;
@@ -59,7 +59,7 @@ namespace {
         return stream;
     }
 
-    std::vector<double> channel_of(const std::vector<DataVariant>& pd, OrganizationStrategy organization, uint32_t channel, uint32_t channels = k_channels)
+    std::vector<double> channel_of(const std::vector<DataVariant>& pd, OrganizationStrategy organization, uint32_t channel, uint32_t channels = k_cursor_access_processor_channels)
     {
         if (organization == OrganizationStrategy::INTERLEAVED) {
             const auto& flat = std::get<std::vector<double>>(pd.at(0));
@@ -77,7 +77,7 @@ namespace {
         void SetUp() override
         {
             stream = make_stream(GetParam());
-            processor = std::make_shared<CursorAccessProcessor>(k_block);
+            processor = std::make_shared<CursorAccessProcessor>(k_cursor_access_processor_block);
         }
 
         void attach()
@@ -124,7 +124,7 @@ namespace {
 
     TEST_P(CursorAccessProcessorTest, TwoProcessorsOnOneStreamGetIndependentSlots)
     {
-        const auto other = std::make_shared<CursorAccessProcessor>(k_block);
+        const auto other = std::make_shared<CursorAccessProcessor>(k_cursor_access_processor_block);
 
         attach();
         other->on_attach(stream);
@@ -134,7 +134,7 @@ namespace {
 
     TEST_P(CursorAccessProcessorTest, AttachingToAnotherContainerKindIsRefused)
     {
-        const auto plain = std::make_shared<SoundStreamContainer>(k_cursor_access_processor_rate, k_channels);
+        const auto plain = std::make_shared<SoundStreamContainer>(k_cursor_access_processor_rate, k_cursor_access_processor_channels);
 
         EXPECT_NO_THROW(processor->on_attach(plain));
         EXPECT_NO_THROW(processor->process(plain));
@@ -147,8 +147,8 @@ namespace {
     {
         attach();
 
-        EXPECT_EQ(run(0), std::vector<double>(k_block, 0.0));
-        EXPECT_EQ(run(1), std::vector<double>(k_block, 0.0));
+        EXPECT_EQ(run(0), std::vector<double>(k_cursor_access_processor_block, 0.0));
+        EXPECT_EQ(run(1), std::vector<double>(k_cursor_access_processor_block, 0.0));
 
         EXPECT_EQ(processor->cursor(), 0U);
         EXPECT_FALSE(processor->is_active());
@@ -170,7 +170,7 @@ namespace {
         processor->reset();
 
         EXPECT_TRUE(processor->is_active());
-        EXPECT_EQ(run(0), ramp(0, 2, k_block));
+        EXPECT_EQ(run(0), ramp(0, 2, k_cursor_access_processor_block));
         EXPECT_EQ(processor->cursor(), 6U);
     }
 
@@ -182,8 +182,8 @@ namespace {
         processor->process(stream);
 
         const auto& pd = stream->get_dynamic_data(processor->get_slot_index());
-        EXPECT_EQ(channel_of(pd, GetParam(), 0), ramp(0, 0, k_block));
-        EXPECT_EQ(channel_of(pd, GetParam(), 1), ramp(1, 0, k_block));
+        EXPECT_EQ(channel_of(pd, GetParam(), 0), ramp(0, 0, k_cursor_access_processor_block));
+        EXPECT_EQ(channel_of(pd, GetParam(), 1), ramp(1, 0, k_cursor_access_processor_block));
     }
 
     TEST_P(CursorAccessProcessorTest, ConsecutiveBlocksFollowOneAnother)
@@ -191,10 +191,10 @@ namespace {
         attach();
         processor->reset();
 
-        EXPECT_EQ(run(0), ramp(0, 0, k_block));
-        EXPECT_EQ(run(0), ramp(0, 4, k_block));
-        EXPECT_EQ(run(0), ramp(0, 8, k_block));
-        EXPECT_EQ(run(0), ramp(0, 12, k_block));
+        EXPECT_EQ(run(0), ramp(0, 0, k_cursor_access_processor_block));
+        EXPECT_EQ(run(0), ramp(0, 4, k_cursor_access_processor_block));
+        EXPECT_EQ(run(0), ramp(0, 8, k_cursor_access_processor_block));
+        EXPECT_EQ(run(0), ramp(0, 12, k_cursor_access_processor_block));
         EXPECT_EQ(processor->cursor(), 0U);
     }
 
@@ -209,12 +209,12 @@ namespace {
         run();
         EXPECT_TRUE(processor->is_active());
         EXPECT_EQ(ended, 0);
-        EXPECT_EQ(run(), ramp(0, 4, k_block));
+        EXPECT_EQ(run(), ramp(0, 4, k_cursor_access_processor_block));
 
         EXPECT_FALSE(processor->is_active());
         EXPECT_EQ(ended, 1);
         EXPECT_EQ(processor->cursor(), 0U);
-        EXPECT_EQ(run(), std::vector<double>(k_block, 0.0));
+        EXPECT_EQ(run(), std::vector<double>(k_cursor_access_processor_block, 0.0));
         EXPECT_EQ(ended, 1);
     }
 
@@ -249,10 +249,10 @@ namespace {
         processor->reset();
 
         run();
-        EXPECT_EQ(run(), ramp(0, 4, k_block));
+        EXPECT_EQ(run(), ramp(0, 4, k_cursor_access_processor_block));
         EXPECT_TRUE(processor->is_active());
         EXPECT_EQ(processor->cursor(), 0U);
-        EXPECT_EQ(run(), ramp(0, 0, k_block));
+        EXPECT_EQ(run(), ramp(0, 0, k_cursor_access_processor_block));
         EXPECT_TRUE(processor->is_active());
     }
 
@@ -263,12 +263,12 @@ namespace {
         attach();
         processor->reset();
 
-        for (uint64_t block = 0; block < k_cursor_access_processor_frames / k_block; ++block) {
-            EXPECT_EQ(run(), ramp(0, block * k_block, k_block)) << block;
+        for (uint64_t block = 0; block < k_cursor_access_processor_frames / k_cursor_access_processor_block; ++block) {
+            EXPECT_EQ(run(), ramp(0, block * k_cursor_access_processor_block, k_cursor_access_processor_block)) << block;
         }
 
         EXPECT_TRUE(processor->is_active());
-        EXPECT_EQ(run(), ramp(0, 0, k_block));
+        EXPECT_EQ(run(), ramp(0, 0, k_cursor_access_processor_block));
     }
 
     TEST_P(CursorAccessProcessorTest, AOneShotWithAnEndPastTheStreamStopsOnItsLastBlock)
@@ -279,7 +279,7 @@ namespace {
         attach();
         processor->reset();
 
-        for (uint64_t block = 0; block < k_cursor_access_processor_frames / k_block; ++block) {
+        for (uint64_t block = 0; block < k_cursor_access_processor_frames / k_cursor_access_processor_block; ++block) {
             run();
         }
 
@@ -322,7 +322,7 @@ namespace {
         processor->reset();
 
         EXPECT_TRUE(processor->is_active());
-        EXPECT_EQ(run(), ramp(0, 0, k_block));
+        EXPECT_EQ(run(), ramp(0, 0, k_cursor_access_processor_block));
     }
 
     TEST_P(CursorAccessProcessorTest, SpeedReadsFramesAtThatRateWithinEachBlock)
@@ -333,7 +333,7 @@ namespace {
 
         std::vector<double> first;
         std::vector<double> second;
-        for (uint64_t n = 0; n < k_block; ++n) {
+        for (uint64_t n = 0; n < k_cursor_access_processor_block; ++n) {
             first.push_back(cursor_access_processor_sample(2 * n, 0));
             second.push_back(cursor_access_processor_sample(8 + 2 * n, 0));
         }
@@ -357,9 +357,9 @@ namespace {
         const auto first = run();
         const auto second = run();
 
-        ASSERT_EQ(first.size(), k_block);
-        ASSERT_EQ(second.size(), k_block);
-        for (uint64_t n = 0; n < k_block; ++n) {
+        ASSERT_EQ(first.size(), k_cursor_access_processor_block);
+        ASSERT_EQ(second.size(), k_cursor_access_processor_block);
+        for (uint64_t n = 0; n < k_cursor_access_processor_block; ++n) {
             EXPECT_NEAR(first[n], at(0.5 * static_cast<double>(n)), 1e-9) << n;
             EXPECT_NEAR(second[n], at(2.0 + 0.5 * static_cast<double>(n)), 1e-9) << n;
         }
@@ -369,13 +369,13 @@ namespace {
     {
         attach();
         processor->reset();
-        EXPECT_EQ(run(), ramp(0, 0, k_block));
+        EXPECT_EQ(run(), ramp(0, 0, k_cursor_access_processor_block));
 
         processor->set_speed(2.0);
 
         const auto faster = run();
-        ASSERT_EQ(faster.size(), k_block);
-        for (uint64_t n = 0; n < k_block; ++n) {
+        ASSERT_EQ(faster.size(), k_cursor_access_processor_block);
+        for (uint64_t n = 0; n < k_cursor_access_processor_block; ++n) {
             EXPECT_EQ(faster[n], cursor_access_processor_sample(4 + 2 * n, 0)) << n;
         }
         EXPECT_EQ(processor->cursor(), 12U);
@@ -395,7 +395,7 @@ namespace {
 
         EXPECT_FALSE(processor->is_active());
         EXPECT_EQ(ended, 1);
-        EXPECT_EQ(run(), std::vector<double>(k_block, 0.0));
+        EXPECT_EQ(run(), std::vector<double>(k_cursor_access_processor_block, 0.0));
     }
 
     TEST_P(CursorAccessProcessorTest, ALoopingVoiceAtSpeedWrapsInsideTheRegion)
@@ -484,7 +484,7 @@ namespace {
 
         EXPECT_FALSE(processor->is_active());
         EXPECT_EQ(processor->cursor(), 4U);
-        EXPECT_EQ(run(), std::vector<double>(k_block, 0.0));
+        EXPECT_EQ(run(), std::vector<double>(k_cursor_access_processor_block, 0.0));
         EXPECT_EQ(processor->cursor(), 4U);
 
         processor->reset();
@@ -519,7 +519,7 @@ namespace {
 
         EXPECT_EQ(processor->loop_start(), 5U);
         EXPECT_EQ(processor->loop_end(), 9U);
-        EXPECT_EQ(run(1), ramp(1, 5, k_block));
+        EXPECT_EQ(run(1), ramp(1, 5, k_cursor_access_processor_block));
     }
 
     void expect_near(const std::vector<double>& actual, const std::vector<double>& expected)
@@ -557,9 +557,9 @@ namespace {
     {
         start_with(map_of([](double t) { return t * k_cursor_access_processor_rate; }));
 
-        expect_near(run(0), ramp(0, 0, k_block));
-        expect_near(run(0), ramp(0, 4, k_block));
-        expect_near(run(1), ramp(1, 8, k_block));
+        expect_near(run(0), ramp(0, 0, k_cursor_access_processor_block));
+        expect_near(run(0), ramp(0, 4, k_cursor_access_processor_block));
+        expect_near(run(1), ramp(1, 8, k_cursor_access_processor_block));
     }
 
     TEST_P(CursorTimeMapTest, FractionalPositionsInterpolateLinearly)
@@ -583,7 +583,7 @@ namespace {
     {
         start_with(map_of([](double) { return 3.0; }));
 
-        expect_near(run(1), std::vector<double>(k_block, cursor_access_processor_sample(3, 1)));
+        expect_near(run(1), std::vector<double>(k_cursor_access_processor_block, cursor_access_processor_sample(3, 1)));
     }
 
     TEST_P(CursorTimeMapTest, LeavingTheRegionEndsTheVoiceAfterTheFramesInside)
@@ -597,7 +597,7 @@ namespace {
         expect_near(out, (std::vector<double> { cursor_access_processor_sample(14, 0), cursor_access_processor_sample(15, 0), 0.0, 0.0 }));
         EXPECT_FALSE(processor->is_active());
         EXPECT_EQ(ended, 1);
-        expect_near(run(0), std::vector<double>(k_block, 0.0));
+        expect_near(run(0), std::vector<double>(k_cursor_access_processor_block, 0.0));
     }
 
     TEST_P(CursorTimeMapTest, ALoopingMapWrapsInsideTheRegion)
@@ -606,8 +606,8 @@ namespace {
         start_with(map_of([](double t) { return t * k_cursor_access_processor_rate; }), 8);
 
         run();
-        expect_near(run(0), ramp(0, 4, k_block));
-        expect_near(run(0), ramp(0, 0, k_block));
+        expect_near(run(0), ramp(0, 4, k_cursor_access_processor_block));
+        expect_near(run(0), ramp(0, 0, k_cursor_access_processor_block));
         EXPECT_TRUE(processor->is_active());
     }
 
@@ -674,10 +674,10 @@ namespace {
         run();
 
         processor->set_time_map(map);
-        expect_near(run(0), ramp(0, 8, k_block));
+        expect_near(run(0), ramp(0, 8, k_cursor_access_processor_block));
 
         processor->set_time_map(map_of([](double t) { return t * k_cursor_access_processor_rate; }));
-        expect_near(run(0), ramp(0, 0, k_block));
+        expect_near(run(0), ramp(0, 0, k_cursor_access_processor_block));
     }
 
     TEST_P(CursorTimeMapTest, ResettingRestartsTheClock)
@@ -688,7 +688,7 @@ namespace {
 
         processor->reset();
 
-        expect_near(run(0), ramp(0, 0, k_block));
+        expect_near(run(0), ramp(0, 0, k_cursor_access_processor_block));
     }
 
     TEST_P(CursorTimeMapTest, ClearingTheMapGoesBackToSpeedReading)
@@ -698,7 +698,7 @@ namespace {
 
         processor->set_time_map(nullptr);
 
-        expect_near(run(0), ramp(0, 4, k_block));
+        expect_near(run(0), ramp(0, 4, k_cursor_access_processor_block));
     }
 
     TEST_P(CursorTimeMapTest, ARepeatRestartsTheMapEveryLength)
@@ -706,8 +706,8 @@ namespace {
         start_with(map_of([](double t) { return t * k_cursor_access_processor_rate; }));
         processor->set_repeat(map_of([](double) { return 0.004; }));
 
-        expect_near(run(0), ramp(0, 0, k_block));
-        expect_near(run(0), ramp(0, 0, k_block));
+        expect_near(run(0), ramp(0, 0, k_cursor_access_processor_block));
+        expect_near(run(0), ramp(0, 0, k_cursor_access_processor_block));
     }
 
     TEST_P(CursorTimeMapTest, ARepeatShorterThanTheBlockRepeatsInsideIt)
@@ -727,7 +727,7 @@ namespace {
 
         processor->set_repeat(nullptr);
 
-        expect_near(run(0), ramp(0, 8, k_block));
+        expect_near(run(0), ramp(0, 8, k_cursor_access_processor_block));
     }
 
     TEST_P(CursorTimeMapTest, AnEmptyRegionEndsTheVoiceWithSilence)
@@ -739,7 +739,7 @@ namespace {
         attach();
         processor->reset();
 
-        expect_near(run(0), std::vector<double>(k_block, 0.0));
+        expect_near(run(0), std::vector<double>(k_cursor_access_processor_block, 0.0));
 
         EXPECT_FALSE(processor->is_active());
         EXPECT_EQ(ended, 1);
@@ -754,7 +754,7 @@ namespace {
     protected:
         void SetUp() override
         {
-            processor = std::make_shared<CursorAccessProcessor>(k_block);
+            processor = std::make_shared<CursorAccessProcessor>(k_cursor_access_processor_block);
         }
 
         [[nodiscard]] OrganizationStrategy organization() const { return GetParam().organization; }
@@ -802,7 +802,7 @@ namespace {
         void expect_block(uint64_t first) const
         {
             for (uint32_t c = 0; c < channels(); ++c) {
-                expect_near(block_of(c), ramp(c, first, k_block));
+                expect_near(block_of(c), ramp(c, first, k_cursor_access_processor_block));
             }
         }
 
@@ -831,7 +831,7 @@ namespace {
         run();
         expect_block(0);
         run();
-        expect_block(k_block);
+        expect_block(k_cursor_access_processor_block);
     }
 
     TEST_P(CursorAccessProcessorShapeTest, AnInactiveBlockIsSilentInEveryChannel)
@@ -842,7 +842,7 @@ namespace {
         run();
 
         for (uint32_t c = 0; c < channels(); ++c) {
-            EXPECT_EQ(block_of(c), std::vector<double>(k_block, 0.0)) << c;
+            EXPECT_EQ(block_of(c), std::vector<double>(k_cursor_access_processor_block, 0.0)) << c;
         }
     }
 
@@ -856,7 +856,7 @@ namespace {
         run();
         expect_block(0);
         run();
-        expect_block(k_block);
+        expect_block(k_cursor_access_processor_block);
     }
 
     TEST_P(CursorAccessProcessorShapeTest, ALaggedTapTrailsAWriteHeadThatWrapsTheRing)
@@ -873,9 +873,9 @@ namespace {
         start();
 
         for (uint64_t block = 0; block < 7; ++block) {
-            append(8 + block * k_block, k_block);
+            append(8 + block * k_cursor_access_processor_block, k_cursor_access_processor_block);
             run();
-            expect_block(block * k_block);
+            expect_block(block * k_cursor_access_processor_block);
             if (HasFatalFailure()) {
                 return;
             }
