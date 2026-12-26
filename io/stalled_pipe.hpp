@@ -3,7 +3,6 @@
 #if !defined(_WIN32)
 
 #include <fcntl.h>
-#include <poll.h>
 #include <csignal>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -92,18 +91,16 @@ private:
         std::vector<uint8_t> chunk(1U << 16);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         while (std::chrono::steady_clock::now() < deadline) {
-            pollfd waiting { .fd = m_fd, .events = POLLIN, .revents = 0 };
-            if (::poll(&waiting, 1, 100) <= 0) {
+            const auto got = ::read(m_fd, chunk.data(), chunk.size());
+            if (got > 0) {
+                m_bytes += static_cast<size_t>(got);
                 continue;
             }
-            const auto got = ::read(m_fd, chunk.data(), chunk.size());
-            if (got == 0) {
+            if (got == 0 && m_bytes > 0) {
                 m_ended = true;
                 return;
             }
-            if (got > 0) {
-                m_bytes += static_cast<size_t>(got);
-            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
 
