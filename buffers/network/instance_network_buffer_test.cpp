@@ -1,6 +1,8 @@
 #include "gtest/gtest.h"
 #include "../../support/test_metadata.hpp"
 
+#include "../../support/log_capture.hpp"
+
 
 #include "../../support/layer_draw_support.hpp"
 #include "../../support/native_window_test_support.hpp"
@@ -60,6 +62,15 @@ std::shared_ptr<MeshWriterNode> indexed_quad_template()
     auto node = std::make_shared<MeshWriterNode>(vertices.size());
     node->set_mesh(vertices, indices);
     node->compute_frame();
+    return node;
+}
+
+/** A quad whose node holds its mesh and has not computed it yet. */
+std::shared_ptr<MeshWriterNode> uncomputed_quad_template()
+{
+    const auto computed = indexed_quad_template();
+    auto node = std::make_shared<MeshWriterNode>(64);
+    node->set_mesh(computed->get_mesh_vertices(), std::vector<uint32_t> { 0, 1, 2, 0, 2, 3 });
     return node;
 }
 
@@ -345,6 +356,31 @@ TEST_F(InstanceNetworkBufferDeviceTest, NonIndexedTemplateUploadsNoIndexStream)
     EXPECT_EQ(buffer->get_index_buffer_size(), 0U);
 }
 
+TEST_F(InstanceNetworkBufferDeviceTest, ATemplateThatHasNotComputedIsNotReadAsItsPreallocatedBlock)
+{
+    const auto shape = uncomputed_quad_template();
+    auto net = std::make_shared<InstanceNetwork>();
+    net->add_slot("only", shape);
+    attach(net);
+
+    const auto layout = buffer->get_vertex_layout();
+    ASSERT_TRUE(layout.has_value());
+    EXPECT_EQ(layout->vertex_count, 4U);
+
+    const size_t bytes = 4 * sizeof(Nodes::MeshVertex);
+    const auto uploaded = read_raw_buffer(buffer->get_buffer(), bytes);
+    EXPECT_EQ(std::memcmp(uploaded.data(), shape->get_mesh_vertices().data(), bytes), 0);
+}
+
+TEST_F(InstanceNetworkBufferDeviceTest, ATemplateWithNoMeshYetStillGetsItsLayoutAtSetup)
+{
+    auto net = std::make_shared<InstanceNetwork>();
+    net->add_slot("only", std::make_shared<MeshWriterNode>(8));
+    attach(net);
+
+    EXPECT_TRUE(buffer->get_vertex_layout().has_value());
+}
+
 class InstanceNetworkLayerTest : public InstanceNetworkBufferDeviceTest {
 protected:
     void SetUp() override
@@ -526,6 +562,30 @@ TEST_F(InstanceNetworkLayerTest, TheTintMultipliesTheImageAndColorsAnEntryWithou
 }
 
 /** Whether the draw is milled. */
+TEST_F(InstanceNetworkLayerTest, ASkinFitsATemplateThatHadNotComputedAtSetup)
+{
+    Kakshya::MeshSkin skin;
+    skin.inverse_bind.assign(1, glm::mat4(1.0F));
+    const std::vector<std::pair<uint32_t, float>> influences { { 0U, 1.0F } };
+    for (int v = 0; v < 4; ++v) {
+        skin.add_vertex(influences);
+    }
+
+    LogCapture::install();
+    LogCapture::clear();
+    make_pair(uncomputed_quad_template(), std::make_shared<const Kakshya::MeshSkin>(std::move(skin)));
+    EXPECT_FALSE(LogCapture::contains("the skin does not cover"));
+
+    network->get_slot(0).palette.front() = glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 0.6F, 0.0F));
+    network->process_batch(1);
+    buffer->set_layer_table(table);
+    set_up_rendering();
+    const auto pixels = draw();
+
+    EXPECT_EQ(left_of(pixels)[1], 0U);
+    EXPECT_EQ(right_of(pixels), (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
+}
+
 class InstanceNetworkSkinTest
     : public InstanceNetworkLayerTest,
       public ::testing::WithParamInterface<bool> {
