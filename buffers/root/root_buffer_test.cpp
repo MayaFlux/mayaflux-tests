@@ -361,6 +361,52 @@ TEST_F(RootBufferTest, DeferredRemoveThenAddLeavesTheChildInOnce)
     EXPECT_EQ(root->get_child_buffers(), (std::vector<std::shared_ptr<AudioBuffer>> { child }));
 }
 
+TEST_F(RootBufferTest, ARemoveMadeAfterThePassStillFollowsTheQueuedAdd)
+{
+    auto child = make_child();
+
+    make_busy();
+    root->add_child_buffer(child);
+    make_idle();
+    root->remove_child_buffer(child);
+    root->process_default();
+
+    EXPECT_EQ(root->get_num_children(), 0U);
+    EXPECT_FALSE(root->has_pending_operations());
+}
+
+TEST_F(RootBufferTest, AnAddMadeAfterThePassDoesNotOvertakeTheQueuedAdd)
+{
+    auto first = make_child();
+    auto second = make_child();
+
+    make_busy();
+    root->add_child_buffer(first);
+    make_idle();
+    root->add_child_buffer(second);
+    root->process_default();
+
+    EXPECT_EQ(root->get_child_buffers(), (std::vector<std::shared_ptr<AudioBuffer>> { first, second }));
+}
+
+TEST_F(RootBufferTest, AnAddMadeAfterAFullQueueIsKeptAndComesLast)
+{
+    std::vector<std::shared_ptr<AudioBuffer>> children;
+    for (size_t i = 0; i < ROOT_BUFFER_PENDING_CAPACITY + 1; ++i) {
+        children.push_back(make_child());
+    }
+
+    make_busy();
+    for (size_t i = 0; i < ROOT_BUFFER_PENDING_CAPACITY; ++i) {
+        root->add_child_buffer(children[i]);
+    }
+    make_idle();
+    root->add_child_buffer(children.back());
+    root->process_default();
+
+    EXPECT_EQ(root->get_child_buffers(), children);
+}
+
 TEST_F(RootBufferTest, AddMadeInsideTheDefaultProcessorTakesEffectOnTheNextPass)
 {
     auto host = std::make_shared<RootProbe>();

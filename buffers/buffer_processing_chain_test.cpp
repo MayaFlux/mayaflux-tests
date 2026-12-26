@@ -326,6 +326,56 @@ TEST_F(BufferProcessingChainTest, AddWhileTheProcessorIsMidProcessIsDeferredEven
     EXPECT_EQ(take(log), (std::vector<std::string> { "probe" }));
 }
 
+TEST_F(BufferProcessingChainTest, ARemoveMadeAfterThePassStillFollowsTheQueuedAdd)
+{
+    auto transient = make_probe(log, "transient");
+    auto host = make_probe(log, "host");
+    ASSERT_TRUE(chain->add_processor(host, buffer));
+    host->hook = [this, transient] { EXPECT_TRUE(chain->add_processor(transient, buffer)); };
+
+    chain->process(buffer);
+    host->hook = nullptr;
+    chain->remove_processor(transient, buffer);
+    take(log);
+    chain->process(buffer);
+
+    EXPECT_FALSE(attached(transient));
+    EXPECT_EQ(transient->attached, transient->detached);
+    EXPECT_EQ(take(log), (std::vector<std::string> { "host" }));
+}
+
+TEST_F(BufferProcessingChainTest, AnAddMadeAfterThePassDoesNotOvertakeTheQueuedAdd)
+{
+    auto queued = make_probe(log, "queued");
+    auto late = make_probe(log, "late");
+    auto host = make_probe(log, "host");
+    ASSERT_TRUE(chain->add_processor(host, buffer));
+    host->hook = [this, queued] { EXPECT_TRUE(chain->add_processor(queued, buffer)); };
+
+    chain->process(buffer);
+    host->hook = nullptr;
+    EXPECT_TRUE(chain->add_processor(late, buffer));
+    take(log);
+    chain->process(buffer);
+
+    EXPECT_EQ(take(log), (std::vector<std::string> { "host", "queued", "late" }));
+}
+
+TEST_F(BufferProcessingChainTest, ARemoveAnywhereMadeAfterThePassStillFollowsTheQueuedAdd)
+{
+    auto transient = make_probe(log, "transient");
+    auto host = make_probe(log, "host");
+    ASSERT_TRUE(chain->add_processor(host, buffer));
+    host->hook = [this, transient] { EXPECT_TRUE(chain->add_processor(transient, buffer)); };
+
+    chain->process(buffer);
+    host->hook = nullptr;
+    chain->remove_processor_anywhere(transient, buffer);
+    chain->process(buffer);
+
+    EXPECT_FALSE(attached(transient));
+}
+
 TEST_F(BufferProcessingChainTest, PendingQueueRejectsTheAddPastItsCapacityWithAReason)
 {
     auto host = make_probe(log, "host");
