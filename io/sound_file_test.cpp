@@ -3,6 +3,7 @@
 
 #include "file_contract_fixture.hpp"
 #include "ffmpeg/ffmpeg_fixture.hpp"
+#include "stalled_pipe.hpp"
 
 #include "MayaFlux/IO/Audio/SoundFileReader.hpp"
 #include "MayaFlux/IO/Audio/SoundFileWriter.hpp"
@@ -442,9 +443,10 @@ TEST_F(SoundFileFixture, DestructorFinalisesOpenFile)
         writer.write(std::span<const double>(samples), 800);
     }
 
-    IO::SoundFileReader reader;
-    ASSERT_TRUE(reader.open(path_of("scoped.wav"))) << reader.get_last_error();
-    EXPECT_EQ(reader.get_dimension_sizes()[0], 800U);
+    EXPECT_TRUE(eventually([this] {
+        IO::SoundFileReader reader;
+        return reader.open(path_of("scoped.wav")) && reader.get_dimension_sizes()[0] == 800U;
+    }));
 }
 
 TEST_F(SoundFileFixture, OpenWithZeroChannelsFails)
@@ -494,5 +496,171 @@ TEST_F(SoundFileFixture, MoreBlocksThanTheQueueHoldsArriveWholeAndInOrder)
         ASSERT_NEAR(samples[static_cast<size_t>(n) * k_block + k_block - 1], level(n), 1e-3) << "block " << n;
     }
 }
+
+// =========================================================================
+// SoundFileWriter: closing, reopening and failures found by the worker
+// =========================================================================
+
+TEST_F(SoundFileFixture, ClosingAWriterThatNeverOpenedAnswersAtOnce)
+{
+    IO::SoundFileWriter writer;
+
+    auto result = writer.close();
+
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    EXPECT_FALSE(result.get());
+}
+
+TEST_F(SoundFileFixture, AFailureFoundAfterOpenReturnedReachesTheCloseResult)
+{
+    IO::SoundFileWriter writer;
+    ASSERT_TRUE(writer.open(path_of("wrong.wav"), 1, 8000, AV_CODEC_ID_H264)) << writer.last_error();
+
+    EXPECT_FALSE(writer.close().get());
+    EXPECT_FALSE(writer.is_open());
+    EXPECT_FALSE(writer.last_error().empty());
+}
+
+TEST_F(SoundFileFixture, AWriterOpenedAgainAfterCloseStartsAnEmptyFile)
+{
+    const std::vector<double> samples(100, 0.25);
+    IO::SoundFileWriter writer;
+
+    ASSERT_TRUE(writer.open(path_of("first.wav"), 1, 8000, AV_CODEC_ID_NONE)) << writer.last_error();
+    writer.write(std::span<const double>(samples), 100);
+    ASSERT_TRUE(writer.close().get()) << writer.last_error();
+    writer.write(std::span<const double>(samples), 100);
+
+    ASSERT_TRUE(writer.open(path_of("second.wav"), 1, 8000, AV_CODEC_ID_NONE)) << writer.last_error();
+    writer.write(std::span<const double>(samples), 50);
+    ASSERT_TRUE(writer.close().get()) << writer.last_error();
+
+    const std::array<std::pair<std::string, size_t>, 2> written { { { "first.wav", 100 }, { "second.wav", 50 } } };
+    for (const auto& [name, frames] : written) {
+        IO::SoundFileReader reader;
+        ASSERT_TRUE(reader.open(path_of(name))) << reader.get_last_error();
+        auto data = reader.read_all();
+        ASSERT_EQ(data.size(), 1U) << name;
+        EXPECT_EQ(channel(data, 0).size(), frames) << name;
+    }
+}
+
+// =========================================================================
+// SoundFileWriter: a destination that takes nothing
+// =========================================================================
+
+#if !defined(_WIN32)
+
+TEST_F(SoundFileFixture, OpenReturnsBeforeTheDestinationOpensAndKeepsWhatWasWritten)
+{
+    constexpr uint32_t k_samples = 4800;
+
+    StalledPipe pipe(file("slow.wav"), std::chrono::milliseconds(1500));
+    ASSERT_TRUE(pipe.is_ready());
+    pipe.release_after(std::chrono::milliseconds(0));
+    IO::SoundFileWriter writer;
+
+    const auto started = std::chrono::steady_clock::now();
+    ASSERT_TRUE(writer.open(path_of("slow.wav"), 1, 48000, AV_CODEC_ID_NONE)) << writer.last_error();
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(500));
+    const std::vector<double> samples(k_samples, 0.25);
+    writer.write(std::span<const double>(samples), k_samples);
+
+    EXPECT_TRUE(writer.close().get()) << writer.last_error();
+    pipe.join();
+    EXPECT_TRUE(pipe.ended());
+    EXPECT_GE(pipe.bytes(), k_samples * sizeof(int16_t));
+}
+
+TEST_F(SoundFileFixture, DestroyingAStalledWriterReturnsAtOnceAndItsFileStillCompletes)
+{
+    constexpr uint32_t k_samples = 96000;
+
+    StalledPipe pipe(file("pipe.wav"));
+    ASSERT_TRUE(pipe.is_ready());
+    auto writer = std::make_unique<IO::SoundFileWriter>();
+    ASSERT_TRUE(writer->open(path_of("pipe.wav"), 1, 48000, AV_CODEC_ID_NONE)) << writer->last_error();
+    const std::vector<double> samples(k_samples, 0.25);
+    writer->write(std::span<const double>(samples), k_samples);
+
+    const auto started = std::chrono::steady_clock::now();
+    writer.reset();
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(1));
+
+    pipe.release_after(std::chrono::milliseconds(0));
+    pipe.join();
+    EXPECT_TRUE(pipe.ended());
+    EXPECT_GE(pipe.bytes(), k_samples * sizeof(int16_t));
+}
+
+TEST_F(SoundFileFixture, CloseOnAStalledWriterGivesAFutureThatCanBePolled)
+{
+    constexpr uint32_t k_samples = 96000;
+
+    StalledPipe pipe(file("polled.wav"));
+    ASSERT_TRUE(pipe.is_ready());
+    IO::SoundFileWriter writer;
+    ASSERT_TRUE(writer.open(path_of("polled.wav"), 1, 48000, AV_CODEC_ID_NONE)) << writer.last_error();
+    const std::vector<double> samples(k_samples, 0.25);
+    writer.write(std::span<const double>(samples), k_samples);
+
+    auto result = writer.close();
+    EXPECT_EQ(result.wait_for(std::chrono::milliseconds(200)), std::future_status::timeout);
+    EXPECT_TRUE(writer.is_open());
+
+    pipe.release_after(std::chrono::milliseconds(0));
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(30)), std::future_status::ready);
+    EXPECT_TRUE(result.get()) << writer.last_error();
+    EXPECT_FALSE(writer.is_open());
+}
+
+TEST_F(SoundFileFixture, ASecondFileIsWrittenWhileTheFirstIsStillStalled)
+{
+    constexpr uint32_t k_samples = 96000;
+
+    StalledPipe pipe(file("stuck.wav"));
+    ASSERT_TRUE(pipe.is_ready());
+    IO::SoundFileWriter writer;
+    const std::vector<double> samples(k_samples, 0.25);
+    ASSERT_TRUE(writer.open(path_of("stuck.wav"), 1, 48000, AV_CODEC_ID_NONE)) << writer.last_error();
+    writer.write(std::span<const double>(samples), k_samples);
+    auto first = writer.close();
+
+    ASSERT_TRUE(writer.open(path_of("free.wav"), 1, 48000, AV_CODEC_ID_NONE)) << writer.last_error();
+    writer.write(std::span<const double>(samples), 100);
+    EXPECT_TRUE(writer.close().get()) << writer.last_error();
+    EXPECT_EQ(first.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
+
+    pipe.release_after(std::chrono::milliseconds(0));
+    EXPECT_TRUE(first.get());
+    pipe.join();
+    EXPECT_GE(pipe.bytes(), k_samples * sizeof(int16_t));
+}
+
+TEST_F(SoundFileFixture, AWriterClosedWithAFullQueueStillFinishesItsFile)
+{
+    constexpr uint32_t k_chunk = 512;
+    constexpr size_t k_offered = 4500;
+    constexpr size_t k_sure_to_fit = 4000;
+
+    StalledPipe pipe(file("full.wav"));
+    ASSERT_TRUE(pipe.is_ready());
+    IO::SoundFileWriter writer;
+    ASSERT_TRUE(writer.open(path_of("full.wav"), 1, 48000, AV_CODEC_ID_NONE)) << writer.last_error();
+    const std::vector<double> samples(k_chunk, 0.25);
+    for (size_t i = 0; i < k_offered; ++i) {
+        writer.write(std::span<const double>(samples), k_chunk);
+    }
+
+    auto result = writer.close();
+    pipe.release_after(std::chrono::milliseconds(0));
+
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(30)), std::future_status::ready);
+    EXPECT_TRUE(result.get()) << writer.last_error();
+    pipe.join();
+    EXPECT_GE(pipe.bytes(), k_sure_to_fit * k_chunk * sizeof(int16_t));
+}
+
+#endif
 
 }

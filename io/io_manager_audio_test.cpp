@@ -3,6 +3,7 @@
 
 #include "../support/audio_container.hpp"
 #include "io_manager_fixture.hpp"
+#include "stalled_pipe.hpp"
 
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kakshya/Source/SoundFileContainer.hpp"
@@ -529,6 +530,28 @@ TEST_F(IOManagerAudioWriterTest, WriteDoesNotRegisterATrackedWriter)
 
     EXPECT_TRUE(manager->get_sound_writers().empty());
 }
+
+#if !defined(_WIN32)
+
+TEST_F(IOManagerAudioWriterTest, WriteReturnsWhileItsDestinationTakesNothing)
+{
+    constexpr size_t k_samples = 96000;
+    const auto container = make_audio_container(ramp(k_samples), k_rate);
+    StalledPipe pipe(root() / "stalled.wav");
+    ASSERT_TRUE(pipe.is_ready());
+    pipe.release_after(std::chrono::seconds(3));
+
+    const auto started = std::chrono::steady_clock::now();
+    manager->write(container, path_of("stalled.wav"));
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(2));
+
+    manager->wait_for_pending_saves();
+    pipe.join();
+    EXPECT_TRUE(pipe.ended());
+    EXPECT_GE(pipe.bytes(), k_samples * sizeof(int16_t));
+}
+
+#endif
 
 TEST_F(IOManagerAudioWriterTest, ManyWritesInFlightAllFinishOnWait)
 {
