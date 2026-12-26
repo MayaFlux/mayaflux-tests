@@ -3,10 +3,12 @@
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
+#include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/BufferProcessor.hpp"
 #include "MayaFlux/Buffers/Input/InputAudioBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootAudioBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootParallelAudioBuffer.hpp"
+#include "MayaFlux/Nodes/Conduit/Constant.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -88,6 +90,18 @@ namespace {
         void processing_function(const std::shared_ptr<Buffers::Buffer>&) override { ++runs; }
 
         int runs { 0 };
+    };
+
+    class HalveProcessor final : public Buffers::BufferProcessor {
+    public:
+        void processing_function(const std::shared_ptr<Buffers::Buffer>& buffer) override
+        {
+            if (auto audio = std::dynamic_pointer_cast<AudioBuffer>(buffer)) {
+                for (auto& sample : audio->get_data()) {
+                    sample *= 0.5;
+                }
+            }
+        }
     };
 
     class BufferManagerFixture : public ::testing::Test {
@@ -204,6 +218,100 @@ TEST_F(BufferManagerTest, ChildSamplesReachTheOutputThroughProcessChannel)
 
     const auto& output = manager->get_buffer_data(ProcessingToken::AUDIO_BACKEND, 0);
     EXPECT_TRUE(std::ranges::all_of(output, [](double sample) { return sample == 0.25; }));
+}
+
+TEST_F(BufferManagerTest, AProcessorAttachedBeforeTheBufferIsAddedRunsOncePerCycle)
+{
+    manager = make_manager(2, 0, 512);
+    const auto child = make_child(0.25);
+    const auto counter = std::make_shared<RunCounter>();
+    child->get_processing_chain()->add_processor(counter, child);
+
+    manager->add_buffer(child, ProcessingToken::AUDIO_BACKEND, 0);
+    manager->process_channel(ProcessingToken::AUDIO_BACKEND, 0, 512);
+    manager->process_channel(ProcessingToken::AUDIO_BACKEND, 0, 512);
+
+    EXPECT_EQ(counter->runs, 2);
+}
+
+TEST_F(BufferManagerTest, AGainAttachedBeforeTheBufferIsAddedIsAppliedOnce)
+{
+    manager = make_manager(2, 0, 512);
+    const auto child = make_child(0.8);
+    child->get_processing_chain()->add_processor(std::make_shared<HalveProcessor>(), child);
+
+    manager->add_buffer(child, ProcessingToken::AUDIO_BACKEND, 0);
+    manager->process_channel(ProcessingToken::AUDIO_BACKEND, 0, 512);
+
+    EXPECT_DOUBLE_EQ(manager->get_buffer_data(ProcessingToken::AUDIO_BACKEND, 0).front(), 0.4);
+}
+
+TEST_F(BufferManagerTest, AnEarlyProcessorRemovedFromTheBuffersOwnChainStopsRunning)
+{
+    manager = make_manager(2, 0, 512);
+    const auto child = make_child(0.25);
+    const auto counter = std::make_shared<RunCounter>();
+    child->get_processing_chain()->add_processor(counter, child);
+    manager->add_buffer(child, ProcessingToken::AUDIO_BACKEND, 0);
+
+    child->get_processing_chain()->remove_processor(counter, child);
+    manager->process_channel(ProcessingToken::AUDIO_BACKEND, 0, 512);
+
+    EXPECT_EQ(counter->runs, 0);
+}
+
+TEST_F(BufferManagerTest, AddingRemovingAndAddingABufferDoesNotStackItsProcessors)
+{
+    manager = make_manager(2, 0, 512);
+    const auto child = make_child(0.25);
+    const auto counter = std::make_shared<RunCounter>();
+    child->get_processing_chain()->add_processor(counter, child);
+
+    manager->add_buffer(child, ProcessingToken::AUDIO_BACKEND, 0);
+    manager->remove_buffer(child, ProcessingToken::AUDIO_BACKEND, 0);
+    manager->add_buffer(child, ProcessingToken::AUDIO_BACKEND, 0);
+    manager->process_channel(ProcessingToken::AUDIO_BACKEND, 0, 512);
+
+    EXPECT_EQ(counter->runs, 1);
+}
+
+TEST_F(BufferManagerTest, ABufferLeftWithoutAChainRunsTheChannelChainOnce)
+{
+    manager = make_manager(2, 0, 512);
+    const auto child = make_child(0.25);
+    child->set_processing_chain(nullptr, true);
+    manager->add_buffer(child, ProcessingToken::AUDIO_BACKEND, 0);
+    const auto counter = std::make_shared<RunCounter>();
+    child->get_processing_chain()->add_processor(counter, child);
+
+    manager->process_channel(ProcessingToken::AUDIO_BACKEND, 0, 512);
+
+    EXPECT_EQ(counter->runs, 1);
+}
+
+TEST_F(BufferManagerTest, AGainAfterAConnectedNodeIsNotWipedByASecondRunOfTheNode)
+{
+    manager = make_manager(2, 0, 512);
+    const auto child = std::make_shared<AudioBuffer>(0, 512);
+    manager->add_buffer(child, ProcessingToken::AUDIO_BACKEND, 0);
+
+    manager->connect_node_to_buffer(std::make_shared<Nodes::Constant>(0.8), child, 1.0F, true);
+    child->get_processing_chain()->add_processor(std::make_shared<HalveProcessor>(), child);
+    manager->process_channel(ProcessingToken::AUDIO_BACKEND, 0, 512);
+
+    EXPECT_NEAR(manager->get_buffer_data(ProcessingToken::AUDIO_BACKEND, 0).front(), 0.4, 1e-6);
+}
+
+TEST_F(BufferManagerTest, ANodeConnectedBeforeTheBufferIsAddedContributesOnce)
+{
+    manager = make_manager(2, 0, 512);
+    const auto child = std::make_shared<AudioBuffer>(0, 512);
+
+    manager->connect_node_to_buffer(std::make_shared<Nodes::Constant>(0.25), child, 1.0F, false);
+    manager->add_buffer(child, ProcessingToken::AUDIO_BACKEND, 0);
+    manager->process_channel(ProcessingToken::AUDIO_BACKEND, 0, 512);
+
+    EXPECT_NEAR(manager->get_buffer_data(ProcessingToken::AUDIO_BACKEND, 0).front(), 0.25, 1e-6);
 }
 
 TEST_F(BufferManagerTest, ProcessTokenProcessesEveryChannelOfTheToken)
