@@ -127,6 +127,15 @@ namespace {
         EXPECT_EQ(run_many(5), frames({ 0, 1, 2, 3, 0 }));
     }
 
+    TEST_F(FrameSeekProcessorTest, LoopingTurnedOnAfterAttachWraps)
+    {
+        start();
+        stream->set_looping(true);
+        seek->set_time_map(step_from(0.5));
+
+        EXPECT_EQ(run_many(5), frames({ 0, 1, 2, 3, 0 }));
+    }
+
     TEST_F(FrameSeekProcessorTest, ALoopRegionBoundsTheWrap)
     {
         stream->set_looping(true);

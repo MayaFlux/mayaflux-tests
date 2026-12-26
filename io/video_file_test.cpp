@@ -14,6 +14,10 @@
 #include "MayaFlux/IO/CodecContext/FFmpegMuxContext.hpp"
 #include "MayaFlux/IO/CodecContext/VideoEncodeContext.hpp"
 
+extern "C" {
+#include <libavcodec/avcodec.h>
+}
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -556,6 +560,210 @@ TEST_F(VideoFileFixture, ShortClipLoadsEveryFrameWithoutDecodeThread)
     EXPECT_TRUE(video->get_frame_pixels(6).empty());
 
     reader.close();
+}
+
+// =========================================================================
+// VideoFileReader: playback through a ring smaller than the film
+// =========================================================================
+
+namespace {
+
+    /**
+     * @brief Flat frames of shade 7f. An H.264 clip from this writer reads one
+     *        frame short, its last packet having no duration, so write one more.
+     */
+    bool write_shaded_clip(const std::filesystem::path& path, AVCodecID codec,
+        uint32_t width, uint32_t height, uint32_t frames, double fps)
+    {
+        IO::FFmpegMuxContext mux;
+        IO::VideoEncodeContext enc;
+        if (!mux.open(path.string(), "mp4")
+            || !enc.open(mux, width, height, fps, AV_PIX_FMT_RGBA, codec)
+            || !mux.write_header()) {
+            return false;
+        }
+        std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4U);
+        for (uint32_t f = 0; f < frames; ++f) {
+            std::fill(pixels.begin(), pixels.end(), static_cast<uint8_t>(f * 7U));
+            if (!enc.encode_frame(pixels.data(), pixels.size(), width, height, mux)) {
+                return false;
+            }
+        }
+        if (!enc.drain(mux)) {
+            return false;
+        }
+        enc.close();
+        mux.close();
+        return true;
+    }
+
+    class VideoRingPlaybackFixture : public VideoFileFixture,
+                                     public ::testing::WithParamInterface<AVCodecID> {
+    protected:
+        static constexpr uint64_t k_total = 36;
+        static constexpr uint32_t k_ring = 8;
+
+        void SetUp() override
+        {
+            VideoFileFixture::SetUp();
+            if (!avcodec_find_encoder(GetParam())) {
+                GTEST_SKIP() << "no encoder for " << avcodec_get_name(GetParam());
+            }
+            const uint32_t written = GetParam() == AV_CODEC_ID_H264 ? k_total + 1 : k_total;
+            ASSERT_TRUE(write_shaded_clip(file("ring.mp4"), GetParam(), k_width, k_height, written, k_fps));
+
+            IO::VideoFileReader whole;
+            whole.set_ring_capacity(64);
+            ASSERT_TRUE(whole.open(path_of("ring.mp4"))) << whole.get_last_error();
+            const auto all = loaded(whole);
+            ASSERT_NE(all, nullptr);
+            for (uint64_t f = 0; f < k_total; ++f) {
+                ASSERT_FALSE(all->get_frame_pixels(f).empty()) << "reference frame " << f;
+                shade[f] = first_byte(all->get_frame_pixels(f));
+                if (f > 0) {
+                    ASSERT_GT(shade[f], shade[f - 1]) << "reference frames are not distinct";
+                }
+            }
+
+            reader.set_ring_capacity(k_ring);
+            reader.set_decode_batch_size(3);
+            ASSERT_TRUE(reader.open(path_of("ring.mp4"))) << reader.get_last_error();
+            video = loaded(reader);
+            ASSERT_NE(video, nullptr);
+        }
+
+        static std::shared_ptr<Kakshya::VideoFileContainer> loaded(IO::VideoFileReader& from)
+        {
+            auto container = from.create_container();
+            if (!from.load_into_container(container)) {
+                return nullptr;
+            }
+            return std::dynamic_pointer_cast<Kakshya::VideoFileContainer>(container);
+        }
+
+        [[nodiscard]] testing::AssertionResult holds(uint64_t frame) const
+        {
+            if (!wait_until([&] { return video->is_frame_available(frame); }, std::chrono::seconds(2))) {
+                return testing::AssertionFailure() << "frame " << frame << " never arrived";
+            }
+            const auto got = first_byte(video->get_frame_pixels(frame));
+            if (got != shade[frame]) {
+                return testing::AssertionFailure() << "frame " << frame << " holds shade "
+                                                   << static_cast<int>(got) << ", not "
+                                                   << static_cast<int>(shade[frame]);
+            }
+            return testing::AssertionSuccess();
+        }
+
+        [[nodiscard]] testing::AssertionResult plays(uint64_t first, uint64_t last) const
+        {
+            for (uint64_t f = first; f <= last; ++f) {
+                video->update_read_position_for_channel(0, f);
+                if (auto result = holds(f); !result) {
+                    return result;
+                }
+            }
+            return testing::AssertionSuccess();
+        }
+
+        void loop_between(uint64_t start, uint64_t end)
+        {
+            video->set_loop_region(Kakshya::Region(
+                std::vector<uint64_t> { start, 0, 0, 0 },
+                std::vector<uint64_t> { end, k_height - 1, k_width - 1, 3 }));
+            video->set_looping(true);
+        }
+
+        std::array<uint8_t, k_total> shade {};
+        std::shared_ptr<Kakshya::VideoFileContainer> video;
+        IO::VideoFileReader reader;
+    };
+
+}
+
+INSTANTIATE_TEST_SUITE_P(Codecs, VideoRingPlaybackFixture,
+    ::testing::Values(AV_CODEC_ID_MPEG4, AV_CODEC_ID_H264),
+    [](const ::testing::TestParamInfo<AVCodecID>& info) {
+        return std::string(avcodec_get_name(info.param));
+    });
+
+TEST_P(VideoRingPlaybackFixture, EveryFrameArrivesInOrderAndUnshifted)
+{
+    EXPECT_TRUE(plays(0, k_total - 1));
+}
+
+TEST_P(VideoRingPlaybackFixture, AForwardJumpGetsTheFrameItAsksFor)
+{
+    video->update_read_position_for_channel(0, 25);
+
+    EXPECT_TRUE(holds(25));
+    EXPECT_TRUE(plays(26, k_total - 1));
+}
+
+TEST_P(VideoRingPlaybackFixture, TheLastFrameStaysAfterAFilmThatDoesNotLoopEnds)
+{
+    ASSERT_TRUE(plays(0, k_total - 1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    EXPECT_TRUE(holds(k_total - 1));
+    EXPECT_TRUE(video->get_frame_pixels(0).empty()) << "a film that does not loop started over";
+}
+
+TEST_P(VideoRingPlaybackFixture, PlaybackContinuesInOrderAfterASeek)
+{
+    ASSERT_TRUE(reader.seek({ 10 })) << reader.get_last_error();
+
+    EXPECT_TRUE(plays(10, k_total - 1));
+}
+
+TEST_P(VideoRingPlaybackFixture, LoopingTurnedOnAfterLoadKeepsDeliveringPassAfterPass)
+{
+    video->set_looping(true);
+
+    for (int pass = 0; pass < 3; ++pass) {
+        ASSERT_TRUE(plays(0, k_total - 1)) << "pass " << pass;
+    }
+}
+
+TEST_P(VideoRingPlaybackFixture, TheNextPassStartsArrivingBeforeTheReaderWraps)
+{
+    video->set_looping(true);
+    ASSERT_TRUE(plays(0, k_total - 1));
+
+    for (uint64_t f = 0; f < 3; ++f) {
+        EXPECT_TRUE(holds(f)) << "start of the next pass";
+    }
+    EXPECT_TRUE(holds(k_total - 1)) << "the frame being shown was overwritten";
+}
+
+TEST_P(VideoRingPlaybackFixture, ALoopRegionSetAfterLoadDeliversItsOwnFrames)
+{
+    loop_between(10, 25);
+
+    ASSERT_TRUE(plays(0, 25));
+    for (int pass = 0; pass < 2; ++pass) {
+        ASSERT_TRUE(plays(10, 25)) << "pass " << pass;
+    }
+}
+
+TEST_P(VideoRingPlaybackFixture, ALoopShorterThanTheRingStaysReady)
+{
+    loop_between(14, 16);
+    ASSERT_TRUE(plays(0, 16));
+
+    for (int pass = 0; pass < 6; ++pass) {
+        ASSERT_TRUE(plays(14, 16)) << "pass " << pass;
+    }
+}
+
+TEST_P(VideoRingPlaybackFixture, LoopingTurnedOnAtTheEndStartsOver)
+{
+    ASSERT_TRUE(plays(0, k_total - 1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    video->set_looping(true);
+
+    EXPECT_TRUE(plays(0, k_ring));
 }
 
 // =========================================================================
