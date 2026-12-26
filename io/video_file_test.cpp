@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <future>
 #include <numbers>
 #include <thread>
 
@@ -709,6 +710,109 @@ TEST_F(VideoFileFixture, MoreFramesThanTheQueueHoldsAllArriveInOrder)
     for (uint32_t f = 0; f < k_total; ++f) {
         ASSERT_NEAR(static_cast<double>(first_byte(video->get_frame_pixels(f))), level(f), 10.0) << "frame " << f;
     }
+}
+
+// =========================================================================
+// VideoFileWriter: closing and reopening
+// =========================================================================
+
+namespace {
+
+    bool answers_at_once(std::future<bool>& result)
+    {
+        return result.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    }
+
+    uint64_t frames_in(const std::string& path)
+    {
+        IO::VideoFileReader reader;
+        return reader.open(path) ? reader.get_dimension_sizes()[0] : 0U;
+    }
+
+}
+
+TEST_F(VideoFileFixture, ClosingAWriterThatNeverOpenedAnswersAtOnce)
+{
+    IO::VideoFileWriter writer;
+
+    auto result = writer.close();
+
+    ASSERT_TRUE(answers_at_once(result));
+    EXPECT_FALSE(result.get());
+}
+
+TEST_F(VideoFileFixture, ClosingAfterAFailedOpenAnswersAtOnce)
+{
+    IO::VideoFileWriter writer;
+    ASSERT_FALSE(writer.open(path_of("no_such_dir_xyz/out.mp4"), k_width, k_height, k_fps,
+        AV_PIX_FMT_RGBA, AV_CODEC_ID_MPEG4));
+
+    auto result = writer.close();
+
+    ASSERT_TRUE(answers_at_once(result));
+    EXPECT_FALSE(result.get());
+}
+
+TEST_F(VideoFileFixture, ASecondCloseAnswersFalseAndLeavesTheFirstResult)
+{
+    IO::VideoFileWriter writer;
+    ASSERT_TRUE(writer.open(path_of("again.mp4"), k_width, k_height, k_fps, AV_PIX_FMT_RGBA, AV_CODEC_ID_MPEG4))
+        << writer.last_error();
+
+    auto first = writer.close();
+    auto second = writer.close();
+
+    ASSERT_TRUE(answers_at_once(second));
+    EXPECT_FALSE(second.get());
+    EXPECT_TRUE(first.get()) << writer.last_error();
+
+    auto third = writer.stop_recording();
+    ASSERT_TRUE(answers_at_once(third));
+    EXPECT_FALSE(third.get());
+}
+
+TEST_F(VideoFileFixture, AReopenedWriterTakesNothingFromTheFileBeforeIt)
+{
+    const std::vector<uint8_t> pixels(static_cast<size_t>(k_width) * k_height * 4U, 60);
+    IO::VideoFileWriter writer;
+
+    ASSERT_TRUE(writer.open(path_of("first.mp4"), k_width, k_height, k_fps, AV_PIX_FMT_RGBA, AV_CODEC_ID_MPEG4))
+        << writer.last_error();
+    for (int i = 0; i < 3; ++i) {
+        writer.write(pixels.data(), pixels.size());
+    }
+    ASSERT_TRUE(writer.close().get()) << writer.last_error();
+    writer.write(pixels.data(), pixels.size());
+
+    ASSERT_TRUE(writer.open(path_of("second.mp4"), k_width, k_height, k_fps, AV_PIX_FMT_RGBA, AV_CODEC_ID_MPEG4))
+        << writer.last_error();
+    for (int i = 0; i < 5; ++i) {
+        writer.write(pixels.data(), pixels.size());
+    }
+    ASSERT_TRUE(writer.close().get()) << writer.last_error();
+
+    EXPECT_EQ(frames_in(path_of("first.mp4")), 3U);
+    EXPECT_EQ(frames_in(path_of("second.mp4")), 5U);
+}
+
+TEST_F(VideoFileFixture, CloseFinishesWhenTheQueueIsFull)
+{
+    constexpr uint32_t k_flood = 3000;
+    const std::vector<uint8_t> pixels(static_cast<size_t>(k_width) * k_height * 4U, 60);
+    IO::VideoFileWriter writer;
+    ASSERT_TRUE(writer.open(path_of("flood.mp4"), k_width, k_height, k_fps, AV_PIX_FMT_RGBA, AV_CODEC_ID_MPEG4))
+        << writer.last_error();
+    for (uint32_t f = 0; f < k_flood; ++f) {
+        writer.write(pixels.data(), pixels.size());
+    }
+
+    auto result = writer.close();
+
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(60)), std::future_status::ready);
+    EXPECT_TRUE(result.get()) << writer.last_error();
+    const auto kept = frames_in(path_of("flood.mp4"));
+    EXPECT_GE(kept, 1U);
+    EXPECT_LE(kept, k_flood);
 }
 
 }

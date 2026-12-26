@@ -1041,6 +1041,125 @@ MAYAFLUX_TEST_WITH(TEST_P, BackendWindowCaptureTest, RecordingHoldsEveryFramePre
 INSTANTIATE_TEST_SUITE_P(CommonScreens, BackendWindowCaptureTest, ::testing::ValuesIn(k_capture_sizes),
     [](const ::testing::TestParamInfo<CaptureSize>& info) { return std::string(info.param.name); });
 
+TEST_F(BackendWindowHandlerTest, AnObserverThatFallsBehindStillSeesFramesInPresentationOrder)
+{
+    constexpr int k_presented = 48;
+    auto window = capturing_window();
+    ASSERT_NE(window, nullptr);
+    auto* display = service();
+    ASSERT_NE(display, nullptr);
+
+    struct Levels {
+        std::array<std::atomic<uint32_t>, k_presented> seen {};
+        std::atomic<uint32_t> count { 0 };
+    };
+    auto levels = std::make_shared<Levels>();
+    ASSERT_NE(display->register_frame_observer(window,
+                  [levels](const std::shared_ptr<std::vector<uint8_t>>& frame, uint32_t, uint32_t, uint32_t) {
+                      const uint32_t at = levels->count.load();
+                      if (at < levels->seen.size() && frame && !frame->empty()) {
+                          levels->seen[at].store(frame->front());
+                          levels->count.store(at + 1);
+                      }
+                      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                  }),
+        0U);
+
+    for (int i = 0; i < k_presented; ++i) {
+        const float level = static_cast<float>(i + 1) / static_cast<float>(k_presented + 1);
+        ASSERT_TRUE(present_external_frame(window, { level, level, level, 1.0F }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+    const uint32_t delivered = levels->count.load();
+    ASSERT_GE(delivered, 3U);
+    for (uint32_t i = 1; i < delivered; ++i) {
+        ASSERT_GT(levels->seen[i].load(), levels->seen[i - 1].load()) << "delivery " << i;
+    }
+}
+
+TEST_F(BackendWindowHandlerTest, AHeldFrameKeepsItsPixelsWhileLaterFramesArrive)
+{
+    auto window = capturing_window();
+    ASSERT_NE(window, nullptr);
+    auto* display = service();
+    ASSERT_NE(display, nullptr);
+    auto log = std::make_shared<FrameLog>();
+    ASSERT_NE(display->register_frame_observer(window,
+                  [log](const std::shared_ptr<std::vector<uint8_t>>&, uint32_t, uint32_t, uint32_t) { ++log->count; }),
+        0U);
+    ASSERT_TRUE(present_until(window, [log] { return log->count.load() > 0; }));
+
+    const auto held = display->get_last_frame(window);
+    ASSERT_NE(held, nullptr);
+    const std::vector<uint8_t> before = *held;
+
+    for (int i = 0; i < 24; ++i) {
+        const float level = i % 2 == 0 ? 0.0F : 0.5F;
+        ASSERT_TRUE(present_external_frame(window, { level, 0.0F, level, 1.0F }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_TRUE(settle_until([&] { return log->count.load() > 12; }));
+
+    EXPECT_EQ(*held, before);
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, BackendWindowHandlerTest, ARecordingHoldsOneFrameForEachFramePresentedHoweverSlowly, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::display, ::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_present, ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+{
+    constexpr int k_slow_frames = 12;
+    ScopedWorkingDir files;
+    const auto path = (std::filesystem::current_path() / "slow.mp4").string();
+    auto window = capturing_window();
+    ASSERT_NE(window, nullptr);
+
+    IO::VideoFileWriter writer;
+    ASSERT_TRUE(writer.record(window, path, 60.0, AV_CODEC_ID_MPEG4)) << writer.last_error();
+    for (int i = 0; i < k_slow_frames; ++i) {
+        ASSERT_TRUE(present_external_frame(window, k_sequence[i % k_sequence.size()]));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    ASSERT_TRUE(writer.stop_recording().get()) << writer.last_error();
+
+    IO::VideoFileReader reader;
+    ASSERT_TRUE(reader.open(path)) << reader.get_last_error();
+    EXPECT_EQ(reader.get_dimension_sizes()[0], static_cast<uint64_t>(k_slow_frames));
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, BackendWindowHandlerTest, AWriterRecordsAgainAndTakesNoFrameAfterItStops, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::display, ::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_present, ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+{
+    ScopedWorkingDir files;
+    auto window = capturing_window();
+    ASSERT_NE(window, nullptr);
+    auto* display = service();
+    ASSERT_NE(display, nullptr);
+    IO::VideoFileWriter writer;
+
+    for (int take = 0; take < 3; ++take) {
+        const auto path = (std::filesystem::current_path() / ("take" + std::to_string(take) + ".mp4")).string();
+        auto log = std::make_shared<FrameLog>();
+        ASSERT_TRUE(present_external_frame(window, { 1.0F, 1.0F, 1.0F, 1.0F }));
+        ASSERT_TRUE(writer.record(window, path, 60.0, AV_CODEC_ID_MPEG4)) << "take " << take << ": " << writer.last_error();
+        ASSERT_NE(display->register_frame_observer(window,
+                      [log](const std::shared_ptr<std::vector<uint8_t>>&, uint32_t, uint32_t, uint32_t) { ++log->count; }),
+            0U);
+        ASSERT_TRUE(present_until(window, [log] { return log->count.load() >= 6; }));
+
+        for (int i = 0; i < 3; ++i) {
+            ASSERT_TRUE(present_external_frame(window, { 0.0F, 1.0F, 0.0F, 1.0F }));
+        }
+
+        EXPECT_TRUE(writer.stop_recording().get()) << "take " << take << ": " << writer.last_error();
+        const uint32_t at_stop = log->count.load();
+        ASSERT_TRUE(present_until(window, [log, at_stop] { return log->count.load() > at_stop + 3; }));
+        EXPECT_FALSE(writer.is_recording());
+        EXPECT_FALSE(writer.is_open());
+
+        IO::VideoFileReader reader;
+        EXPECT_TRUE(reader.open(path)) << "take " << take << ": " << reader.get_last_error();
+    }
+}
+
 TEST_F(BackendWindowHandlerTest, CaptureDisabledNeverProducesAFrame)
 {
     auto window = capturing_window(false);
