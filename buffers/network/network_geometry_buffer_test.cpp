@@ -3,6 +3,7 @@
 
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Nodes/Network/Operators/FieldOperator.hpp"
+#include "MayaFlux/Nodes/Network/Operators/PathOperator.hpp"
 #include "MayaFlux/Nodes/Network/PointCloudNetwork.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
@@ -12,6 +13,7 @@ namespace {
 
     using Buffers::NetworkGeometryBuffer;
     using Nodes::Network::ParticleNetwork;
+    using Nodes::Network::PathOperator;
     using Nodes::Network::PhysicsOperator;
     using Nodes::Network::PointCloudNetwork;
     using Portal::Graphics::PolygonMode;
@@ -171,6 +173,69 @@ namespace {
         EXPECT_TRUE(buffer->has_state("hash_cluster_id"));
         EXPECT_EQ(buffer->get_state_bytes("hash_cluster_id"), 48 * sizeof(uint32_t));
         EXPECT_EQ(read_state<uint32_t>("hash_cluster_id"), std::vector<uint32_t>(48, 0U));
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NetworkBufferDeviceTest, ClusterIdsAreUploadedAgainWhenThePathsChange, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        std::vector<Kakshya::LineVertex> line(4);
+        for (size_t i = 0; i < line.size(); ++i) {
+            line[i].position = { static_cast<float>(i) * 0.25F, 0.0F, 0.0F };
+        }
+        auto cloud = std::make_shared<PointCloudNetwork>(
+            line.size(), glm::vec3(-1.0F), glm::vec3(1.0F), Kinesis::SpatialDistribution::RANDOM_VOLUME);
+        cloud->initialize();
+        auto* paths = cloud->create_operator<PathOperator>();
+        paths->add_path(line, Kinesis::InterpolationMode::LINEAR);
+        attach(cloud);
+        ASSERT_TRUE(buffer->ensure_cluster_ids());
+        const auto before = paths->build_cluster_ids();
+        ASSERT_EQ(buffer->get_state_bytes("hash_cluster_id"), before.size() * sizeof(uint32_t));
+
+        paths->add_path(line, Kinesis::InterpolationMode::LINEAR);
+        ASSERT_TRUE(buffer->ensure_cluster_ids());
+
+        const auto after = paths->build_cluster_ids();
+        ASSERT_GT(after.size(), before.size());
+        EXPECT_NE(after.back(), before.back());
+        ASSERT_GE(buffer->get_state_bytes("hash_cluster_id"), after.size() * sizeof(uint32_t));
+
+        auto held = read_state<uint32_t>("hash_cluster_id");
+        held.resize(after.size());
+        EXPECT_EQ(held, after);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NetworkBufferDeviceTest, ClusterIdsThatHaveNotChangedAreNotUploadedAgain, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        auto cloud = std::make_shared<PointCloudNetwork>(
+            8, glm::vec3(-1.0F), glm::vec3(1.0F), Kinesis::SpatialDistribution::RANDOM_VOLUME);
+        cloud->initialize();
+        auto* paths = cloud->create_operator<PathOperator>();
+        attach(cloud);
+        ASSERT_TRUE(buffer->ensure_cluster_ids());
+        const size_t entries = buffer->get_state_bytes("hash_cluster_id") / sizeof(uint32_t);
+        write_state("hash_cluster_id", std::vector<uint32_t>(entries, 5U));
+        const size_t before = paths->get_vertex_count();
+
+        std::vector<Kakshya::LineVertex> shorter(5);
+        for (size_t i = 0; i < shorter.size(); ++i) {
+            shorter[i].position = { static_cast<float>(i) * 0.1F, 0.0F, 0.0F };
+        }
+        paths->initialize(shorter);
+        ASSERT_LT(paths->get_vertex_count(), before);
+        ASSERT_TRUE(buffer->ensure_cluster_ids());
+
+        EXPECT_EQ(read_state<uint32_t>("hash_cluster_id"), std::vector<uint32_t>(entries, 5U));
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NetworkBufferDeviceTest, ClusterIdsAnotherCallerFilledAreLeftAlone, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        attach(physics_particles(16));
+        ASSERT_TRUE(buffer->declare_state("hash_cluster_id", 16, sizeof(uint32_t), false));
+        write_state("hash_cluster_id", std::vector<uint32_t>(16, 7U));
+
+        EXPECT_TRUE(buffer->ensure_cluster_ids());
+
+        EXPECT_EQ(read_state<uint32_t>("hash_cluster_id"), std::vector<uint32_t>(16, 7U));
     }
 
     MAYAFLUX_TEST_WITH(TEST_F, NetworkBufferDeviceTest, EnsureClusterIdsIsIdempotent, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
