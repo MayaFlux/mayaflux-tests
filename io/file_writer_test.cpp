@@ -41,6 +41,44 @@ namespace {
         EXPECT_EQ(std::filesystem::path(IO::resolve_write_path(path.string())), path);
     }
 
+    class ProjectRootScope {
+    public:
+        explicit ProjectRootScope(const std::filesystem::path& root)
+            : m_previous(Config::project_root())
+        {
+            Config::set_project_root(root.string());
+        }
+
+        ProjectRootScope(const ProjectRootScope&) = delete;
+        ProjectRootScope& operator=(const ProjectRootScope&) = delete;
+        ProjectRootScope(ProjectRootScope&&) = delete;
+        ProjectRootScope& operator=(ProjectRootScope&&) = delete;
+
+        ~ProjectRootScope() { Config::set_project_root(m_previous); }
+
+    private:
+        std::string m_previous;
+    };
+
+    TEST_F(FileContractFixture, AProjectRootTheUserSetIsKeptBeforeItExists)
+    {
+        const auto project = root() / "not" / "made" / "yet";
+        const ProjectRootScope scope(project);
+
+        EXPECT_EQ(std::filesystem::path(IO::resolve_write_path("takes/probe.mp4")),
+            project / "takes" / "probe.mp4");
+    }
+
+    TEST_F(FileContractFixture, ARelativePathUnderAnExistingProjectRootStaysUnderIt)
+    {
+        const auto project = root() / "project";
+        std::filesystem::create_directories(project);
+        const ProjectRootScope scope(project);
+
+        EXPECT_EQ(std::filesystem::path(IO::resolve_write_path("takes/probe.mp4")),
+            project / "takes" / "probe.mp4");
+    }
+
     struct SequenceCase {
         const char* pattern;
         uint64_t frame;
