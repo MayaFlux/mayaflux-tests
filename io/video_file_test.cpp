@@ -3,6 +3,7 @@
 
 #include "ffmpeg/ffmpeg_fixture.hpp"
 #include "file_contract_fixture.hpp"
+#include "stalled_pipe.hpp"
 
 #include "MayaFlux/IO/Video/VideoFileReader.hpp"
 #include "MayaFlux/IO/Video/VideoFileWriter.hpp"
@@ -380,9 +381,10 @@ TEST_F(VideoFileFixture, DestructorFinalisesOpenFile)
             writer.write(pixels.data(), pixels.size());
     }
 
-    IO::VideoFileReader reader;
-    ASSERT_TRUE(reader.open(path_of("scoped.mp4"))) << reader.get_last_error();
-    EXPECT_EQ(reader.get_dimension_sizes()[0], k_frames);
+    EXPECT_TRUE(eventually([this] {
+        IO::VideoFileReader reader;
+        return reader.open(path_of("scoped.mp4")) && reader.get_dimension_sizes()[0] == k_frames;
+    }));
 }
 
 // =========================================================================
@@ -814,5 +816,64 @@ TEST_F(VideoFileFixture, CloseFinishesWhenTheQueueIsFull)
     EXPECT_GE(kept, 1U);
     EXPECT_LE(kept, k_flood);
 }
+
+// =========================================================================
+// VideoFileWriter: a destination that takes nothing
+// =========================================================================
+
+#if !defined(_WIN32)
+
+TEST_F(VideoFileFixture, OpenReturnsBeforeTheDestinationOpens)
+{
+    StalledPipe pipe(file("slow.mkv"), std::chrono::milliseconds(1500));
+    ASSERT_TRUE(pipe.is_ready());
+    pipe.release_after(std::chrono::milliseconds(0));
+    IO::VideoFileWriter writer;
+
+    const auto started = std::chrono::steady_clock::now();
+    ASSERT_TRUE(writer.open(path_of("slow.mkv"), k_width, k_height, k_fps, AV_PIX_FMT_RGBA, AV_CODEC_ID_MPEG4))
+        << writer.last_error();
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(500));
+    const std::vector<uint8_t> pixels(static_cast<size_t>(k_width) * k_height * 4U, 60);
+    writer.write(pixels.data(), pixels.size());
+
+    EXPECT_TRUE(writer.close().get()) << writer.last_error();
+    pipe.join();
+    EXPECT_TRUE(pipe.ended());
+    EXPECT_GT(pipe.bytes(), 0U);
+}
+
+TEST_F(VideoFileFixture, DestroyingAStalledWriterReturnsAtOnceAndItsFileStillCompletes)
+{
+    constexpr uint32_t k_wide = 320;
+    constexpr uint32_t k_high = 240;
+    constexpr uint32_t k_noise_frames = 150;
+
+    StalledPipe pipe(file("pipe.mkv"));
+    ASSERT_TRUE(pipe.is_ready());
+    auto writer = std::make_unique<IO::VideoFileWriter>();
+    ASSERT_TRUE(writer->open(path_of("pipe.mkv"), k_wide, k_high, k_fps, AV_PIX_FMT_RGBA, AV_CODEC_ID_MPEG4))
+        << writer->last_error();
+    std::vector<uint8_t> pixels(static_cast<size_t>(k_wide) * k_high * 4U);
+    uint32_t state = 1U;
+    for (uint32_t f = 0; f < k_noise_frames; ++f) {
+        for (auto& value : pixels) {
+            state = state * 1664525U + 1013904223U;
+            value = static_cast<uint8_t>(state >> 24U);
+        }
+        writer->write(pixels.data(), pixels.size());
+    }
+
+    const auto started = std::chrono::steady_clock::now();
+    writer.reset();
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(1));
+
+    pipe.release_after(std::chrono::milliseconds(0));
+    pipe.join();
+    EXPECT_TRUE(pipe.ended());
+    EXPECT_GT(pipe.bytes(), size_t { 1 } << 16U) << "the file never filled the pipe";
+}
+
+#endif
 
 }
