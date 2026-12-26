@@ -606,8 +606,8 @@ namespace {
         void SetUp() override
         {
             VideoFileFixture::SetUp();
-            if (!avcodec_find_encoder(GetParam())) {
-                GTEST_SKIP() << "no encoder for " << avcodec_get_name(GetParam());
+            if (GetParam() == AV_CODEC_ID_H264 && !avcodec_find_encoder_by_name("libx264")) {
+                GTEST_SKIP() << "other H.264 encoders do not keep the shades apart, or cannot open";
             }
             const uint32_t written = GetParam() == AV_CODEC_ID_H264 ? k_total + 1 : k_total;
             ASSERT_TRUE(write_shaded_clip(file("ring.mp4"), GetParam(), k_width, k_height, written, k_fps));
