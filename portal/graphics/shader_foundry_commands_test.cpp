@@ -602,6 +602,17 @@ namespace {
         EXPECT_TRUE(*released);
     }
 
+    TEST_F(ShaderFoundryDeviceTest, ReleaseAfterShutdownIsDroppedUnrunAndNotKept)
+    {
+        shader_foundry_commands_foundry().shutdown();
+
+        auto released = std::make_shared<bool>(false);
+        shader_foundry_commands_foundry().release_after_submit([released] { *released = true; });
+
+        EXPECT_FALSE(*released);
+        EXPECT_EQ(released.use_count(), 1);
+    }
+
     TEST_F(ShaderFoundryDeviceTest, ReleaseAfterSubmitLeavesOpenDeferredBatchUntouched)
     {
         backend()->wait_idle();
