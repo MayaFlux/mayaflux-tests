@@ -222,7 +222,7 @@ TEST_F(TasksTest, TemporalActivationNode)
 {
     EXPECT_NE(node_graph_manager, nullptr);
 
-    Kriya::TemporalActivation time_action(*scheduler, *node_graph_manager, *buffer_manager);
+    Kriya::TemporalActivation time_action(scheduler, *node_graph_manager, *buffer_manager);
     auto sine = std::make_shared<Nodes::Generator::Sine>(440.0F, 0.5F);
 
     time_action.activate_node(sine, 0.009, Nodes::ProcessingToken::AUDIO_RATE, { 0 });
@@ -244,7 +244,7 @@ TEST_F(TasksTest, TemporalActivationNode)
 
 TEST_F(TasksTest, TemporalActivationBuffer)
 {
-    Kriya::TemporalActivation time_action(*scheduler, *node_graph_manager, *buffer_manager);
+    Kriya::TemporalActivation time_action(scheduler, *node_graph_manager, *buffer_manager);
     auto buffer = std::make_shared<Buffers::AudioBuffer>(1024);
 
     time_action.activate_buffer(buffer, 0.009, Buffers::ProcessingToken::AUDIO_BACKEND, 0);
@@ -274,7 +274,7 @@ TEST_F(TasksTest, TemporalActivationBuffer)
 
 TEST_F(TasksTest, TemporalActivationNetwork)
 {
-    Kriya::TemporalActivation time_action(*scheduler, *node_graph_manager, *buffer_manager);
+    Kriya::TemporalActivation time_action(scheduler, *node_graph_manager, *buffer_manager);
     auto network = std::make_shared<Nodes::Network::ModalNetwork>(5);
 
     time_action.activate_network(network, 0.009, Nodes::ProcessingToken::AUDIO_RATE, { 0 });

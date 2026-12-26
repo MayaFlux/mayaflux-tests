@@ -82,9 +82,8 @@ namespace {
 
         void SetUp() override
         {
-            op.set_gravity(glm::vec3(0.0F));
-            op.set_drag(0.0F);
-            op.set_bounds_mode(BoundsMode::NONE);
+            op.set({ .gravity = glm::vec3(0.0F), .drag = 0.0, .bounds_mode = BoundsMode::NONE });
+            op.process(0.0F);
         }
 
         [[nodiscard]] glm::vec3 velocity(size_t i) const { return op.extract_vertex_velocities()[i]; }

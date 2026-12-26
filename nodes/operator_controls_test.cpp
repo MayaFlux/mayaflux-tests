@@ -77,6 +77,23 @@ namespace {
         return source;
     }
 
+    ::testing::AssertionResult every_vertex_has_colour(const Nodes::Network::GraphicsOperator& op, const glm::vec4& colour)
+    {
+        const auto bytes = op.get_vertex_data();
+        const size_t count = op.get_vertex_count();
+        if (count == 0 || bytes.size() != count * sizeof(LineVertex)) {
+            return ::testing::AssertionFailure() << count << " vertices in " << bytes.size() << " bytes";
+        }
+        for (size_t i = 0; i < count; ++i) {
+            LineVertex vertex;
+            std::memcpy(&vertex, bytes.data() + i * sizeof(LineVertex), sizeof(LineVertex));
+            if (vertex.color != colour) {
+                return ::testing::AssertionFailure() << "vertex " << i << " has another colour";
+            }
+        }
+        return ::testing::AssertionSuccess();
+    }
+
     ::testing::AssertionResult operator_controls_near_vec(const glm::vec3& a, const glm::vec3& b)
     {
         if (std::abs(a.x - b.x) < k_operator_controls_eps && std::abs(a.y - b.y) < k_operator_controls_eps && std::abs(a.z - b.z) < k_operator_controls_eps) {
@@ -92,9 +109,8 @@ namespace {
 
         void SetUp() override
         {
-            op.set_gravity(glm::vec3(0.0F));
-            op.set_drag(0.0F);
-            op.set_bounds_mode(BoundsMode::NONE);
+            op.set({ .gravity = glm::vec3(0.0F), .drag = 0.0, .bounds_mode = BoundsMode::NONE });
+            op.process(0.0F);
         }
 
         [[nodiscard]] glm::vec3 velocity(size_t i) const { return op.extract_vertex_velocities()[i]; }
@@ -129,7 +145,7 @@ TEST_F(PhysicsControlsTest, ANumberGravityIsAppliedOnce)
     op.process(0.1F);
     EXPECT_TRUE(operator_controls_near_vec(velocity(0), { 0.0F, -1.0F, 0.0F }));
 
-    op.set_gravity(glm::vec3(0.0F));
+    op.set_parameter("gravity_y", 0.0);
     op.process(0.1F);
     EXPECT_TRUE(operator_controls_near_vec(velocity(0), { 0.0F, -1.0F, 0.0F }));
 }
@@ -148,7 +164,8 @@ TEST_F(PhysicsControlsTest, ANumberDragScalesTheVelocityEachStep)
 
 TEST_F(PhysicsControlsTest, AMemberLeftOutLeavesTheOthersAlone)
 {
-    op.set_gravity({ 0.0F, -10.0F, 0.0F });
+    op.set({ .gravity = glm::vec3(0.0F, -10.0F, 0.0F) });
+    op.process(0.0F);
     op.initialize(particles(1));
 
     op.set({ .drag = 0.0 });
@@ -323,8 +340,8 @@ TEST_F(PhysicsControlsTest, ASourceOfTheWrongSizeIsIgnored)
 
 TEST_F(PhysicsControlsTest, GetReportsWhatTheOperatorHolds)
 {
-    op.set_drag(0.3F);
-    op.set_gravity({ 1.0F, 2.0F, 3.0F });
+    op.set({ .gravity = glm::vec3(1.0F, 2.0F, 3.0F), .drag = 0.3 });
+    op.process(0.0F);
 
     const auto controls = op.get();
 
@@ -1328,26 +1345,16 @@ TEST_F(PhysicsControlsTest, AForcedInternalDtReplacesTheIncomingOne)
     EXPECT_TRUE(op.get().force_internal_dt.value<bool>());
 }
 
-TEST(TopologyControlsTest, ALineColourAndSegmentSamplesMatchTheirSetters)
+TEST(TopologyControlsTest, ALineColourReachesEveryVertex)
 {
-    TopologyOperator by_setter;
-    TopologyOperator by_control;
-    by_setter.initialize(line_points(6));
-    by_control.initialize(line_points(6));
+    TopologyOperator op;
+    op.initialize(line_points(6));
 
     const glm::vec4 colour { 0.2F, 0.4F, 0.6F, 1.0F };
-    by_setter.set_global_line_color(colour);
-    by_setter.set_samples_per_segment(3);
-    by_control.set({ .samples_per_segment = 3, .line_color = colour });
+    op.set({ .samples_per_segment = 3, .line_color = colour });
+    op.process(0.0F);
 
-    by_setter.process(0.0F);
-    by_control.process(0.0F);
-
-    ASSERT_EQ(by_control.get_vertex_count(), by_setter.get_vertex_count());
-    const auto expected = by_setter.get_vertex_data();
-    const auto actual = by_control.get_vertex_data();
-    ASSERT_EQ(actual.size(), expected.size());
-    EXPECT_TRUE(std::equal(actual.begin(), actual.end(), expected.begin()));
+    EXPECT_TRUE(every_vertex_has_colour(op, colour));
 }
 
 TEST(PointCloudControlsTest, NeighboursReachTheTopologyOperatorOnTheNextBlock)
@@ -1402,57 +1409,6 @@ TEST(ParticleControlsTest, BoundsAreHeldByTheNetworkAsOneStruct)
 }
 
 
-TEST(PhysicsControlsParityTest, TheDeprecatedBoundsSettersAndTheControlsMoveParticlesAlike)
-{
-    PhysicsOperator by_setter;
-    PhysicsOperator by_control;
-    by_setter.initialize(particles(4));
-    by_control.initialize(particles(4));
-    by_setter.set({ .gravity = glm::vec3(0.0F), .drag = 0.0 });
-    by_control.set({ .gravity = glm::vec3(0.0F), .drag = 0.0 });
-
-    by_setter.set_bounds({ -1.0F, -1.0F, -1.0F }, { 1.5F, 1.0F, 1.0F });
-    by_setter.set_bounds_mode(BoundsMode::CLAMP);
-    by_control.set({ .bounds = Kinesis::SamplerBounds { .min = glm::vec3(-1.0F), .max = glm::vec3(1.5F, 1.0F, 1.0F) },
-        .bounds_mode = BoundsMode::CLAMP });
-
-    by_setter.process(0.1F);
-    by_control.process(0.1F);
-
-    const auto expected = by_setter.extract_vertices();
-    const auto actual = by_control.extract_vertices();
-    ASSERT_EQ(actual.size(), expected.size());
-    for (size_t i = 0; i < actual.size(); ++i) {
-        EXPECT_TRUE(operator_controls_near_vec(actual[i].position, expected[i].position)) << "particle " << i;
-    }
-    EXPECT_NEAR(actual[3].position.x, 1.5F, k_operator_controls_eps);
-}
-
-TEST(PhysicsControlsParityTest, TheDeprecatedAttractionSetterAndTheControlMoveParticlesAlike)
-{
-    PhysicsOperator by_setter;
-    PhysicsOperator by_control;
-    by_setter.initialize(particles(3));
-    by_control.initialize(particles(3));
-    by_setter.set({ .gravity = glm::vec3(0.0F), .drag = 0.0, .attraction_strength = 2.0 });
-    by_control.set({ .gravity = glm::vec3(0.0F), .drag = 0.0, .attraction_strength = 2.0 });
-
-    by_setter.set_attraction_point({ 10.0F, 0.0F, 0.0F });
-    by_control.set({ .attraction_point = glm::vec3(10.0F, 0.0F, 0.0F) });
-
-    for (int step = 0; step < 3; ++step) {
-        by_setter.process(0.1F);
-        by_control.process(0.1F);
-    }
-
-    const auto expected = by_setter.extract_vertices();
-    const auto actual = by_control.extract_vertices();
-    for (size_t i = 0; i < actual.size(); ++i) {
-        EXPECT_TRUE(operator_controls_near_vec(actual[i].position, expected[i].position)) << "particle " << i;
-    }
-    EXPECT_GT(actual[0].position.x, 0.0F);
-}
-
 TEST(PhysicsControlsParityTest, AnAttractionPointKeepsItsOwnValueWhenOnlyBoundsChange)
 {
     PhysicsOperator op;
@@ -1465,28 +1421,6 @@ TEST(PhysicsControlsParityTest, AnAttractionPointKeepsItsOwnValueWhenOnlyBoundsC
 
     EXPECT_TRUE(op.has_attraction_point());
     EXPECT_TRUE(operator_controls_near_vec(op.get().attraction_point.value<glm::vec3>(), { 3.0F, 0.0F, 0.0F }));
-}
-
-TEST(PhysicsControlsParityTest, TheDeprecatedBondSettersAndTheControlsHoldTheSameValues)
-{
-    PhysicsOperator by_setter;
-    PhysicsOperator by_control;
-    by_setter.initialize(particles(4));
-    by_control.initialize(particles(4));
-    by_setter.sync_bonds_from_claims(std::vector<uint32_t> { 0, 0, 2, 2 });
-    by_control.sync_bonds_from_claims(std::vector<uint32_t> { 0, 0, 2, 2 });
-
-    by_setter.set_bond_stiffness(4.0F);
-    by_setter.set_bond_rest_length(0.25F);
-    by_setter.enable_bonds(false);
-    by_control.set({ .bond_stiffness = 4.0, .bond_rest_length = 0.25, .bonds_enabled = false });
-    by_setter.process(0.1F);
-    by_control.process(0.1F);
-
-    EXPECT_EQ(by_control.bond_count(), by_setter.bond_count());
-    EXPECT_EQ(by_control.get().bond_stiffness.value(), static_cast<double>(by_setter.get_bond_stiffness()));
-    EXPECT_EQ(by_control.get().bond_rest_length.value(), static_cast<double>(by_setter.get_bond_rest_length()));
-    EXPECT_EQ(by_control.get().bonds_enabled.value<bool>(), by_setter.bonds_enabled());
 }
 
 TEST(PointCloudControlsTest, AnUnsupportedControlIsDroppedWithoutDisturbingTheOperator)
@@ -1563,20 +1497,6 @@ TEST(PointCloudControlsTest, ANodeSourceIsForwardedEveryBlock)
     EXPECT_GT(dense, sparse);
 }
 
-TEST(PointCloudControlsTest, TheDeprecatedForwardersWriteTheSameControls)
-{
-    auto net = std::make_shared<PointCloudNetwork>(20);
-    net->initialize();
-
-    net->set_k_neighbors(4);
-    net->set_line_thickness(2.5F);
-    net->set_connection_radius(0.5F);
-
-    EXPECT_DOUBLE_EQ(net->get().k_neighbors.value(), 4.0);
-    EXPECT_DOUBLE_EQ(net->get().line_thickness.value(), 2.5);
-    EXPECT_DOUBLE_EQ(net->get().connection_radius.value(), 0.5);
-}
-
 TEST(ParticleControlsTest, TheNetworksBoundsReachThePhysicsOperatorOnTheFirstBlock)
 {
     auto net = std::make_shared<ParticleNetwork>(8, glm::vec3(-3.0F), glm::vec3(3.0F));
@@ -1616,69 +1536,20 @@ TEST(PathControlsTest, AColourTintReachesEveryVertex)
     op.process(0.0F);
 
     EXPECT_EQ(op.get().color.value<glm::vec4>(), glm::vec4(0.2F, 0.4F, 0.6F, 1.0F));
-    PathOperator reference;
-    reference.initialize(line_points(6));
-    reference.set_global_color(glm::vec4(0.2F, 0.4F, 0.6F, 1.0F));
-    reference.process(0.0F);
-    const auto expected = reference.get_vertex_data();
-    const auto actual = op.get_vertex_data();
-    ASSERT_EQ(actual.size(), expected.size());
-    EXPECT_TRUE(std::equal(actual.begin(), actual.end(), expected.begin()));
+    EXPECT_TRUE(every_vertex_has_colour(op, glm::vec4(0.2F, 0.4F, 0.6F, 1.0F)));
 }
 
-TEST(PathControlsTest, TheDeprecatedSettersAndTheControlsGiveTheSameVertices)
+TEST(WalkControlsTest, TheSelfSteppingRateIsAControl)
 {
-    PathOperator by_setter;
-    PathOperator by_control;
-    by_setter.initialize(line_points(6));
-    by_control.initialize(line_points(6));
+    WalkRig rig;
 
-    by_setter.set_tension(0.1);
-    by_setter.set_samples_per_segment(4);
-    by_setter.set_global_thickness(3.0F);
-    by_setter.set_global_color(glm::vec4(0.2F, 0.4F, 0.6F, 1.0F));
-    by_control.set({ .tension = 0.1, .samples_per_segment = 4.0, .thickness = 3.0, .color = glm::vec4(0.2F, 0.4F, 0.6F, 1.0F) });
+    rig.walk->set({ .every_n_blocks = 4.0 });
+    rig.walk->process(1.0F);
+    EXPECT_DOUBLE_EQ(rig.walk->get().every_n_blocks.value(), 4.0);
 
-    by_setter.process(0.0F);
-    by_control.process(0.0F);
-
-    ASSERT_EQ(by_control.get_vertex_count(), by_setter.get_vertex_count());
-    const auto expected = by_setter.get_vertex_data();
-    const auto actual = by_control.get_vertex_data();
-    ASSERT_EQ(actual.size(), expected.size());
-    EXPECT_TRUE(std::equal(actual.begin(), actual.end(), expected.begin()));
-}
-
-TEST(FieldControlsTest, TheDeprecatedModeSetterAndGetterAgreeWithTheControl)
-{
-    FieldOperator by_setter;
-    FieldOperator by_control;
-
-    by_setter.set_mode(FieldMode::ACCUMULATE);
-    by_control.set({ .mode = FieldMode::ACCUMULATE });
-    by_control.process(0.0F);
-
-    EXPECT_EQ(by_setter.get_mode(), FieldMode::ACCUMULATE);
-    EXPECT_EQ(by_control.get_mode(), FieldMode::ACCUMULATE);
-    EXPECT_DOUBLE_EQ(by_setter.get().mode.value(), by_control.get().mode.value());
-}
-
-TEST(WalkControlsTest, TheSelfSteppingRateIsAControlAndTheDeprecatedSetterAgrees)
-{
-    WalkRig typed;
-    WalkRig legacy;
-
-    typed.walk->set({ .every_n_blocks = 4.0 });
-    typed.walk->process(1.0F);
-    legacy.walk->set_every_n_blocks(4);
-    legacy.walk->process(1.0F);
-
-    EXPECT_DOUBLE_EQ(typed.walk->get().every_n_blocks.value(), 4.0);
-    EXPECT_DOUBLE_EQ(legacy.walk->get().every_n_blocks.value(), 4.0);
-
-    typed.walk->set({ .every_n_blocks = 0.0 });
-    typed.walk->process(1.0F);
-    EXPECT_DOUBLE_EQ(typed.walk->get().every_n_blocks.value(), 0.0);
+    rig.walk->set({ .every_n_blocks = 0.0 });
+    rig.walk->process(1.0F);
+    EXPECT_DOUBLE_EQ(rig.walk->get().every_n_blocks.value(), 0.0);
 }
 
 TEST(WalkControlsTest, ASteppingRateWithoutEnoughBlocksNeverMovesTheWalk)
