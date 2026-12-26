@@ -407,7 +407,8 @@ namespace {
         EXPECT_EQ(spec->bindings[1].direction, BindingDirection::Input);
 
         const auto glsl = emit_glsl_kernel(*spec);
-        EXPECT_TRUE(has(glsl, "uint my_cluster = cluster_id[first_vertex + i];"));
+        EXPECT_TRUE(has(glsl, "uint my_cluster = (first_vertex + i) < uint(cluster_id.length())"
+                          " ? cluster_id[first_vertex + i] : 0xFFFFFFFFu;"));
         EXPECT_TRUE(has(glsl, "if (my_cluster == 2u) { acc_position += push_up(p); }"));
         EXPECT_TRUE(has(glsl, "acc_color += tint_red(p);"));
     }
