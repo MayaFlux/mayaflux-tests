@@ -3,6 +3,8 @@
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
+#include <atomic>
+#include <thread>
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -61,6 +63,39 @@ namespace {
         log->clear();
         return copy;
     }
+
+    class SelfSeeingProbe final : public BufferProcessor, public std::enable_shared_from_this<SelfSeeingProbe> {
+    public:
+        explicit SelfSeeingProbe(std::weak_ptr<BufferProcessingChain> chain)
+            : m_chain(std::move(chain))
+        {
+        }
+
+        void processing_function(const std::shared_ptr<Buffer>&) override { }
+
+        void on_attach(const std::shared_ptr<Buffer>& buffer) override
+        {
+            listed_on_attach = listed(buffer);
+            if (leave_on_attach) {
+                m_chain.lock()->remove_processor(shared_from_this(), buffer);
+            }
+        }
+
+        void on_detach(const std::shared_ptr<Buffer>& buffer) override { listed_on_detach = listed(buffer); }
+
+        bool leave_on_attach { false };
+        bool listed_on_attach { false };
+        bool listed_on_detach { false };
+
+    private:
+        [[nodiscard]] bool listed(const std::shared_ptr<Buffer>& buffer) const
+        {
+            const auto processors = m_chain.lock()->get_processors(buffer);
+            return std::ranges::any_of(processors, [this](const auto& p) { return p.get() == this; });
+        }
+
+        std::weak_ptr<BufferProcessingChain> m_chain;
+    };
 
     class OtherProbe final : public BufferProcessor {
     public:
@@ -793,6 +828,88 @@ TEST_F(BufferProcessingChainTest, ProcessingABufferWithNoPipelineIsHarmless)
     chain->process_complete(buffer);
 
     EXPECT_FALSE(chain->has_processors(buffer));
+}
+
+TEST_F(BufferProcessingChainTest, AListTakenBeforeAChangeKeepsWhatItHeld)
+{
+    auto first = make_probe(log, "first");
+    auto second = make_probe(log, "second");
+    chain->add_processor(first, buffer);
+
+    const auto taken = chain->get_processors(buffer);
+    chain->add_processor(second, buffer);
+    chain->remove_processor(first, buffer);
+
+    ASSERT_EQ(taken.size(), 1U);
+    EXPECT_EQ(taken.front(), first);
+    EXPECT_FALSE(attached(first));
+    EXPECT_TRUE(attached(second));
+}
+
+TEST_F(BufferProcessingChainTest, AProcessorFindsItselfInTheChainWhileItAttachesAndDetaches)
+{
+    auto processor = std::make_shared<SelfSeeingProbe>(chain);
+
+    ASSERT_TRUE(chain->add_processor(processor, buffer));
+    chain->remove_processor(processor, buffer);
+
+    EXPECT_TRUE(processor->listed_on_attach);
+    EXPECT_TRUE(processor->listed_on_detach);
+    EXPECT_FALSE(chain->has_processors(buffer));
+}
+
+TEST_F(BufferProcessingChainTest, AProcessorThatRemovesItselfAsItAttachesIsGone)
+{
+    auto processor = std::make_shared<SelfSeeingProbe>(chain);
+    processor->leave_on_attach = true;
+
+    ASSERT_TRUE(chain->add_processor(processor, buffer));
+
+    EXPECT_TRUE(processor->listed_on_attach);
+    EXPECT_TRUE(processor->listed_on_detach);
+    EXPECT_FALSE(chain->has_processors(buffer));
+}
+
+TEST_F(BufferProcessingChainTest, ProcessorsComeAndGoWhileAnotherThreadRunsPasses)
+{
+    const std::shared_ptr<BufferProcessor> steady = std::make_shared<OtherProbe>();
+    chain->add_processor(steady, buffer);
+
+    std::atomic<bool> done { false };
+    std::atomic<size_t> passes { 0 };
+    std::atomic<size_t> lost { 0 };
+    std::thread audio([&] {
+        while (!done.load()) {
+            chain->process_complete(buffer);
+            const auto held = chain->get_processors(buffer);
+            if (std::ranges::find(held, steady) == held.end()) {
+                ++lost;
+            }
+            ++passes;
+        }
+    });
+    while (passes.load() == 0) {
+        std::this_thread::yield();
+    }
+
+    for (int round = 0; round < 200; ++round) {
+        std::vector<std::shared_ptr<OtherProbe>> burst;
+        for (int i = 0; i < 8; ++i) {
+            burst.push_back(std::make_shared<OtherProbe>());
+            chain->add_processor(burst.back(), buffer);
+        }
+        chain->add_final_processor(burst.front(), std::make_shared<AudioBuffer>(1, 64));
+        for (const auto& processor : burst) {
+            chain->remove_processor(processor, buffer);
+        }
+    }
+
+    done = true;
+    audio.join();
+    chain->process(buffer);
+
+    EXPECT_EQ(lost.load(), 0U);
+    EXPECT_TRUE(attached(steady));
 }
 
 }

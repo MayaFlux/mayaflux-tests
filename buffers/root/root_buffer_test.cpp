@@ -4,6 +4,8 @@
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Root/RootAudioBuffer.hpp"
+#include <atomic>
+#include <thread>
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -446,6 +448,86 @@ TEST_F(RootBufferTest, PendingQueueIsReusableAfterItDrains)
         }
         EXPECT_EQ(root->get_num_children(), 0U);
     }
+}
+
+TEST_F(RootBufferTest, AListTakenBeforeAChangeKeepsWhatItHeld)
+{
+    auto first = make_child();
+    auto second = make_child();
+    root->add_child_buffer(first);
+
+    const auto copied = root->get_child_buffers();
+    const auto pinned = root->pin_children();
+    root->add_child_buffer(second);
+    root->remove_child_buffer(first);
+
+    EXPECT_EQ(copied, (std::vector<std::shared_ptr<AudioBuffer>> { first }));
+    EXPECT_EQ(*pinned, (std::vector<std::shared_ptr<AudioBuffer>> { first }));
+    EXPECT_EQ(root->get_child_buffers(), (std::vector<std::shared_ptr<AudioBuffer>> { second }));
+}
+
+TEST_F(RootBufferTest, AChildRemovedWhilePinnedLivesAsLongAsThePin)
+{
+    std::weak_ptr<AudioBuffer> watched;
+    {
+        auto child = make_child();
+        watched = child;
+        root->add_child_buffer(child);
+    }
+
+    {
+        const auto pinned = root->pin_children();
+        root->remove_child_buffer(pinned->front());
+        ASSERT_EQ(root->get_num_children(), 0U);
+        ASSERT_FALSE(watched.expired());
+        EXPECT_EQ(pinned->front(), watched.lock());
+    }
+
+    root->add_child_buffer(make_child());
+
+    EXPECT_TRUE(watched.expired());
+}
+
+TEST_F(RootBufferTest, ChildrenComeAndGoWhileAnotherThreadRunsPasses)
+{
+    auto steady = make_child();
+    root->add_child_buffer(steady);
+
+    std::atomic<bool> done { false };
+    std::atomic<size_t> passes { 0 };
+    std::atomic<size_t> lost { 0 };
+    std::thread audio([&] {
+        while (!done.load()) {
+            root->process_default();
+            const auto children = root->pin_children();
+            if (std::ranges::find(*children, steady) == children->end()) {
+                ++lost;
+            }
+            ++passes;
+        }
+    });
+    while (passes.load() == 0) {
+        std::this_thread::yield();
+    }
+
+    for (int round = 0; round < 200; ++round) {
+        std::vector<std::shared_ptr<AudioBuffer>> burst;
+        for (int i = 0; i < 12; ++i) {
+            burst.push_back(make_child());
+            root->add_child_buffer(burst.back());
+        }
+        for (const auto& child : burst) {
+            root->remove_child_buffer(child);
+        }
+    }
+
+    done = true;
+    audio.join();
+    root->process_default();
+
+    EXPECT_EQ(lost.load(), 0U);
+    const auto left = root->pin_children();
+    EXPECT_NE(std::ranges::find(*left, steady), left->end());
 }
 
 }

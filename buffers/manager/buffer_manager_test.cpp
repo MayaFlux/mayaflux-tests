@@ -1,8 +1,9 @@
-#include "gtest/gtest.h"
 #include "../../support/test_metadata.hpp"
+#include "gtest/gtest.h"
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
+#include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/BufferProcessor.hpp"
 #include "MayaFlux/Buffers/Input/InputAudioBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootAudioBuffer.hpp"
@@ -88,6 +89,18 @@ namespace {
         void processing_function(const std::shared_ptr<Buffers::Buffer>&) override { ++runs; }
 
         int runs { 0 };
+    };
+
+    class CallingProcessor final : public Buffers::BufferProcessor {
+    public:
+        void processing_function(const std::shared_ptr<Buffers::Buffer>&) override
+        {
+            if (call) {
+                call();
+            }
+        }
+
+        std::function<void()> call;
     };
 
     class BufferManagerFixture : public ::testing::Test {
@@ -204,6 +217,43 @@ TEST_F(BufferManagerTest, ChildSamplesReachTheOutputThroughProcessChannel)
 
     const auto& output = manager->get_buffer_data(ProcessingToken::AUDIO_BACKEND, 0);
     EXPECT_TRUE(std::ranges::all_of(output, [](double sample) { return sample == 0.25; }));
+}
+
+TEST_F(BufferManagerTest, BuffersAddedFromInsideAChildsPassJoinFromTheNextOne)
+{
+    manager = make_manager(2, 0, 512);
+    const auto first = make_child(0.25);
+    const auto second = make_child(0.25);
+    const auto adder = std::make_shared<CallingProcessor>();
+    const auto neighbour = std::make_shared<RunCounter>();
+    const auto latecomers = std::make_shared<RunCounter>();
+    std::vector<std::shared_ptr<AudioBuffer>> late;
+    adder->call = [&] {
+        if (!late.empty()) {
+            return;
+        }
+        for (int i = 0; i < 64; ++i) {
+            late.push_back(make_child(0.0));
+            late.back()->get_processing_chain()->add_processor(latecomers, late.back());
+            manager->add_buffer(late.back(), ProcessingToken::AUDIO_BACKEND, 0);
+        }
+    };
+    first->get_processing_chain()->add_processor(adder, first);
+    second->get_processing_chain()->add_processor(neighbour, second);
+    manager->add_buffer(first, ProcessingToken::AUDIO_BACKEND, 0);
+    manager->add_buffer(second, ProcessingToken::AUDIO_BACKEND, 0);
+
+    manager->process_channel(ProcessingToken::AUDIO_BACKEND, 0, 512);
+
+    const int per_pass = neighbour->runs;
+    EXPECT_GT(per_pass, 0);
+    EXPECT_EQ(latecomers->runs, 0);
+    EXPECT_EQ(manager->get_buffers(ProcessingToken::AUDIO_BACKEND, 0).size(), 66U);
+
+    manager->process_channel(ProcessingToken::AUDIO_BACKEND, 0, 512);
+
+    EXPECT_EQ(neighbour->runs, 2 * per_pass);
+    EXPECT_EQ(latecomers->runs, 64 * per_pass);
 }
 
 TEST_F(BufferManagerTest, ProcessTokenProcessesEveryChannelOfTheToken)
