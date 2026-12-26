@@ -455,7 +455,7 @@ TEST(ModalControlsTest, ANodeFrequencyRetunesEveryMode)
     network.set({ .frequency = network_controls_constant_source(330.0) });
     network_controls_render(network, 1);
 
-    EXPECT_DOUBLE_EQ(network.get_fundamental(), 330.0);
+    EXPECT_DOUBLE_EQ(network.get_mode(0).current_frequency, 330.0);
     EXPECT_DOUBLE_EQ(network.get_mode(1).current_frequency, 495.0);
 }
 
@@ -623,11 +623,11 @@ TEST(ModalControlsTest, TypedAndStringMappingsRenderTheSameSound)
     }
 }
 
-TEST(ModalControlsTest, GetReportsValuesChangedThroughTheNetworkItself)
+TEST(ModalControlsTest, GetReportsAnOutputScaleChangedThroughTheNetworkItself)
 {
     ModalNetwork network(1, 220.0);
-    network.set_fundamental(330.0);
-    network.set_decay_multiplier(2.0);
+    network.set({ .frequency = 330.0, .decay = 2.0 });
+    network_controls_render(network, 1);
     network.set_output_scale(0.4);
 
     const auto controls = network.get();
@@ -689,47 +689,6 @@ TEST(ModalControlsTest, AnExciterDurationIsFlooredLikeTheSetter)
     EXPECT_DOUBLE_EQ(network.get().exciter_duration.value(), 0.02);
 }
 
-TEST(ModalControlsTest, TheDeprecatedSettersRenderTheSameSoundAsTheControls)
-{
-    ModalNetwork by_setter(4, 220.0);
-    ModalNetwork by_control(4, 220.0);
-    by_setter.set_fundamental(330.0);
-    by_setter.set_decay_multiplier(0.5);
-    by_setter.set_coupling_enabled(true);
-    by_setter.set_mode_coupling(0, 1, 0.5);
-    by_control.set_mode_coupling(0, 1, 0.5);
-    by_control.set({ .frequency = 330.0, .decay = 0.5, .coupling_enabled = true });
-    by_setter.excite_mode(0);
-    by_control.excite_mode(0);
-
-    const auto expected = network_controls_render(by_setter, 512);
-    const auto actual = network_controls_render(by_control, 512);
-
-    ASSERT_EQ(actual.size(), expected.size());
-    for (size_t i = 0; i < expected.size(); ++i) {
-        EXPECT_NEAR(actual[i], expected[i], 1e-12) << "sample " << i;
-    }
-}
-
-TEST(ModalControlsTest, AnImmediateSetterAfterATypedSetWinsAndBeforeItLoses)
-{
-    ModalNetwork later(2, 220.0);
-    later.set({ .frequency = 500.0, .decay = 2.0 });
-    later.set_fundamental(300.0);
-    later.set_decay_multiplier(0.5);
-    network_controls_render(later, 1);
-    EXPECT_DOUBLE_EQ(later.get().frequency.value(), 300.0);
-    EXPECT_DOUBLE_EQ(later.get().decay.value(), 0.5);
-
-    ModalNetwork earlier(2, 220.0);
-    earlier.set_fundamental(300.0);
-    earlier.set_decay_multiplier(0.5);
-    earlier.set({ .frequency = 500.0, .decay = 2.0 });
-    network_controls_render(earlier, 1);
-    EXPECT_DOUBLE_EQ(earlier.get().frequency.value(), 500.0);
-    EXPECT_DOUBLE_EQ(earlier.get().decay.value(), 2.0);
-}
-
 TEST(ModalControlsTest, GetReportsTheCouplingAndExciterDurationTheNetworkHolds)
 {
     ModalNetwork network(2, 220.0);
@@ -758,18 +717,6 @@ TEST(ModalControlsTest, ANodeAboveHalfEnablesCouplingAndBelowItDisables)
 
     EXPECT_EQ(disabled, reference);
     EXPECT_NE(enabled, reference);
-}
-
-TEST(ModalControlsTest, TheDeprecatedGettersAgreeWithGet)
-{
-    ModalNetwork network(2, 220.0);
-
-    network.set({ .frequency = 330.0, .coupling_enabled = true });
-    network_controls_render(network, 1);
-
-    EXPECT_DOUBLE_EQ(network.get_fundamental(), network.get().frequency.value());
-    EXPECT_EQ(network.is_coupling_enabled(), network.get().coupling_enabled.value<bool>());
-    EXPECT_TRUE(network.is_coupling_enabled());
 }
 
 TEST(ControlStoreTest, ADeclaredStructIsOwnedByTheStoreAndMergesIntoItself)

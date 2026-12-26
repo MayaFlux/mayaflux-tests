@@ -509,36 +509,21 @@ namespace {
     struct ConfigSetter {
         const char* name;
         const char* key;
-        void (GpuFieldOperator::*set)(float);
         std::function<GpuFieldControls(const Nodes::Network::Control&)> make;
         std::function<float(const SpatialFieldConfig&)> read;
     };
 
     class GpuFieldConfigSetterTest : public ::testing::TestWithParam<ConfigSetter> { };
 
-    TEST_P(GpuFieldConfigSetterTest, StoresTheValueAndBumpsOnlyTheConfigRevision)
-    {
-        GpuFieldOperator op(points_layout());
-        op.bind(FieldTarget::POSITION, fields::push_up);
-        (void)op.build_spec();
-        const auto spec_before = op.revision();
-        const auto config_before = op.config_revision();
-
-        (op.*GetParam().set)(3.5F);
-
-        EXPECT_EQ(GetParam().read(op.get_field_config()), 3.5F);
-        EXPECT_GT(op.config_revision(), config_before);
-        EXPECT_EQ(op.revision(), spec_before);
-        EXPECT_TRUE(op.build_spec().has_value());
-    }
-
     TEST_P(GpuFieldConfigSetterTest, AnUnchangedValueBumpsNothing)
     {
         GpuFieldOperator op(points_layout());
-        (op.*GetParam().set)(3.5F);
+        op.set(GetParam().make(3.5));
+        op.process(0.0F);
         const auto config_before = op.config_revision();
 
-        (op.*GetParam().set)(3.5F);
+        op.set(GetParam().make(3.5));
+        op.process(0.0F);
 
         EXPECT_EQ(op.config_revision(), config_before);
     }
@@ -559,6 +544,7 @@ namespace {
         EXPECT_EQ(GetParam().read(op.get_field_config()), 3.5F);
         EXPECT_GT(op.config_revision(), config_before);
         EXPECT_EQ(op.revision(), spec_before);
+        EXPECT_TRUE(op.build_spec().has_value());
     }
 
     TEST_P(GpuFieldConfigSetterTest, ANumberControlIsAppliedOnceAndRepeatedProcessBumpsNothing)
@@ -599,44 +585,29 @@ namespace {
         EXPECT_EQ(GetParam().read(op.get_field_config()), 2.0F);
     }
 
-    TEST_P(GpuFieldConfigSetterTest, AnImmediateSetterAfterATypedSetWinsAndBeforeItLoses)
-    {
-        GpuFieldOperator later(points_layout());
-        later.set(GetParam().make(9.0));
-        (later.*GetParam().set)(1.0F);
-        later.process(0.0F);
-        EXPECT_EQ(GetParam().read(later.get_field_config()), 1.0F);
-
-        GpuFieldOperator earlier(points_layout());
-        (earlier.*GetParam().set)(1.0F);
-        earlier.set(GetParam().make(9.0));
-        earlier.process(0.0F);
-        EXPECT_EQ(GetParam().read(earlier.get_field_config()), 9.0F);
-    }
-
     INSTANTIATE_TEST_SUITE_P(
         GpuFieldOperators,
         GpuFieldConfigSetterTest,
         ::testing::Values(
-            ConfigSetter { "DensitySaturationCount", "density_saturation_count", &GpuFieldOperator::set_density_saturation_count,
+            ConfigSetter { "DensitySaturationCount", "density_saturation_count",
                 [](const Nodes::Network::Control& v) { return GpuFieldControls { .density_saturation_count = v }; },
                 [](const SpatialFieldConfig& c) { return static_cast<float>(c.density_saturation_count); } },
-            ConfigSetter { "CaptureGrowth", "capture_growth", &GpuFieldOperator::set_capture_growth,
+            ConfigSetter { "CaptureGrowth", "capture_growth",
                 [](const Nodes::Network::Control& v) { return GpuFieldControls { .capture_growth = v }; },
                 [](const SpatialFieldConfig& c) { return static_cast<float>(c.capture_growth); } },
-            ConfigSetter { "SwallowBaseSize", "swallow_base_size", &GpuFieldOperator::set_swallow_base_size,
+            ConfigSetter { "SwallowBaseSize", "swallow_base_size",
                 [](const Nodes::Network::Control& v) { return GpuFieldControls { .swallow_base_size = v }; },
                 [](const SpatialFieldConfig& c) { return static_cast<float>(c.swallow_base_size); } },
-            ConfigSetter { "SwallowGrowthRate", "swallow_growth_rate", &GpuFieldOperator::set_swallow_growth_rate,
+            ConfigSetter { "SwallowGrowthRate", "swallow_growth_rate",
                 [](const Nodes::Network::Control& v) { return GpuFieldControls { .swallow_growth_rate = v }; },
                 [](const SpatialFieldConfig& c) { return static_cast<float>(c.swallow_growth_rate); } },
-            ConfigSetter { "SwallowMaxSize", "swallow_max_size", &GpuFieldOperator::set_swallow_max_size,
+            ConfigSetter { "SwallowMaxSize", "swallow_max_size",
                 [](const Nodes::Network::Control& v) { return GpuFieldControls { .swallow_max_size = v }; },
                 [](const SpatialFieldConfig& c) { return static_cast<float>(c.swallow_max_size); } },
-            ConfigSetter { "SwallowDimFactor", "swallow_dim_factor", &GpuFieldOperator::set_swallow_dim_factor,
+            ConfigSetter { "SwallowDimFactor", "swallow_dim_factor",
                 [](const Nodes::Network::Control& v) { return GpuFieldControls { .swallow_dim_factor = v }; },
                 [](const SpatialFieldConfig& c) { return static_cast<float>(c.swallow_dim_factor); } },
-            ConfigSetter { "SpawnDensityThreshold", "spawn_density_threshold", &GpuFieldOperator::set_spawn_density_threshold,
+            ConfigSetter { "SpawnDensityThreshold", "spawn_density_threshold",
                 [](const Nodes::Network::Control& v) { return GpuFieldControls { .spawn_density_threshold = v }; },
                 [](const SpatialFieldConfig& c) { return static_cast<float>(c.spawn_density_threshold); } }),
         [](const ::testing::TestParamInfo<ConfigSetter>& info) { return std::string(info.param.name); });
@@ -670,13 +641,15 @@ namespace {
         const auto spec_before = op.revision();
         const auto before = op.config_revision();
 
-        op.set_cross_cluster(true);
+        op.set({ .cross_cluster = true });
+        op.process(0.0F);
 
         EXPECT_TRUE(op.get_field_config().cross_cluster);
         EXPECT_GT(op.config_revision(), before);
         EXPECT_EQ(op.revision(), spec_before);
 
-        op.set_cross_cluster(false);
+        op.set({ .cross_cluster = false });
+        op.process(0.0F);
         EXPECT_FALSE(op.get_field_config().cross_cluster);
     }
 
@@ -712,21 +685,6 @@ namespace {
         EXPECT_EQ(op.get().params.value<glm::vec4>(), glm::vec4(1.0F, 2.0F, 3.0F, 4.0F));
         EXPECT_EQ(op.revision(), spec_before);
         EXPECT_EQ(op.config_revision(), config_before);
-    }
-
-    TEST(GpuFieldConfigTest, TheDeprecatedParamsSetterMatchesTheControlAndWinsWhenCalledLater)
-    {
-        GpuFieldOperator by_setter(points_layout());
-        by_setter.set({ .params = glm::vec4(9.0F) });
-        by_setter.set_params(glm::vec4(0.25F, 0.0F, 0.0F, 0.0F));
-        by_setter.process(0.0F);
-
-        GpuFieldOperator by_control(points_layout());
-        by_control.set({ .params = glm::vec4(0.25F, 0.0F, 0.0F, 0.0F) });
-        by_control.process(0.0F);
-
-        EXPECT_EQ(by_setter.get_params(), by_control.get_params());
-        EXPECT_EQ(by_setter.get_params(), glm::vec4(0.25F, 0.0F, 0.0F, 0.0F));
     }
 
     TEST(GpuFieldConfigTest, BindingAndLayoutChangesBumpTheSpecRevisionAndNotTheConfigRevision)

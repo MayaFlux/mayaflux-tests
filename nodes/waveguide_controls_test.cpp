@@ -48,7 +48,6 @@ TEST(WaveguideControlsTest, ANodeFrequencyRecomputesTheDelay)
     network.set({ .frequency = waveguide_controls_constant_source(120.0) });
     render(network, 1);
 
-    EXPECT_DOUBLE_EQ(network.get_fundamental(), 120.0);
     EXPECT_EQ(network.get_segments().at(0).p_plus.capacity(),
         static_cast<size_t>(48000.0 / 120.0 - k_pass_latency) + 2);
 }
@@ -71,30 +70,37 @@ TEST(WaveguideControlsTest, ANetworkFrequencyDoesNotChangeTheGuide)
     network.set({ .frequency = source });
     render(network, 1);
 
-    EXPECT_DOUBLE_EQ(network.get_fundamental(), 480.0);
+    EXPECT_EQ(network.get_segments().at(0).p_plus.capacity(),
+        static_cast<size_t>(48000.0 / 480.0 - k_pass_latency) + 2);
 }
 
 TEST(WaveguideControlsTest, ANodeDampingSetsTheLossFactor)
 {
-    WaveguideNetwork network(GuideType::STRING, 480.0);
+    WaveguideNetwork by_node(GuideType::STRING, 480.0);
+    WaveguideNetwork by_number(GuideType::STRING, 480.0);
+    by_node.pluck(0.5);
+    by_number.pluck(0.5);
 
-    network.set({ .damping = waveguide_controls_constant_source(0.7) });
-    render(network, 1);
+    by_node.set({ .damping = waveguide_controls_constant_source(0.7) });
+    by_number.set({ .damping = 0.7 });
+    const auto expected = render(by_number, 512);
+    const auto actual = render(by_node, 512);
 
-    EXPECT_DOUBLE_EQ(network.get_loss_factor(), 0.7);
+    ASSERT_DOUBLE_EQ(by_number.get().damping.value(), 0.7);
+    ASSERT_EQ(actual.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_NEAR(actual[i], expected[i], 1e-12) << "sample " << i;
+    }
 }
 
-TEST(WaveguideControlsTest, ANumberDampingSetsTheLossFactorOnce)
+TEST(WaveguideControlsTest, ANumberDampingSetsTheLossFactor)
 {
     WaveguideNetwork network(GuideType::STRING, 480.0);
 
     network.set({ .damping = 0.7 });
     render(network, 1);
-    ASSERT_DOUBLE_EQ(network.get().damping.value(), 0.7);
 
-    network.set_loss_factor(0.9);
-    render(network, 1);
-    EXPECT_DOUBLE_EQ(network.get().damping.value(), 0.9);
+    EXPECT_DOUBLE_EQ(network.get().damping.value(), 0.7);
 }
 
 TEST(WaveguideControlsTest, ADampingOutsideTheUnitIntervalIsClampedLikeTheSetter)
@@ -109,18 +115,28 @@ TEST(WaveguideControlsTest, ADampingOutsideTheUnitIntervalIsClampedLikeTheSetter
 
 TEST(WaveguideControlsTest, APositionMovesThePickup)
 {
-    WaveguideNetwork network(GuideType::STRING, 480.0);
+    WaveguideNetwork by_node(GuideType::STRING, 480.0);
+    WaveguideNetwork by_number(GuideType::STRING, 480.0);
+    by_node.pluck(0.5);
+    by_number.pluck(0.5);
 
-    network.set({ .position = waveguide_controls_constant_source(0.25) });
-    render(network, 1);
+    by_node.set({ .position = waveguide_controls_constant_source(0.25) });
+    by_number.set({ .position = 0.25 });
+    const auto expected = render(by_number, 512);
+    const auto actual = render(by_node, 512);
 
-    EXPECT_NEAR(network.get_pickup_position(), 0.25, 0.01);
+    ASSERT_NEAR(by_number.get().position.value(), 0.25, 0.01);
+    ASSERT_EQ(actual.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_NEAR(actual[i], expected[i], 1e-12) << "sample " << i;
+    }
 }
 
 TEST(WaveguideControlsTest, AMemberLeftOutLeavesTheOthersAlone)
 {
     WaveguideNetwork network(GuideType::STRING, 480.0);
-    network.set_loss_factor(0.8);
+    network.set({ .damping = 0.8 });
+    render(network, 1);
 
     network.set({ .position = 0.25 });
     render(network, 1);
@@ -181,19 +197,18 @@ TEST(WaveguideControlsTest, TypedAndStringMappingsRenderTheSameSound)
     }
 }
 
-TEST(WaveguideControlsTest, GetReportsValuesChangedThroughTheNetworkItself)
+TEST(WaveguideControlsTest, GetReportsAnOutputScaleChangedThroughTheNetworkItself)
 {
     WaveguideNetwork network(GuideType::STRING, 480.0);
-    network.set_fundamental(240.0);
-    network.set_loss_factor(0.5);
-    network.set_pickup_position(0.25);
+    network.set({ .frequency = 240.0, .damping = 0.5, .position = 0.25 });
+    render(network, 1);
     network.set_output_scale(0.4);
 
     const auto controls = network.get();
 
     EXPECT_DOUBLE_EQ(controls.frequency.value(), 240.0);
     EXPECT_DOUBLE_EQ(controls.damping.value(), 0.5);
-    EXPECT_DOUBLE_EQ(controls.position.value(), network.get_pickup_position());
+    EXPECT_NEAR(controls.position.value(), 0.25, 0.01);
     EXPECT_DOUBLE_EQ(controls.scale.value(), 0.4);
 }
 
@@ -243,48 +258,6 @@ TEST(WaveguideControlsTest, VelocityMeasurementReadsADifferentSignalThanPressure
     EXPECT_DOUBLE_EQ(pressure.get().measurement_mode.value(), 0.0);
 }
 
-TEST(WaveguideControlsTest, TheDeprecatedSettersRenderTheSameSoundAsTheControls)
-{
-    WaveguideNetwork by_setter(GuideType::TUBE, 480.0);
-    WaveguideNetwork by_control(GuideType::TUBE, 480.0);
-    by_setter.pluck(0.5);
-    by_control.pluck(0.5);
-
-    by_setter.set_fundamental(240.0);
-    by_setter.set_loss_factor(0.9);
-    by_setter.set_pickup_position(0.3);
-    by_setter.set_measurement_mode(WaveguideNetwork::MeasurementMode::VELOCITY);
-    by_control.set({ .frequency = 240.0,
-        .damping = 0.9,
-        .position = 0.3,
-        .measurement_mode = WaveguideNetwork::MeasurementMode::VELOCITY });
-
-    const auto expected = render(by_setter, 256);
-    const auto actual = render(by_control, 256);
-
-    ASSERT_EQ(actual.size(), expected.size());
-    for (size_t i = 0; i < expected.size(); ++i) {
-        EXPECT_NEAR(actual[i], expected[i], 1e-12) << "sample " << i;
-    }
-}
-
-TEST(WaveguideControlsTest, AnImmediateSetterAfterATypedSetWinsAndBeforeItLoses)
-{
-    WaveguideNetwork later(GuideType::STRING, 480.0);
-    later.set({ .damping = 0.9, .position = 0.2 });
-    later.set_loss_factor(0.8);
-    later.set_pickup_position(0.7);
-    render(later, 1);
-    EXPECT_DOUBLE_EQ(later.get().damping.value(), 0.8);
-    EXPECT_NEAR(later.get().position.value(), 0.7, 0.02);
-
-    WaveguideNetwork earlier(GuideType::STRING, 480.0);
-    earlier.set_loss_factor(0.8);
-    earlier.set({ .damping = 0.9 });
-    render(earlier, 1);
-    EXPECT_DOUBLE_EQ(earlier.get().damping.value(), 0.9);
-}
-
 TEST(WaveguideControlsTest, GetReportsTheExciterDurationAndMeasurementModeTheNetworkHolds)
 {
     WaveguideNetwork network(GuideType::STRING, 480.0);
@@ -318,22 +291,6 @@ TEST(WaveguideControlsTest, ANodeAboveHalfSelectsVelocityMeasurement)
         difference = std::max(difference, std::abs(actual[i] - unchanged[i]));
     }
     EXPECT_GT(difference, 1e-9);
-}
-
-TEST(WaveguideControlsTest, TheDeprecatedGettersAgreeWithGet)
-{
-    WaveguideNetwork network(GuideType::STRING, 480.0);
-
-    network.set({ .frequency = 240.0,
-        .damping = 0.9,
-        .position = 0.3,
-        .measurement_mode = WaveguideNetwork::MeasurementMode::VELOCITY });
-    render(network, 1);
-
-    EXPECT_DOUBLE_EQ(network.get_fundamental(), network.get().frequency.value());
-    EXPECT_DOUBLE_EQ(network.get_loss_factor(), network.get().damping.value());
-    EXPECT_DOUBLE_EQ(network.get_pickup_position(), network.get().position.value());
-    EXPECT_EQ(network.get_measurement_mode(), WaveguideNetwork::MeasurementMode::VELOCITY);
 }
 
 }
