@@ -54,10 +54,14 @@ private:
         std::vector<std::string> messages;
     };
 
+    /**
+     * @brief Never destroyed: the journal's drain thread outlives static
+     *        destruction and may still be writing to it.
+     */
     static Store& store()
     {
-        static Store instance;
-        return instance;
+        static Store* const instance = new Store;
+        return *instance;
     }
 
     class Sink final : public Journal::Sink {
