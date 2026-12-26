@@ -304,6 +304,42 @@ namespace {
 
 } // namespace
 
+TEST_F(VisionGpuContoursTest, KeptContoursHoldTheirOwnPointsWhenSmallerOnesAreDropped)
+{
+    const auto image = rgba_image(k_ranked_size, k_ranked_size, ranked_squares());
+    ASSERT_NE(image, nullptr);
+
+    const auto sequence = VisionSequence::Builder {}
+                              .connected_components({ .export_labels = true })
+                              .find_contours({ .min_area = ranked_area(6) })
+                              .build();
+    VisionGpuExecutor exec;
+    const auto result = exec.run(sequence, image, k_ranked_size, k_ranked_size);
+    const auto contours = MayaFlux::Test::Vision::result_contours(result);
+    ASSERT_NE(contours, nullptr);
+    ASSERT_EQ(contours->size(), 2U);
+
+    for (const auto& contour : *contours) {
+        ASSERT_GE(contour.points.size(), 3U);
+        glm::vec2 low(1.0F);
+        glm::vec2 high(0.0F);
+        for (const auto& point : contour.points) {
+            low = glm::min(low, point);
+            high = glm::max(high, point);
+        }
+        low *= static_cast<float>(k_ranked_size);
+        high *= static_cast<float>(k_ranked_size);
+
+        const bool nine = contour.area > ranked_area(8);
+        const float left = nine ? 13.0F : 33.0F;
+        const float side = nine ? 9.0F : 7.0F;
+        EXPECT_NEAR(low.x, left, 1.0F);
+        EXPECT_NEAR(low.y, 4.0F, 1.0F);
+        EXPECT_NEAR(high.x, left + side, 1.0F);
+        EXPECT_NEAR(high.y, 4.0F + side, 1.0F);
+    }
+}
+
 TEST_F(VisionGpuContoursTest, MaxContoursKeepsTheLargestSquaresInDescendingArea)
 {
     const auto image = rgba_image(k_ranked_size, k_ranked_size, ranked_squares());
