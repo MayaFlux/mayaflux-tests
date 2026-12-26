@@ -134,6 +134,11 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
         static ShaderID vertex_shader() { return render_flow_foundry().load_shader(std::string(k_render_flow_vertex_source), ShaderStage::VERTEX); }
         static ShaderID fragment_shader() { return render_flow_foundry().load_shader(std::string(k_fragment_source), ShaderStage::FRAGMENT); }
 
+        static uint32_t push_limit()
+        {
+            return s_backend->get_context().get_physical_device().getProperties().limits.maxPushConstantsSize;
+        }
+
         static RenderPipelineConfig basic_config()
         {
             RenderPipelineConfig config;
@@ -274,6 +279,33 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
         EXPECT_FALSE(share_state(base, blended_id));
         EXPECT_FALSE(share_state(base, depth_tested_id));
         EXPECT_FALSE(share_state(culled_id, blended_id));
+    }
+
+    TEST_F(RenderFlowTest, APushSizePastTheDeviceLimitIsRefused)
+    {
+        auto config = basic_config();
+        config.push_constant_size = push_limit() + 4;
+
+        EXPECT_EQ(flow().create_pipeline(config, { k_color_format }), INVALID_RENDER_PIPELINE);
+
+        config.push_constant_size = sizeof(float) * 4;
+        EXPECT_NE(flow().create_pipeline(config, { k_color_format }), INVALID_RENDER_PIPELINE);
+    }
+
+    TEST_F(RenderFlowTest, ABlockAShaderDeclaresPastTheLimitIsRefusedWhenNoSizeIsGiven)
+    {
+        const uint32_t words = push_limit() / sizeof(uint32_t) + 1;
+        const std::string source = "#version 450\nlayout(location = 0) out vec4 color;\n"
+                                   "layout(push_constant) uniform Params { uint words["
+            + std::to_string(words) + "]; } params;\nvoid main() { color = vec4(params.words["
+            + std::to_string(words - 1) + "]); }\n";
+
+        auto config = basic_config();
+        config.fragment_shader = render_flow_foundry().load_shader(source, ShaderStage::FRAGMENT);
+        config.push_constant_size = 0;
+        ASSERT_NE(config.fragment_shader, INVALID_SHADER);
+
+        EXPECT_EQ(flow().create_pipeline(config, { k_color_format }), INVALID_RENDER_PIPELINE);
     }
 
     TEST_F(RenderFlowTest, PushSetAndSpecializationSplitSharing)

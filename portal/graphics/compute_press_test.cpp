@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "../../support/concurrent_support.hpp"
+#include "../../support/log_capture.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
@@ -124,6 +125,20 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         }
 
         static ShaderID compute_shader() { return foundry().load_shader(std::string(k_compute_source), ShaderStage::COMPUTE); }
+
+        static uint32_t push_limit()
+        {
+            return s_backend->get_context().get_physical_device().getProperties().limits.maxPushConstantsSize;
+        }
+
+        static std::string push_block_source(uint32_t words)
+        {
+            return "#version 450\nlayout(local_size_x = 1) in;\n"
+                   "layout(set = 0, binding = 0, std430) buffer Data { uint values[]; };\n"
+                   "layout(push_constant) uniform PC { uint words["
+                + std::to_string(words) + "]; } pc;\nvoid main() { values[0] = pc.words["
+                + std::to_string(words - 1) + "]; }\n";
+        }
 
         static std::vector<std::vector<DescriptorBindingInfo>> one_storage_binding()
         {
@@ -642,6 +657,42 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         std::ranges::sort(all);
         EXPECT_EQ(std::ranges::adjacent_find(all), all.end());
         expect_no_validation_messages();
+    }
+
+    TEST_F(ComputePressTest, PushConstantsPastTheDeviceLimitAreRefused)
+    {
+        LogCapture::install();
+        const uint32_t words = push_limit() / sizeof(uint32_t) + 1;
+        const ShaderID oversized = shader_from(push_block_source(words));
+        ASSERT_NE(oversized, INVALID_SHADER);
+        LogCapture::clear();
+
+        EXPECT_EQ(press().create_pipeline(oversized, one_storage_binding(), words * sizeof(uint32_t)),
+            INVALID_COMPUTE_PIPELINE);
+        EXPECT_TRUE(LogCapture::contains("exceed the device limit"));
+    }
+
+    TEST_F(ComputePressTest, ABlockTheShaderDeclaresPastTheLimitIsRefusedEvenWhenTheCallerSaysLess)
+    {
+        const ShaderID oversized = shader_from(push_block_source(push_limit() / sizeof(uint32_t) + 1));
+        ASSERT_NE(oversized, INVALID_SHADER);
+
+        EXPECT_EQ(press().create_pipeline(oversized, one_storage_binding(), sizeof(uint32_t)), INVALID_COMPUTE_PIPELINE);
+    }
+
+    TEST_F(ComputePressTest, ASizePastTheLimitIsRefusedEvenForASmallBlock)
+    {
+        EXPECT_EQ(press().create_pipeline(compute_shader(), one_storage_binding(), push_limit() + 4),
+            INVALID_COMPUTE_PIPELINE);
+    }
+
+    TEST_F(ComputePressTest, ABlockOfExactlyTheDeviceLimitIsAccepted)
+    {
+        const uint32_t words = push_limit() / sizeof(uint32_t);
+        const ShaderID full = shader_from(push_block_source(words));
+        ASSERT_NE(full, INVALID_SHADER);
+
+        EXPECT_NE(press().create_pipeline(full, one_storage_binding(), words * sizeof(uint32_t)), INVALID_COMPUTE_PIPELINE);
     }
 
     MAYAFLUX_TEST_WITH(TEST_F, ComputePressTest, ThreadsDestroyingOnePipelineTogetherCleanItUpOnce, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
