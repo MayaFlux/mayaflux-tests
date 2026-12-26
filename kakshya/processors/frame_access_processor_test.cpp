@@ -239,11 +239,46 @@ namespace {
         EXPECT_EQ(run(), frame_bytes(0));
     }
 
+    TEST_F(FrameAccessProcessorTest, LoopingTurnedOnAfterAttachStillWraps)
+    {
+        attach();
+        video->set_looping(true);
+
+        run();
+        run();
+        run();
+
+        EXPECT_EQ(processor->get_current_frame(), 0U);
+        EXPECT_EQ(run(), frame_bytes(0));
+    }
+
     TEST_F(FrameAccessProcessorTest, AutoAdvanceWithALoopRegionWrapsToItsStart)
     {
         video->set_looping(true);
         video->set_loop_region(Region(std::vector<uint64_t> { 1, 0, 0, 0 }, std::vector<uint64_t> { 2, 1, 3, 3 }));
         attach();
+        processor->set_current_frame(2);
+
+        EXPECT_EQ(run(), frame_bytes(2));
+        EXPECT_EQ(processor->get_current_frame(), 1U);
+    }
+
+    TEST_F(FrameAccessProcessorTest, ALoopRegionThatEndsEarlyWrapsAtItsEnd)
+    {
+        video->set_looping(true);
+        video->set_loop_region(Region(std::vector<uint64_t> { 0, 0, 0, 0 }, std::vector<uint64_t> { 1, 1, 3, 3 }));
+        attach();
+        processor->set_current_frame(1);
+
+        EXPECT_EQ(run(), frame_bytes(1));
+        EXPECT_EQ(processor->get_current_frame(), 0U);
+    }
+
+    TEST_F(FrameAccessProcessorTest, ALoopRegionSetAfterAttachIsFollowed)
+    {
+        attach();
+        video->set_looping(true);
+        video->set_loop_region(Region(std::vector<uint64_t> { 1, 0, 0, 0 }, std::vector<uint64_t> { 2, 1, 3, 3 }));
         processor->set_current_frame(2);
 
         EXPECT_EQ(run(), frame_bytes(2));
