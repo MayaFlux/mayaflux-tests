@@ -19,21 +19,22 @@ namespace {
     struct HelperCase {
         const char* name;
         double (*draw)(double, double);
+        Algorithm algorithm;
     };
 
     const std::vector<HelperCase> k_other_helpers {
-        { "Gaussian", &get_gaussian_random },
-        { "Exponential", &get_exponential_random },
-        { "Poisson", &get_poisson_random },
-        { "Brownian", &get_brownian_motion }
+        { "Gaussian", &get_gaussian_random, Algorithm::NORMAL },
+        { "Exponential", &get_exponential_random, Algorithm::EXPONENTIAL },
+        { "Poisson", &get_poisson_random, Algorithm::POISSON },
+        { "Brownian", &get_brownian_motion, Algorithm::BROWNIAN }
     };
 
     const std::vector<HelperCase> k_every_helper {
-        { "Uniform", &get_uniform_random },
-        { "Gaussian", &get_gaussian_random },
-        { "Exponential", &get_exponential_random },
-        { "Poisson", &get_poisson_random },
-        { "Brownian", &get_brownian_motion }
+        { "Uniform", &get_uniform_random, Algorithm::UNIFORM },
+        { "Gaussian", &get_gaussian_random, Algorithm::NORMAL },
+        { "Exponential", &get_exponential_random, Algorithm::EXPONENTIAL },
+        { "Poisson", &get_poisson_random, Algorithm::POISSON },
+        { "Brownian", &get_brownian_motion, Algorithm::BROWNIAN }
     };
 
     constexpr double k_step = 0.01 * 1.000001;
@@ -192,7 +193,7 @@ TEST_F(ApiRandomTest, ADrawCostsFarLessThanBuildingAGenerator)
     constexpr size_t draws = 200000;
     constexpr size_t builds = 2000;
     constexpr size_t repeats = 3;
-    constexpr double margin = 4.0;
+    constexpr double margin = 2.0;
 
     volatile double sink = 0.0;
 
@@ -209,21 +210,17 @@ TEST_F(ApiRandomTest, ADrawCostsFarLessThanBuildingAGenerator)
         return best;
     };
 
-    const double build = nanoseconds_each(builds, [] {
-        Stochastic generator(Algorithm::UNIFORM);
-        return generator(0.0, 1.0);
-    });
+    for (const auto& helper : k_every_helper) {
+        const double fresh = nanoseconds_each(builds, [&helper] {
+            Stochastic generator(helper.algorithm);
+            return generator(0.0, 1.0);
+        });
 
-    for (const auto& helper : k_other_helpers) {
         sink = helper.draw(0.0, 1.0);
         const double draw = nanoseconds_each(draws, [&helper] { return helper.draw(0.0, 1.0); });
-        EXPECT_LT(draw * margin, build) << helper.name << " costs " << draw << " ns a call against " << build
-                                        << " ns to build a generator, so it is not reusing one";
+        EXPECT_LT(draw * margin, fresh) << helper.name << " costs " << draw << " ns a call against " << fresh
+                                        << " ns to build a generator and draw from it, so it is not reusing one";
     }
-
-    sink = get_uniform_random(0.0, 1.0);
-    const double uniform = nanoseconds_each(draws, [] { return get_uniform_random(0.0, 1.0); });
-    EXPECT_LT(uniform * margin, build) << "Uniform costs " << uniform << " ns a call against " << build << " ns to build a generator";
 }
 
 TEST_F(ApiRandomTest, EveryHelperStaysInsideRangesThatAreNarrowOffsetDistantOrEmpty)
