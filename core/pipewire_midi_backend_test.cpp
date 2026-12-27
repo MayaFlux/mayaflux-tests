@@ -369,6 +369,48 @@ namespace {
         backend.shutdown();
     }
 
+    MAYAFLUX_TEST_WITH(TEST, PipewireMidiBackendTest, StartReopensWhatStopClosedAndNothingElse, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::alsa_sequencer, ::MayaFlux::Test::Meta::Capability::pipewire>() }))
+    {
+        TestAlsaMidiSource kept;
+        TestAlsaMidiSource dropped;
+        if (!kept.create(unique_name("MayaFluxMidiKeptSource")) || !dropped.create(unique_name("MayaFluxMidiDroppedSource"))) {
+            GTEST_SKIP() << "ALSA sequencer source is unavailable";
+        }
+
+        Core::PipewireMidiBackend::Config config;
+        config.auto_open_inputs = false;
+        Core::PipewireMidiBackend backend(config);
+        auto received = std::make_shared<ReceivedValues>();
+        backend.set_input_callback([received](const Core::InputValue& value) {
+            received->push(value);
+        });
+        ASSERT_TRUE(backend.initialize());
+        const auto kept_id = register_source(backend, 7501, unique_name("MayaFluxMidiKept"), kept);
+        const auto dropped_id = register_source(backend, 7502, unique_name("MayaFluxMidiDropped"), dropped);
+        ASSERT_NE(kept_id, UINT32_MAX);
+        ASSERT_NE(dropped_id, UINT32_MAX);
+        ASSERT_TRUE(backend.open_device(kept_id));
+        ASSERT_TRUE(backend.open_device(dropped_id));
+        backend.start();
+
+        backend.stop();
+        EXPECT_TRUE(backend.get_open_devices().empty());
+        backend.close_device(dropped_id);
+        backend.start();
+
+        EXPECT_EQ(backend.get_open_devices(), std::vector<uint32_t> { kept_id });
+        ASSERT_TRUE(kept.send_note_on(0, 60, 100));
+        ASSERT_TRUE(received->wait_for_size(1));
+        EXPECT_EQ(received->values().front().device_id, kept_id);
+
+        backend.stop();
+        backend.shutdown();
+        ASSERT_TRUE(backend.initialize());
+        backend.start();
+        EXPECT_TRUE(backend.get_open_devices().empty());
+        backend.shutdown();
+    }
+
     TEST(PipewireMidiBackendTest, VirtualPortIsAbsentByDefault)
     {
         const auto name = unique_name("MayaFluxVirtualDisabled");

@@ -471,7 +471,7 @@ namespace {
         EXPECT_EQ(counters->stop, 1);
     }
 
-    TEST(NetworkSubsystemTest, PauseStopsAndResumeStartsAgain)
+    TEST(NetworkSubsystemTest, PauseLeavesTheBackendsUpAndStopStillClosesThem)
     {
         NetworkSubsystemSubsystemRig rig;
         rig.initialize();
@@ -481,11 +481,15 @@ namespace {
 
         rig.subsystem.pause();
         EXPECT_FALSE(rig.subsystem.is_running());
-        EXPECT_EQ(counters->stop, 1);
+        EXPECT_EQ(counters->stop, 0);
 
         rig.subsystem.resume();
         EXPECT_TRUE(rig.subsystem.is_running());
-        EXPECT_EQ(counters->start, 2);
+
+        rig.subsystem.pause();
+        rig.subsystem.stop();
+        EXPECT_FALSE(rig.subsystem.is_running());
+        EXPECT_EQ(counters->stop, 1);
     }
 
     TEST(NetworkSubsystemTest, ShutdownReleasesBackendsServiceAndPortal)
@@ -1520,6 +1524,51 @@ namespace {
 
         service->close_endpoint(listener_id);
         EXPECT_EQ(service->get_endpoint_state(connection_id), EndpointState::CLOSED);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, NetworkSubsystemTest, ATcpConnectionSurvivesPauseAndGetsWhatArrivedMeanwhile, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::loopback_tcp>() }))
+    {
+        std::mutex mutex;
+        std::vector<std::pair<uint64_t, std::vector<uint8_t>>> seen;
+        const auto count = [&] {
+            std::scoped_lock lock(mutex);
+            return seen.size();
+        };
+        NetworkSubsystemSubsystemRig rig(GlobalNetworkConfig::with_tcp());
+        rig.initialize();
+        rig.subsystem.start();
+        auto* service = NetworkSubsystemSubsystemRig::service();
+        ASSERT_NE(service, nullptr);
+        const uint16_t port = free_tcp_port();
+
+        EndpointInfo listener = info_for(NetworkTransport::TCP, EndpointRole::RECEIVE);
+        listener.local_port = port;
+        const uint64_t listener_id = service->open_endpoint(listener);
+        ASSERT_NE(listener_id, 0U);
+        service->set_endpoint_receive_callback(listener_id,
+            [&](uint64_t id, const uint8_t* data, size_t size, std::string_view) {
+                std::scoped_lock lock(mutex);
+                seen.emplace_back(id, std::vector<uint8_t>(data, data + size));
+            });
+
+        asio::io_context context;
+        asio::ip::tcp::socket client(context);
+        client.connect(asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), port));
+        asio::write(client, asio::buffer(std::vector<uint8_t> { 0, 0, 0, 1, 1 }));
+        ASSERT_TRUE(network_subsystem_eventually([&] { return count() == 1; }));
+        const uint64_t connection_id = seen.front().first;
+
+        rig.subsystem.pause();
+        asio::write(client, asio::buffer(std::vector<uint8_t> { 0, 0, 0, 1, 2 }));
+        std::this_thread::sleep_for(100ms);
+        EXPECT_EQ(count(), 1U);
+        EXPECT_EQ(service->get_endpoint_state(connection_id), EndpointState::OPEN);
+
+        rig.subsystem.resume();
+
+        ASSERT_TRUE(network_subsystem_eventually([&] { return count() == 2; }));
+        EXPECT_EQ(seen.back().first, connection_id);
+        EXPECT_EQ(seen.back().second, (std::vector<uint8_t> { 2 }));
     }
 
     // ------------------------------------------------------------------

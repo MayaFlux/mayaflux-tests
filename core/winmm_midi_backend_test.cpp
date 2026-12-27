@@ -326,6 +326,32 @@ namespace {
         backend.shutdown();
     }
 
+    TEST(WinMmMidiBackendTest, StartReopensThePortStopClosed)
+    {
+        Core::WinMmMidiBackend::Config config;
+        config.auto_open_inputs = false;
+        Core::WinMmMidiBackend backend(config);
+        ASSERT_TRUE(backend.initialize());
+        const auto devices = backend.get_devices();
+        if (devices.empty())
+            GTEST_SKIP() << "WinMM has no MIDI input port";
+        const auto device_id = devices.front().id;
+        if (!backend.open_device(device_id))
+            GTEST_SKIP() << "WinMM input port is held by another client";
+        backend.start();
+
+        backend.stop();
+        EXPECT_FALSE(backend.is_device_open(device_id));
+        backend.start();
+        EXPECT_TRUE(backend.is_device_open(device_id));
+
+        backend.stop();
+        backend.close_device(device_id);
+        backend.start();
+        EXPECT_FALSE(backend.is_device_open(device_id));
+        backend.shutdown();
+    }
+
     TEST(WinMmMidiBackendTest, ShutdownClosesOpenPortsAndAllowsReinitialization)
     {
         Core::WinMmMidiBackend backend;

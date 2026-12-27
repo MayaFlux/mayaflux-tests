@@ -303,6 +303,36 @@ namespace {
         backend.shutdown();
     }
 
+    TEST(CoreMidiBackendTest, StartReopensThePortStopClosed)
+    {
+        TestMidiClient source_client;
+        ASSERT_TRUE(source_client.create_client(unique_name("MayaFluxCoreMidiReopenClient")));
+        const auto source_name = unique_name("MayaFluxCoreMidiReopenSource");
+        ASSERT_NE(source_client.create_source(source_name), 0U);
+
+        Core::CoreMidiBackend::Config config;
+        config.auto_open_inputs = false;
+        config.input_port_filters = { source_name };
+        Core::CoreMidiBackend backend(config);
+        ASSERT_TRUE(backend.initialize());
+        const auto devices = backend.get_devices();
+        ASSERT_EQ(devices.size(), 1U);
+        const auto device_id = devices.front().id;
+        ASSERT_TRUE(backend.open_device(device_id));
+        backend.start();
+
+        backend.stop();
+        EXPECT_FALSE(backend.is_device_open(device_id));
+        backend.start();
+        EXPECT_TRUE(backend.is_device_open(device_id));
+
+        backend.stop();
+        backend.close_device(device_id);
+        backend.start();
+        EXPECT_FALSE(backend.is_device_open(device_id));
+        backend.shutdown();
+    }
+
     TEST(CoreMidiBackendTest, DeliversShortAndSystemExclusiveInputMessages)
     {
         TestMidiClient source_client;
