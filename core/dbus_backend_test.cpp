@@ -9,6 +9,7 @@
 #include <deque>
 #include <expected>
 #include <fstream>
+#include <future>
 
 #include <signal.h>
 #include <unistd.h>
@@ -124,6 +125,7 @@ namespace {
         std::vector<std::string> option_keys;
         std::map<std::string, std::string> string_options;
         std::map<std::string, std::string> byte_options;
+        std::map<std::string, bool> bool_options;
         std::map<std::string, std::string> signatures;
         std::vector<PortalFilter> filters;
     };
@@ -133,6 +135,7 @@ namespace {
         std::optional<std::string> uri;
         bool include_uris { true };
         bool before_reply { false };
+        std::vector<std::string> more_uris {};
     };
 
     void parse_filters(DBusMessageIter& variant, PortalCall& call)
@@ -208,6 +211,10 @@ namespace {
                 const char* value = nullptr;
                 dbus_message_iter_get_basic(&variant, static_cast<void*>(&value));
                 call.string_options[name] = value ? value : "";
+            } else if (dbus_message_iter_get_arg_type(&variant) == DBUS_TYPE_BOOLEAN) {
+                dbus_bool_t value = FALSE;
+                dbus_message_iter_get_basic(&variant, &value);
+                call.bool_options[name] = value == TRUE;
             } else if (dbus_message_iter_get_arg_type(&variant) == DBUS_TYPE_ARRAY
                 && dbus_message_iter_get_element_type(&variant) == DBUS_TYPE_BYTE) {
                 DBusMessageIter bytes;
@@ -243,6 +250,10 @@ namespace {
             dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "as", &variant);
             dbus_message_iter_open_container(&variant, DBUS_TYPE_ARRAY, "s", &uris);
             dbus_message_iter_append_basic(&uris, DBUS_TYPE_STRING, static_cast<const void*>(&uri));
+            for (const auto& more : reply.more_uris) {
+                const char* next = more.c_str();
+                dbus_message_iter_append_basic(&uris, DBUS_TYPE_STRING, static_cast<const void*>(&next));
+            }
             dbus_message_iter_close_container(&variant, &uris);
             dbus_message_iter_close_container(&entry, &variant);
             dbus_message_iter_close_container(&results, &entry);
@@ -462,9 +473,27 @@ namespace {
         return [outcome](Core::FileDialogResult result) { outcome->set(std::move(result)); };
     }
 
+    Core::FilesDialogCallback record_first_into(const std::shared_ptr<DialogOutcome>& outcome)
+    {
+        return [outcome](Core::FilesDialogResult result) {
+            if (result) {
+                outcome->set(result->front());
+            } else {
+                outcome->set(std::unexpected(result.error()));
+            }
+        };
+    }
+
+    enum class Dialog : uint8_t {
+        Open,
+        Save,
+        Files,
+        Folder,
+    };
+
     struct DialogKind {
         const char* name;
-        bool save;
+        Dialog dialog;
         const char* method;
         const char* title;
     };
@@ -473,10 +502,20 @@ namespace {
         const std::shared_ptr<DialogOutcome>& outcome,
         std::vector<Core::SystemFileFilter> filters = {}, std::filesystem::path start_dir = {})
     {
-        if (kind.save)
-            backend.save_file(record_into(outcome), "take.wav", std::move(filters), std::move(start_dir));
-        else
+        switch (kind.dialog) {
+        case Dialog::Open:
             backend.open_file(record_into(outcome), std::move(filters), std::move(start_dir));
+            break;
+        case Dialog::Save:
+            backend.save_file(record_into(outcome), "take.wav", std::move(filters), std::move(start_dir));
+            break;
+        case Dialog::Files:
+            backend.open_files(record_first_into(outcome), std::move(filters), std::move(start_dir));
+            break;
+        case Dialog::Folder:
+            backend.open_folder(record_into(outcome), std::move(start_dir));
+            break;
+        }
     }
 
     class DBusDialogTest : public ::testing::TestWithParam<DialogKind> { };
@@ -486,8 +525,10 @@ namespace {
     };
 
     const auto k_kinds = ::testing::Values(
-        DialogKind { "Open", false, "OpenFile", "Open File" },
-        DialogKind { "Save", true, "SaveFile", "Save File" });
+        DialogKind { "Open", Dialog::Open, "OpenFile", "Open File" },
+        DialogKind { "Save", Dialog::Save, "SaveFile", "Save File" },
+        DialogKind { "Files", Dialog::Files, "OpenFile", "Open Files" },
+        DialogKind { "Folder", Dialog::Folder, "OpenFile", "Open Folder" });
 
 #define REQUIRE_PORTAL(rig)                                           \
     do {                                                              \
@@ -778,6 +819,8 @@ namespace {
 
     TEST_P(DBusDialogTest, FiltersAreMarshalledAsGlobPatterns)
     {
+        if (GetParam().dialog == Dialog::Folder)
+            GTEST_SKIP() << "A folder dialog takes no filters";
         PortalRig rig;
         REQUIRE_PORTAL(rig);
         rig.portal->queue_reply({ .code = 1 });
@@ -861,6 +904,77 @@ namespace {
         ASSERT_EQ(calls[0].string_options.count("current_name"), 1U);
         EXPECT_EQ(calls[0].string_options.at("current_name"), "take.wav");
         EXPECT_EQ(calls[1].string_options.count("current_name"), 0U);
+        backend.shutdown();
+    }
+
+    TEST(DBusBackendTest, EachDialogAsksForItsOwnSelectionModeAndNoOther)
+    {
+        PortalRig rig;
+        REQUIRE_PORTAL(rig);
+        Core::DBusBackend backend;
+        ASSERT_TRUE(backend.initialize());
+        const std::array<DialogKind, 4> kinds { {
+            { "Open", Dialog::Open, "OpenFile", "Open File" },
+            { "Files", Dialog::Files, "OpenFile", "Open Files" },
+            { "Folder", Dialog::Folder, "OpenFile", "Open Folder" },
+            { "Save", Dialog::Save, "SaveFile", "Save File" },
+        } };
+
+        for (const auto& kind : kinds) {
+            rig.portal->queue_reply({ .code = 1 });
+            auto outcome = std::make_shared<DialogOutcome>();
+            present(backend, kind, outcome);
+            ASSERT_TRUE(outcome->wait(5s)) << kind.name;
+        }
+
+        const auto calls = rig.portal->calls();
+        ASSERT_EQ(calls.size(), 4U);
+        EXPECT_TRUE(calls[0].bool_options.empty());
+        EXPECT_EQ(calls[1].bool_options, (std::map<std::string, bool> { { "multiple", true } }));
+        EXPECT_EQ(calls[2].bool_options, (std::map<std::string, bool> { { "directory", true } }));
+        EXPECT_EQ(calls[2].signatures.at("directory"), "b");
+        EXPECT_TRUE(calls[3].bool_options.empty());
+        backend.shutdown();
+    }
+
+    TEST(DBusBackendTest, EveryUriOfASelectionIsDeliveredDecodedAndInOrder)
+    {
+        PortalRig rig;
+        REQUIRE_PORTAL(rig);
+        rig.portal->queue_reply({ .code = 0,
+            .uri = "file:///tmp/z%20last.wav",
+            .more_uris = { "file:///tmp/a.wav", "file:///tmp/caf%C3%A9.wav" } });
+        Core::DBusBackend backend;
+        ASSERT_TRUE(backend.initialize());
+        const auto chosen = std::make_shared<std::promise<Core::FilesDialogResult>>();
+        auto delivered = chosen->get_future();
+
+        backend.open_files([chosen](Core::FilesDialogResult result) { chosen->set_value(std::move(result)); }, {}, {});
+
+        ASSERT_EQ(delivered.wait_for(5s), std::future_status::ready);
+        const auto result = delivered.get();
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(*result, (std::vector<std::filesystem::path> { "/tmp/z last.wav", "/tmp/a.wav", "/tmp/caf\xC3\xA9.wav" }));
+        backend.shutdown();
+    }
+
+    TEST(DBusBackendTest, ASingleFileDialogTakesTheFirstOfSeveralUris)
+    {
+        PortalRig rig;
+        REQUIRE_PORTAL(rig);
+        rig.portal->queue_reply({ .code = 0, .uri = "file:///tmp/first.wav", .more_uris = { "file:///tmp/second.wav" } });
+        Core::DBusBackend backend;
+        ASSERT_TRUE(backend.initialize());
+        auto outcome = std::make_shared<DialogOutcome>();
+
+        backend.open_file(record_into(outcome), {}, {});
+
+        ASSERT_TRUE(outcome->wait(5s));
+        std::this_thread::sleep_for(100ms);
+        EXPECT_EQ(outcome->calls(), 1);
+        const auto result = outcome->result();
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(result.value(), std::filesystem::path("/tmp/first.wav"));
         backend.shutdown();
     }
 

@@ -91,19 +91,47 @@ namespace {
         return nullptr;
     }
 
+    Core::FilesDialogCallback record_first_into(const std::shared_ptr<DialogOutcome>& outcome)
+    {
+        return [outcome](Core::FilesDialogResult result) {
+            if (result) {
+                outcome->set(result->front());
+            } else {
+                outcome->set(std::unexpected(result.error()));
+            }
+        };
+    }
+
+    enum class Dialog : uint8_t {
+        Open,
+        Save,
+        Files,
+        Folder,
+    };
+
     struct DialogKind {
         const char* name;
-        bool save;
+        Dialog dialog;
     };
 
     void present(Core::COMBackend& backend, const DialogKind& kind,
         const std::shared_ptr<DialogOutcome>& outcome, std::filesystem::path start_dir = {})
     {
         std::vector<Core::SystemFileFilter> filters { { "Audio", { "wav", "flac" } }, { "All", { "*" } } };
-        if (kind.save)
-            backend.save_file(record_into(outcome), "take.wav", filters, std::move(start_dir));
-        else
+        switch (kind.dialog) {
+        case Dialog::Open:
             backend.open_file(record_into(outcome), filters, std::move(start_dir));
+            break;
+        case Dialog::Save:
+            backend.save_file(record_into(outcome), "take.wav", filters, std::move(start_dir));
+            break;
+        case Dialog::Files:
+            backend.open_files(record_first_into(outcome), filters, std::move(start_dir));
+            break;
+        case Dialog::Folder:
+            backend.open_folder(record_into(outcome), std::move(start_dir));
+            break;
+        }
     }
 
     class ComDialogTest : public ::testing::TestWithParam<DialogKind> { };
@@ -112,7 +140,8 @@ namespace {
         return std::string(info.param.name);
     };
 
-    const auto k_kinds = ::testing::Values(DialogKind { "Open", false }, DialogKind { "Save", true });
+    const auto k_kinds = ::testing::Values(DialogKind { "Open", Dialog::Open }, DialogKind { "Save", Dialog::Save },
+        DialogKind { "Files", Dialog::Files }, DialogKind { "Folder", Dialog::Folder });
 
     TEST(ComBackendTest, InitializeAndShutdownAreIdempotent)
     {

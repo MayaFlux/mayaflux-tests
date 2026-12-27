@@ -116,9 +116,27 @@ namespace {
         return { { "Audio", { "wav", "flac" } }, { "All", { "*" } } };
     }
 
+    Core::FilesDialogCallback record_first_into(const std::shared_ptr<DialogOutcome>& outcome)
+    {
+        return [outcome](Core::FilesDialogResult result) {
+            if (result) {
+                outcome->set(result->front());
+            } else {
+                outcome->set(std::unexpected(result.error()));
+            }
+        };
+    }
+
+    enum class Dialog : uint8_t {
+        Open,
+        Save,
+        Files,
+        Folder,
+    };
+
     struct DialogKind {
         const char* name;
-        bool save;
+        Dialog dialog;
     };
 
     void present(Core::NSBackend& backend, const DialogKind& kind,
@@ -126,10 +144,20 @@ namespace {
         std::vector<Core::SystemFileFilter> filters = audio_filters(),
         fs::path start_dir = {})
     {
-        if (kind.save)
-            backend.save_file(record_into(outcome), "take.wav", std::move(filters), std::move(start_dir));
-        else
+        switch (kind.dialog) {
+        case Dialog::Open:
             backend.open_file(record_into(outcome), std::move(filters), std::move(start_dir));
+            break;
+        case Dialog::Save:
+            backend.save_file(record_into(outcome), "take.wav", std::move(filters), std::move(start_dir));
+            break;
+        case Dialog::Files:
+            backend.open_files(record_first_into(outcome), std::move(filters), std::move(start_dir));
+            break;
+        case Dialog::Folder:
+            backend.open_folder(record_into(outcome), std::move(start_dir));
+            break;
+        }
     }
 
     class NsDialogTest : public ::testing::TestWithParam<DialogKind> { };
@@ -138,7 +166,8 @@ namespace {
         return std::string(info.param.name);
     };
 
-    const auto k_kinds = ::testing::Values(DialogKind { "Open", false }, DialogKind { "Save", true });
+    const auto k_kinds = ::testing::Values(DialogKind { "Open", Dialog::Open }, DialogKind { "Save", Dialog::Save },
+        DialogKind { "Files", Dialog::Files }, DialogKind { "Folder", Dialog::Folder });
 
     TEST(NsBackendTest, InitializeAndShutdownAreIdempotent)
     {
@@ -199,7 +228,7 @@ namespace {
         present(backend, GetParam(), outcome);
 
         ASSERT_TRUE(panel->seen);
-        EXPECT_EQ(panel->is_open_panel, !GetParam().save);
+        EXPECT_EQ(panel->is_open_panel, GetParam().dialog != Dialog::Save);
         EXPECT_EQ(outcome->calls(), 1);
         const auto result = outcome->result();
         ASSERT_FALSE(result.has_value());
@@ -322,7 +351,7 @@ namespace {
         auto outcome = std::make_shared<DialogOutcome>();
         const auto panel = CocoaPanel::drive_next_panel(PanelAction::Cancel);
 
-        present(backend, DialogKind { "", param.save }, outcome, param.filters);
+        present(backend, DialogKind { "", param.save ? Dialog::Save : Dialog::Open }, outcome, param.filters);
 
         ASSERT_TRUE(panel->seen);
         auto extensions = panel->extensions;
@@ -345,12 +374,46 @@ namespace {
         auto outcome = std::make_shared<DialogOutcome>();
         const auto panel = CocoaPanel::drive_next_panel(PanelAction::Cancel);
 
-        present(backend, DialogKind { "Open", false }, outcome);
+        present(backend, DialogKind { "Open", Dialog::Open }, outcome);
 
         ASSERT_TRUE(panel->seen);
         EXPECT_TRUE(panel->is_open_panel);
         EXPECT_TRUE(panel->can_choose_files);
         EXPECT_FALSE(panel->can_choose_directories);
+        EXPECT_FALSE(panel->allows_multiple_selection);
+        backend.shutdown();
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, NsBackendTest, FilesPanelSelectsSeveralFiles, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::desktop_dialog, ::MayaFlux::Test::Meta::Capability::display, ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+    {
+        REQUIRE_DISPLAY();
+        Core::NSBackend backend;
+        ASSERT_TRUE(backend.initialize());
+        auto outcome = std::make_shared<DialogOutcome>();
+        const auto panel = CocoaPanel::drive_next_panel(PanelAction::Cancel);
+
+        present(backend, DialogKind { "Files", Dialog::Files }, outcome);
+
+        ASSERT_TRUE(panel->seen);
+        EXPECT_TRUE(panel->can_choose_files);
+        EXPECT_FALSE(panel->can_choose_directories);
+        EXPECT_TRUE(panel->allows_multiple_selection);
+        backend.shutdown();
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, NsBackendTest, FolderPanelSelectsOneDirectoryOnly, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::desktop_dialog, ::MayaFlux::Test::Meta::Capability::display, ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+    {
+        REQUIRE_DISPLAY();
+        Core::NSBackend backend;
+        ASSERT_TRUE(backend.initialize());
+        auto outcome = std::make_shared<DialogOutcome>();
+        const auto panel = CocoaPanel::drive_next_panel(PanelAction::Cancel);
+
+        present(backend, DialogKind { "Folder", Dialog::Folder }, outcome);
+
+        ASSERT_TRUE(panel->seen);
+        EXPECT_FALSE(panel->can_choose_files);
+        EXPECT_TRUE(panel->can_choose_directories);
         EXPECT_FALSE(panel->allows_multiple_selection);
         backend.shutdown();
     }
@@ -484,7 +547,7 @@ namespace {
         auto outcome = std::make_shared<DialogOutcome>();
         const auto panel = CocoaPanel::drive_next_panel(PanelAction::Cancel);
 
-        present(backend, DialogKind { "Save", true }, outcome);
+        present(backend, DialogKind { "Save", Dialog::Save }, outcome);
 
         ASSERT_TRUE(panel->seen);
         EXPECT_FALSE(panel->is_open_panel);
@@ -501,7 +564,7 @@ namespace {
         auto outcome = std::make_shared<DialogOutcome>();
         const auto panel = CocoaPanel::drive_next_panel(PanelAction::Accept);
 
-        present(backend, DialogKind { "Save", true }, outcome, audio_filters(), scratch.path());
+        present(backend, DialogKind { "Save", Dialog::Save }, outcome, audio_filters(), scratch.path());
 
         ASSERT_TRUE(panel->seen);
         EXPECT_EQ(outcome->calls(), 1);
