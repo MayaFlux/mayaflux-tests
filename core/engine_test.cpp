@@ -20,7 +20,7 @@
 #include "MayaFlux/Vruta/Clock.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 
-#ifdef MAYAFLUX_PLATFORM_LINUX
+#if defined(MAYAFLUX_PLATFORM_LINUX) || defined(MAYAFLUX_PLATFORM_MACOS)
 #include <csignal>
 #include <unistd.h>
 #endif
@@ -519,17 +519,8 @@ namespace {
     }
 #endif
 
-#ifdef MAYAFLUX_PLATFORM_LINUX
+#if defined(MAYAFLUX_PLATFORM_LINUX) || defined(MAYAFLUX_PLATFORM_MACOS)
     using SignalAction = struct sigaction;
-
-    void keep_running(int) { }
-
-    SignalAction action_of(int signal_number)
-    {
-        SignalAction action {};
-        sigaction(signal_number, nullptr, &action);
-        return action;
-    }
 
     void set_handler(int signal_number, void (*handler)(int))
     {
@@ -537,6 +528,84 @@ namespace {
         sigemptyset(&action.sa_mask);
         action.sa_handler = handler;
         sigaction(signal_number, &action, nullptr);
+    }
+
+    class ReportsItsRelease {
+    public:
+        explicit ReportsItsRelease(const Core::Engine& engine)
+            : m_engine(engine)
+        {
+        }
+
+        ReportsItsRelease(const ReportsItsRelease&) = delete;
+        ReportsItsRelease& operator=(const ReportsItsRelease&) = delete;
+
+        ~ReportsItsRelease()
+        {
+            std::fputs(m_engine.is_running() ? "released under a running engine\n" : "released after the engine stopped\n",
+                stderr);
+        }
+
+    private:
+        const Core::Engine& m_engine;
+    };
+
+    void say_so_and_leave(int)
+    {
+        constexpr char said[] = "the program's own handler\n";
+        [[maybe_unused]] const auto written = ::write(STDERR_FILENO, said, sizeof(said) - 1);
+        ::_exit(7);
+    }
+
+    class EngineQuitDeathTest : public ::testing::TestWithParam<int> { };
+
+    TEST_P(EngineQuitDeathTest, AQuitNobodyAwaitsEndsTheEngineAndThenTheProcess)
+    {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        EXPECT_EXIT(
+            {
+                set_handler(GetParam(), SIG_DFL);
+                Core::Engine engine;
+                engine.Start();
+                MayaFlux::store(std::make_shared<ReportsItsRelease>(engine));
+                kill(getpid(), GetParam());
+                std::this_thread::sleep_for(20s);
+                std::_Exit(1);
+            },
+            ::testing::KilledBySignal(GetParam()), "released after the engine stopped");
+    }
+
+    INSTANTIATE_TEST_SUITE_P(QuitSignals, EngineQuitDeathTest,
+        ::testing::Values(SIGINT, SIGTERM, SIGHUP),
+        [](const auto& info) {
+            return std::string(info.param == SIGINT ? "Interrupt" : info.param == SIGTERM ? "Terminate" : "Hangup");
+        });
+
+    TEST(EngineQuitHandlerDeathTest, TheProgramsOwnHandlerRunsOnceTheEngineHasEnded)
+    {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        EXPECT_EXIT(
+            {
+                set_handler(SIGTERM, say_so_and_leave);
+                Core::Engine engine;
+                engine.Start();
+                MayaFlux::store(std::make_shared<ReportsItsRelease>(engine));
+                kill(getpid(), SIGTERM);
+                std::this_thread::sleep_for(20s);
+                std::_Exit(1);
+            },
+            ::testing::ExitedWithCode(7), "released after the engine stopped.*the program's own handler");
+    }
+#endif
+
+#ifdef MAYAFLUX_PLATFORM_LINUX
+    void keep_running(int) { }
+
+    SignalAction action_of(int signal_number)
+    {
+        SignalAction action {};
+        sigaction(signal_number, nullptr, &action);
+        return action;
     }
 
     class EngineQuitSignalTest : public ::testing::TestWithParam<int> {
@@ -734,73 +803,6 @@ namespace {
 
         engine.End();
         sigaction(SIGTERM, &original, nullptr);
-    }
-
-    class ReportsItsRelease {
-    public:
-        explicit ReportsItsRelease(const Core::Engine& engine)
-            : m_engine(engine)
-        {
-        }
-
-        ReportsItsRelease(const ReportsItsRelease&) = delete;
-        ReportsItsRelease& operator=(const ReportsItsRelease&) = delete;
-
-        ~ReportsItsRelease()
-        {
-            std::fputs(m_engine.is_running() ? "released under a running engine\n" : "released after the engine stopped\n",
-                stderr);
-        }
-
-    private:
-        const Core::Engine& m_engine;
-    };
-
-    void say_so_and_leave(int)
-    {
-        constexpr char said[] = "the program's own handler\n";
-        [[maybe_unused]] const auto written = ::write(STDERR_FILENO, said, sizeof(said) - 1);
-        ::_exit(7);
-    }
-
-    class EngineQuitDeathTest : public ::testing::TestWithParam<int> { };
-
-    TEST_P(EngineQuitDeathTest, AQuitNobodyAwaitsEndsTheEngineAndThenTheProcess)
-    {
-        GTEST_FLAG_SET(death_test_style, "threadsafe");
-        EXPECT_EXIT(
-            {
-                set_handler(GetParam(), SIG_DFL);
-                Core::Engine engine;
-                engine.Start();
-                MayaFlux::store(std::make_shared<ReportsItsRelease>(engine));
-                kill(getpid(), GetParam());
-                std::this_thread::sleep_for(20s);
-                std::_Exit(1);
-            },
-            ::testing::KilledBySignal(GetParam()), "released after the engine stopped");
-    }
-
-    INSTANTIATE_TEST_SUITE_P(QuitSignals, EngineQuitDeathTest,
-        ::testing::Values(SIGINT, SIGTERM, SIGHUP),
-        [](const auto& info) {
-            return std::string(info.param == SIGINT ? "Interrupt" : info.param == SIGTERM ? "Terminate" : "Hangup");
-        });
-
-    TEST(EngineQuitHandlerDeathTest, TheProgramsOwnHandlerRunsOnceTheEngineHasEnded)
-    {
-        GTEST_FLAG_SET(death_test_style, "threadsafe");
-        EXPECT_EXIT(
-            {
-                set_handler(SIGTERM, say_so_and_leave);
-                Core::Engine engine;
-                engine.Start();
-                MayaFlux::store(std::make_shared<ReportsItsRelease>(engine));
-                kill(getpid(), SIGTERM);
-                std::this_thread::sleep_for(20s);
-                std::_Exit(1);
-            },
-            ::testing::ExitedWithCode(7), "released after the engine stopped.*the program's own handler");
     }
 
     class EngineStartedQuitTest : public ::testing::Test {

@@ -140,7 +140,7 @@ MAYAFLUX_TEST_WITH(TEST, GraphicsSubsystemTest, RegisterCallbacksBeforeInitializ
     EXPECT_THROW(rig.subsystem->register_callbacks(), std::runtime_error);
 }
 
-TEST(GraphicsSubsystemTest, EachProcessTickProcessesTheParallelUnit)
+TEST(GraphicsSubsystemTest, ProcessTickRefillsTheParallelUnitAsItsBlocksAreRead)
 {
     REQUIRE_VULKAN();
 
@@ -154,6 +154,11 @@ TEST(GraphicsSubsystemTest, EachProcessTickProcessesTheParallelUnit)
 
     rig.subsystem->process();
     EXPECT_DOUBLE_EQ(rig.buffers->get_buffer_data(Buffers::ProcessingToken::AUDIO_PARALLEL, 0).front(), 0.4);
+
+    const auto root = rig.buffers->get_root_audio_buffer(Buffers::ProcessingToken::AUDIO_PARALLEL, 0);
+    for (uint32_t block = 0; block < rig.buffers->get_parallel_lead_blocks(); ++block) {
+        EXPECT_DOUBLE_EQ(root->read_block().front(), 0.4);
+    }
 
     std::ranges::fill(child->get_data(), 0.7);
     rig.subsystem->process();
