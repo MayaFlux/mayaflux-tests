@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "MayaFlux/Core/Backends/System/NSBackend.hpp"
+#include "MayaFlux/Core/Engine.hpp"
 
 #include "../support/cocoa_event_injector.hpp"
 #include "../support/cocoa_panel_driver.hpp"
@@ -372,6 +373,108 @@ namespace {
     }
 
     INSTANTIATE_TEST_SUITE_P(NsBackend, NsDialogTest, k_kinds, k_kind_name);
+
+    std::function<void()> counts(const std::shared_ptr<std::atomic<int>>& heard)
+    {
+        return [heard] { heard->fetch_add(1); };
+    }
+
+    TEST(NSTerminationTest, AListenerCancelsTheRequestAndHearsIt)
+    {
+        REQUIRE_DISPLAY();
+        Core::NSBackend backend;
+        const auto heard = std::make_shared<std::atomic<int>>(0);
+        ASSERT_TRUE(backend.watch(Core::SystemMessage::QUIT, counts(heard)));
+        EXPECT_TRUE(CocoaInput::menu_carries_quit());
+
+        EXPECT_TRUE(CocoaInput::ask_application_to_terminate());
+        EXPECT_TRUE(CocoaInput::ask_application_to_terminate());
+        EXPECT_EQ(heard->load(), 2);
+    }
+
+    TEST(NSTerminationTest, WithoutAListenerTheRequestIsAllowed)
+    {
+        REQUIRE_DISPLAY();
+        const auto heard = std::make_shared<std::atomic<int>>(0);
+        {
+            Core::NSBackend backend;
+            ASSERT_TRUE(backend.watch(Core::SystemMessage::QUIT, counts(heard)));
+            backend.unwatch(Core::SystemMessage::QUIT);
+            EXPECT_FALSE(CocoaInput::ask_application_to_terminate());
+            ASSERT_TRUE(backend.watch(Core::SystemMessage::QUIT, counts(heard)));
+        }
+        EXPECT_FALSE(CocoaInput::ask_application_to_terminate());
+        EXPECT_EQ(heard->load(), 0);
+    }
+
+    TEST(NSTerminationTest, ASecondBackendDoesNotTakeTheRequestFromTheFirst)
+    {
+        REQUIRE_DISPLAY();
+        const auto held = std::make_shared<std::atomic<int>>(0);
+        const auto refused = std::make_shared<std::atomic<int>>(0);
+        Core::NSBackend holder;
+        ASSERT_TRUE(holder.watch(Core::SystemMessage::QUIT, counts(held)));
+        {
+            Core::NSBackend late;
+            EXPECT_FALSE(late.watch(Core::SystemMessage::QUIT, counts(refused)));
+        }
+        EXPECT_TRUE(CocoaInput::ask_application_to_terminate());
+        EXPECT_EQ(held->load(), 1);
+        EXPECT_EQ(refused->load(), 0);
+    }
+
+    TEST(NSTerminationDeathTest, TerminatingThroughTheApplicationReturnsWhileListening)
+    {
+        REQUIRE_DISPLAY();
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        EXPECT_EXIT(
+            {
+                Core::NSBackend backend;
+                const auto heard = std::make_shared<std::atomic<int>>(0);
+                static_cast<void>(backend.watch(Core::SystemMessage::QUIT, counts(heard)));
+                CocoaInput::terminate_application();
+                std::_Exit(heard->load() == 1 ? 7 : 1);
+            },
+            ::testing::ExitedWithCode(7), "");
+    }
+
+    TEST(NSTerminationDeathTest, PassingOnATerminationEndsTheApplication)
+    {
+        REQUIRE_DISPLAY();
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        EXPECT_EXIT(
+            {
+                Core::NSBackend backend;
+                const auto heard = std::make_shared<std::atomic<int>>(0);
+                static_cast<void>(backend.watch(Core::SystemMessage::QUIT, counts(heard)));
+                static_cast<void>(CocoaInput::ask_application_to_terminate());
+                backend.pass_on(Core::SystemMessage::QUIT);
+                for (int round = 0; round < 200; ++round) {
+                    CocoaInput::pump_main_queue();
+                    std::this_thread::sleep_for(10ms);
+                }
+                std::_Exit(7);
+            },
+            ::testing::ExitedWithCode(0), "");
+    }
+
+    TEST(NSTerminationDeathTest, ACocoaQuitReleasesAwait)
+    {
+        REQUIRE_DISPLAY();
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        EXPECT_EXIT(
+            {
+                std::thread([] {
+                    std::this_thread::sleep_for(10s);
+                    std::_Exit(1);
+                }).detach();
+                Core::Engine engine;
+                CocoaInput::ask_application_to_terminate_after(0.2);
+                engine.await_shutdown();
+                std::_Exit(engine.is_shutdown_requested() ? 0 : 2);
+            },
+            ::testing::ExitedWithCode(0), "");
+    }
 
     TEST(NsBackendTest, SavePanelCarriesSuggestedName)
     {

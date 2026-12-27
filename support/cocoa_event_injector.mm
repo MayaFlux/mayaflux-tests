@@ -304,6 +304,38 @@ double layer_scale(void* layer)
     return layer ? ((__bridge CALayer*)layer).contentsScale : 0.0;
 }
 
+bool ask_application_to_terminate()
+{
+    id<NSApplicationDelegate> delegate = NSApp.delegate;
+    return [delegate respondsToSelector:@selector(applicationShouldTerminate:)]
+        && [delegate applicationShouldTerminate:NSApp] == NSTerminateCancel;
+}
+
+void ask_application_to_terminate_after(double delay_seconds)
+{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(delay_seconds * NSEC_PER_SEC)),
+        dispatch_get_main_queue(), ^{
+            ask_application_to_terminate();
+        });
+}
+
+void terminate_application()
+{
+    [NSApp terminate:nil];
+}
+
+bool menu_carries_quit()
+{
+    for (NSMenuItem* entry in NSApp.mainMenu.itemArray) {
+        for (NSMenuItem* item in entry.submenu.itemArray) {
+            if (item.action == @selector(terminate:) && [item.keyEquivalent isEqualToString:@"q"]) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 }
 
 #endif

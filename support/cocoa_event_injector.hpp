@@ -108,6 +108,27 @@ bool close_requested(void* window);
 [[nodiscard]] bool is_metal_layer(void* layer);
 [[nodiscard]] double layer_scale(void* layer);
 
+/**
+ * @brief Ask the application delegate to terminate, as a Dock quit or logout does.
+ * @return True if the delegate cancelled it.
+ */
+bool ask_application_to_terminate();
+
+/**
+ * @brief The same question, asked from the main queue after @p delay_seconds.
+ */
+void ask_application_to_terminate_after(double delay_seconds);
+
+/**
+ * @brief Terminate through NSApplication. Returns only if the delegate cancels.
+ */
+void terminate_application();
+
+/**
+ * @brief True when the main menu has an item with the Command-Q terminate action.
+ */
+[[nodiscard]] bool menu_carries_quit();
+
 }
 
 #endif

@@ -211,6 +211,81 @@ namespace {
         backend.shutdown();
     }
 
+    MAYAFLUX_TEST_WITH(TEST, ComBackendTest, AMessageWindowsHasNoSourceForIsRefusedAndClaimsNothing, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+    {
+        Core::COMBackend first;
+        Core::COMBackend second;
+        for (const auto message : { Core::SystemMessage::USER1, Core::SystemMessage::USER2, Core::SystemMessage::RESUMED }) {
+            EXPECT_FALSE(first.watch(message, [] { }));
+            EXPECT_FALSE(second.watch(message, [] { }));
+        }
+        EXPECT_TRUE(first.watch(Core::SystemMessage::QUIT, [] { }));
+        EXPECT_FALSE(second.watch(Core::SystemMessage::QUIT, [] { }));
+        first.unwatch(Core::SystemMessage::QUIT);
+        EXPECT_TRUE(second.watch(Core::SystemMessage::QUIT, [] { }));
+    }
+
+    HWND own_session_window()
+    {
+        HWND found = nullptr;
+        while ((found = FindWindowExW(nullptr, found, L"MayaFluxSessionWindow", nullptr)) != nullptr) {
+            DWORD owner = 0;
+            GetWindowThreadProcessId(found, &owner);
+            if (owner == GetCurrentProcessId()) {
+                return found;
+            }
+        }
+        return nullptr;
+    }
+
+    std::optional<DWORD_PTR> send_to(HWND window, UINT message, WPARAM wparam)
+    {
+        DWORD_PTR answer = 0;
+        if (!SendMessageTimeoutW(window, message, wparam, 0, SMTO_ABORTIFHUNG, 2000, &answer)) {
+            return std::nullopt;
+        }
+        return answer;
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, ComSessionTest, TheEndSessionQueryIsAnsweredYesAndACancelledEndIsNotAQuit, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+    {
+        Core::COMBackend backend;
+        const auto heard = std::make_shared<std::atomic<int>>(0);
+        ASSERT_TRUE(backend.watch(Core::SystemMessage::QUIT, [heard] { heard->fetch_add(1); }));
+        const HWND window = own_session_window();
+        ASSERT_NE(window, nullptr);
+
+        EXPECT_EQ(send_to(window, WM_QUERYENDSESSION, 0), std::optional<DWORD_PTR>(TRUE));
+        EXPECT_TRUE(send_to(window, WM_ENDSESSION, FALSE).has_value());
+        EXPECT_EQ(heard->load(), 0);
+
+        backend.unwatch(Core::SystemMessage::QUIT);
+        EXPECT_EQ(send_to(window, WM_QUERYENDSESSION, 0), std::optional<DWORD_PTR>(TRUE));
+        EXPECT_TRUE(send_to(window, WM_ENDSESSION, TRUE).has_value()) << "an end nobody hears must not be held";
+        EXPECT_EQ(heard->load(), 0);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST, ComSessionDeathTest, ASessionEndReportsQuitAndPassingItOnEndsTheProcess, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+    {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        EXPECT_EXIT(
+            {
+                Core::COMBackend backend;
+                const auto heard = std::make_shared<std::atomic<int>>(0);
+                static_cast<void>(backend.watch(Core::SystemMessage::QUIT, [heard] { heard->fetch_add(1); }));
+                SendNotifyMessageW(own_session_window(), WM_ENDSESSION, TRUE, 0);
+                for (int round = 0; round < 200 && heard->load() == 0; ++round) {
+                    Sleep(10);
+                }
+                if (heard->load() == 0) {
+                    std::_Exit(1);
+                }
+                backend.pass_on(Core::SystemMessage::QUIT);
+                std::_Exit(2);
+            },
+            ::testing::ExitedWithCode(static_cast<int>(STATUS_CONTROL_C_EXIT)), "");
+    }
+
     INSTANTIATE_TEST_SUITE_P(ComBackend, ComDialogTest, k_kinds, k_kind_name);
 
 }

@@ -519,6 +519,27 @@ namespace {
         backend.shutdown();
     }
 
+    TEST(DBusBackendTest, MovingAnInitializedBackendHandsItsConnectionOverOnce)
+    {
+        PortalRig rig(false);
+        REQUIRE_PORTAL(rig);
+        std::optional<Core::DBusBackend> target;
+        {
+            Core::DBusBackend source;
+            ASSERT_TRUE(source.initialize());
+            target.emplace(std::move(source));
+            EXPECT_FALSE(source.is_initialized());
+        }
+        ASSERT_TRUE(target->is_initialized());
+
+        Core::DBusBackend assigned;
+        ASSERT_TRUE(assigned.initialize());
+        assigned = std::move(*target);
+        target.reset();
+        EXPECT_TRUE(assigned.is_initialized());
+        EXPECT_NO_THROW(assigned.shutdown());
+    }
+
     MAYAFLUX_TEST_WITH(TEST_P, DBusDialogTest, UninitializedBackendReportsBackendErrorSynchronously, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
     {
         Core::DBusBackend backend;
