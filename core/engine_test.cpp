@@ -805,6 +805,26 @@ namespace {
         sigaction(SIGTERM, &original, nullptr);
     }
 
+    TEST(EngineQuitHandlerDeathTest, AQuitAfterTheProgramEndedTheWaitStillEndsTheEngine)
+    {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        EXPECT_EXIT(
+            {
+                set_handler(SIGTERM, SIG_DFL);
+                Core::Engine engine;
+                engine.Start();
+                MayaFlux::store(std::make_shared<ReportsItsRelease>(engine));
+                auto waiting = start_await(engine);
+                while (waiting.wait_for(10ms) != std::future_status::ready) {
+                    engine.request_shutdown();
+                }
+                kill(getpid(), SIGTERM);
+                std::this_thread::sleep_for(20s);
+                std::_Exit(1);
+            },
+            ::testing::KilledBySignal(SIGTERM), "released after the engine stopped");
+    }
+
     class EngineStartedQuitTest : public ::testing::Test {
     protected:
         void SetUp() override
@@ -831,6 +851,19 @@ namespace {
         std::this_thread::sleep_for(100ms);
         EXPECT_TRUE(engine.is_running());
         engine.End();
+    }
+
+    TEST_F(EngineStartedQuitTest, AWaitTheProgramEndedLeavesTheEngineListening)
+    {
+        Core::Engine engine;
+        engine.Start();
+        auto finished = start_await(engine);
+        expect_still_parked(finished);
+        engine.request_shutdown();
+        expect_released(finished, "await_shutdown ended by the program");
+        EXPECT_NE(action_of(SIGTERM).sa_handler, keep_running);
+        engine.End();
+        EXPECT_EQ(action_of(SIGTERM).sa_handler, keep_running);
     }
 
     TEST_F(EngineStartedQuitTest, EndStopsListening)
