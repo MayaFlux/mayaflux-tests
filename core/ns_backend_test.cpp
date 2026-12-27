@@ -127,7 +127,7 @@ namespace {
         };
     }
 
-    enum class Dialog : uint8_t {
+    enum class PanelKind : uint8_t {
         Open,
         Save,
         Files,
@@ -136,7 +136,7 @@ namespace {
 
     struct DialogKind {
         const char* name;
-        Dialog dialog;
+        PanelKind dialog;
     };
 
     void present(Core::NSBackend& backend, const DialogKind& kind,
@@ -145,16 +145,16 @@ namespace {
         fs::path start_dir = {})
     {
         switch (kind.dialog) {
-        case Dialog::Open:
+        case PanelKind::Open:
             backend.open_file(record_into(outcome), std::move(filters), std::move(start_dir));
             break;
-        case Dialog::Save:
+        case PanelKind::Save:
             backend.save_file(record_into(outcome), "take.wav", std::move(filters), std::move(start_dir));
             break;
-        case Dialog::Files:
+        case PanelKind::Files:
             backend.open_files(record_first_into(outcome), std::move(filters), std::move(start_dir));
             break;
-        case Dialog::Folder:
+        case PanelKind::Folder:
             backend.open_folder(record_into(outcome), std::move(start_dir));
             break;
         }
@@ -166,8 +166,8 @@ namespace {
         return std::string(info.param.name);
     };
 
-    const auto k_kinds = ::testing::Values(DialogKind { "Open", Dialog::Open }, DialogKind { "Save", Dialog::Save },
-        DialogKind { "Files", Dialog::Files }, DialogKind { "Folder", Dialog::Folder });
+    const auto k_kinds = ::testing::Values(DialogKind { "Open", PanelKind::Open }, DialogKind { "Save", PanelKind::Save },
+        DialogKind { "Files", PanelKind::Files }, DialogKind { "Folder", PanelKind::Folder });
 
     TEST(NsBackendTest, InitializeAndShutdownAreIdempotent)
     {
@@ -228,7 +228,7 @@ namespace {
         present(backend, GetParam(), outcome);
 
         ASSERT_TRUE(panel->seen);
-        EXPECT_EQ(panel->is_open_panel, GetParam().dialog != Dialog::Save);
+        EXPECT_EQ(panel->is_open_panel, GetParam().dialog != PanelKind::Save);
         EXPECT_EQ(outcome->calls(), 1);
         const auto result = outcome->result();
         ASSERT_FALSE(result.has_value());
@@ -351,7 +351,7 @@ namespace {
         auto outcome = std::make_shared<DialogOutcome>();
         const auto panel = CocoaPanel::drive_next_panel(PanelAction::Cancel);
 
-        present(backend, DialogKind { "", param.save ? Dialog::Save : Dialog::Open }, outcome, param.filters);
+        present(backend, DialogKind { "", param.save ? PanelKind::Save : PanelKind::Open }, outcome, param.filters);
 
         ASSERT_TRUE(panel->seen);
         auto extensions = panel->extensions;
@@ -374,7 +374,7 @@ namespace {
         auto outcome = std::make_shared<DialogOutcome>();
         const auto panel = CocoaPanel::drive_next_panel(PanelAction::Cancel);
 
-        present(backend, DialogKind { "Open", Dialog::Open }, outcome);
+        present(backend, DialogKind { "Open", PanelKind::Open }, outcome);
 
         ASSERT_TRUE(panel->seen);
         EXPECT_TRUE(panel->is_open_panel);
@@ -392,7 +392,7 @@ namespace {
         auto outcome = std::make_shared<DialogOutcome>();
         const auto panel = CocoaPanel::drive_next_panel(PanelAction::Cancel);
 
-        present(backend, DialogKind { "Files", Dialog::Files }, outcome);
+        present(backend, DialogKind { "Files", PanelKind::Files }, outcome);
 
         ASSERT_TRUE(panel->seen);
         EXPECT_TRUE(panel->can_choose_files);
@@ -409,7 +409,7 @@ namespace {
         auto outcome = std::make_shared<DialogOutcome>();
         const auto panel = CocoaPanel::drive_next_panel(PanelAction::Cancel);
 
-        present(backend, DialogKind { "Folder", Dialog::Folder }, outcome);
+        present(backend, DialogKind { "Folder", PanelKind::Folder }, outcome);
 
         ASSERT_TRUE(panel->seen);
         EXPECT_FALSE(panel->can_choose_files);
@@ -547,7 +547,7 @@ namespace {
         auto outcome = std::make_shared<DialogOutcome>();
         const auto panel = CocoaPanel::drive_next_panel(PanelAction::Cancel);
 
-        present(backend, DialogKind { "Save", Dialog::Save }, outcome);
+        present(backend, DialogKind { "Save", PanelKind::Save }, outcome);
 
         ASSERT_TRUE(panel->seen);
         EXPECT_FALSE(panel->is_open_panel);
@@ -564,7 +564,7 @@ namespace {
         auto outcome = std::make_shared<DialogOutcome>();
         const auto panel = CocoaPanel::drive_next_panel(PanelAction::Accept);
 
-        present(backend, DialogKind { "Save", Dialog::Save }, outcome, audio_filters(), scratch.path());
+        present(backend, DialogKind { "Save", PanelKind::Save }, outcome, audio_filters(), scratch.path());
 
         ASSERT_TRUE(panel->seen);
         EXPECT_EQ(outcome->calls(), 1);
