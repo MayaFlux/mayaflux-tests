@@ -130,6 +130,13 @@ namespace {
         std::vector<PortalFilter> filters;
     };
 
+    struct InhibitCall {
+        std::string parent;
+        uint32_t flags { 0 };
+        std::string reason;
+        std::string path;
+    };
+
     struct PortalReply {
         uint32_t code { 0 };
         std::optional<std::string> uri;
@@ -329,6 +336,18 @@ namespace {
             return m_calls;
         }
 
+        [[nodiscard]] std::vector<InhibitCall> inhibits() const
+        {
+            std::scoped_lock lock(m_mutex);
+            return m_inhibits;
+        }
+
+        [[nodiscard]] std::vector<std::string> closed() const
+        {
+            std::scoped_lock lock(m_mutex);
+            return m_closed;
+        }
+
     private:
         struct Pending {
             std::string path;
@@ -348,8 +367,61 @@ namespace {
             }
         }
 
+        void take_inhibit(DBusMessage* message)
+        {
+            InhibitCall call;
+            DBusMessageIter args, options;
+            dbus_message_iter_init(message, &args);
+            const char* parent = nullptr;
+            dbus_message_iter_get_basic(&args, static_cast<void*>(&parent));
+            call.parent = parent ? parent : "";
+            dbus_message_iter_next(&args);
+            dbus_message_iter_get_basic(&args, &call.flags);
+            dbus_message_iter_next(&args);
+            dbus_message_iter_recurse(&args, &options);
+            while (dbus_message_iter_get_arg_type(&options) == DBUS_TYPE_DICT_ENTRY) {
+                DBusMessageIter entry, variant;
+                dbus_message_iter_recurse(&options, &entry);
+                const char* key = nullptr;
+                dbus_message_iter_get_basic(&entry, static_cast<void*>(&key));
+                dbus_message_iter_next(&entry);
+                dbus_message_iter_recurse(&entry, &variant);
+                if (std::string_view(key) == "reason") {
+                    const char* reason = nullptr;
+                    dbus_message_iter_get_basic(&variant, static_cast<void*>(&reason));
+                    call.reason = reason ? reason : "";
+                }
+                dbus_message_iter_next(&options);
+            }
+
+            {
+                std::scoped_lock lock(m_mutex);
+                call.path = "/org/freedesktop/portal/desktop/request/mock/i" + std::to_string(m_inhibits.size());
+                m_inhibits.push_back(call);
+            }
+
+            DBusMessage* method_return = dbus_message_new_method_return(message);
+            DBusMessageIter iter;
+            dbus_message_iter_init_append(method_return, &iter);
+            const char* path_cstr = call.path.c_str();
+            dbus_message_iter_append_basic(&iter, DBUS_TYPE_OBJECT_PATH, static_cast<const void*>(&path_cstr));
+            dbus_connection_send(m_connection, method_return, nullptr);
+            dbus_connection_flush(m_connection);
+            dbus_message_unref(method_return);
+        }
+
         void handle(DBusMessage* message)
         {
+            if (dbus_message_is_method_call(message, "org.freedesktop.portal.Inhibit", "Inhibit")) {
+                take_inhibit(message);
+                return;
+            }
+            if (dbus_message_is_method_call(message, k_request_iface, "Close")) {
+                std::scoped_lock lock(m_mutex);
+                m_closed.emplace_back(dbus_message_get_path(message));
+                return;
+            }
+
             const bool open = dbus_message_is_method_call(message, k_chooser_iface, "OpenFile");
             const bool save = dbus_message_is_method_call(message, k_chooser_iface, "SaveFile");
             if (!open && !save)
@@ -403,6 +475,8 @@ namespace {
         std::atomic<bool> m_stop { false };
         mutable std::mutex m_mutex;
         std::vector<PortalCall> m_calls;
+        std::vector<InhibitCall> m_inhibits;
+        std::vector<std::string> m_closed;
         std::deque<PortalReply> m_replies;
         std::vector<Pending> m_pending;
     };
@@ -975,6 +1049,71 @@ namespace {
         const auto result = outcome->result();
         ASSERT_TRUE(result.has_value());
         EXPECT_EQ(result.value(), std::filesystem::path("/tmp/first.wav"));
+        backend.shutdown();
+    }
+
+    bool closes_reach(const MockPortal& portal, size_t count)
+    {
+        for (int round = 0; round < 500 && portal.closed().size() < count; ++round) {
+            std::this_thread::sleep_for(10ms);
+        }
+        std::this_thread::sleep_for(50ms);
+        return portal.closed().size() == count;
+    }
+
+    TEST(DBusBackendTest, KeepingAwakeAsksOnceForIdleAndAllowingSleepClosesThatRequest)
+    {
+        PortalRig rig;
+        REQUIRE_PORTAL(rig);
+        Core::DBusBackend backend;
+        ASSERT_TRUE(backend.initialize());
+
+        EXPECT_TRUE(backend.keep_awake("Recording a take"));
+        EXPECT_TRUE(backend.keep_awake("Something else"));
+
+        const auto asked = rig.portal->inhibits();
+        ASSERT_EQ(asked.size(), 1U);
+        EXPECT_TRUE(asked[0].parent.empty());
+        EXPECT_EQ(asked[0].flags, 8U);
+        EXPECT_EQ(asked[0].reason, "Recording a take");
+        EXPECT_TRUE(rig.portal->closed().empty());
+
+        backend.allow_sleep();
+        backend.allow_sleep();
+        ASSERT_TRUE(closes_reach(*rig.portal, 1));
+        EXPECT_EQ(rig.portal->closed()[0], asked[0].path);
+
+        EXPECT_TRUE(backend.keep_awake("Again"));
+        EXPECT_EQ(rig.portal->inhibits().size(), 2U);
+        backend.shutdown();
+        ASSERT_TRUE(closes_reach(*rig.portal, 2));
+        EXPECT_EQ(rig.portal->closed()[1], rig.portal->inhibits()[1].path);
+    }
+
+    TEST(DBusBackendTest, AHoldMovesWithItsBackendAndIsReleasedOnce)
+    {
+        PortalRig rig;
+        REQUIRE_PORTAL(rig);
+        {
+            Core::DBusBackend source;
+            ASSERT_TRUE(source.initialize());
+            ASSERT_TRUE(source.keep_awake("Moving"));
+            Core::DBusBackend target(std::move(source));
+            source.allow_sleep();
+            EXPECT_TRUE(rig.portal->closed().empty());
+        }
+        EXPECT_TRUE(closes_reach(*rig.portal, 1));
+    }
+
+    TEST(DBusBackendTest, KeepingAwakeFailsWithoutABackendOrAPortal)
+    {
+        PortalRig rig(false);
+        REQUIRE_PORTAL(rig);
+        Core::DBusBackend backend;
+        EXPECT_FALSE(backend.keep_awake("Too early"));
+        ASSERT_TRUE(backend.initialize());
+        EXPECT_FALSE(backend.keep_awake("Nobody to ask"));
+        EXPECT_NO_THROW(backend.allow_sleep());
         backend.shutdown();
     }
 

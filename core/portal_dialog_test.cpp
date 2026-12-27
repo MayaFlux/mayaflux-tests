@@ -22,6 +22,17 @@ namespace {
         void unwatch(Core::SystemMessage) override { }
         void pass_on(Core::SystemMessage) override { }
 
+        bool keep_awake(const std::string& reason) override
+        {
+            reasons.push_back(reason);
+            return true;
+        }
+
+        void allow_sleep() override { ++allowed; }
+
+        std::vector<std::string> reasons;
+        int allowed { 0 };
+
         void open_file(Core::FileDialogCallback callback, std::vector<Core::SystemFileFilter>,
             std::filesystem::path start_dir) override
         {
@@ -88,6 +99,20 @@ namespace {
 
         EXPECT_EQ(count, 0U);
         EXPECT_EQ(said, Core::SystemDialogError::Cancelled);
+    }
+
+    TEST_F(PortalDialogTest, KeepingAwakeReachesTheBackendOnlyWhileInitialized)
+    {
+        const auto backend = std::make_shared<AnsweringBackend>();
+        EXPECT_FALSE(Portal::System::keep_awake("Too early"));
+        EXPECT_NO_THROW(Portal::System::allow_sleep());
+        ASSERT_TRUE(Portal::System::initialize(backend));
+
+        EXPECT_TRUE(Portal::System::keep_awake("Recording"));
+        Portal::System::allow_sleep();
+
+        EXPECT_EQ(backend->reasons, (std::vector<std::string> { "Recording" }));
+        EXPECT_EQ(backend->allowed, 1);
     }
 
     TEST_F(PortalDialogTest, WithoutThePortalEveryNewDialogReportsBackendErrorAtOnce)

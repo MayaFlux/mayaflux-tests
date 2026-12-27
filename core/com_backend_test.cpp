@@ -163,6 +163,20 @@ namespace {
         backend.shutdown();
     }
 
+    TEST(ComBackendTest, KeepingAwakeIsTakenOnlyWhileInitialized)
+    {
+        Core::COMBackend backend;
+        EXPECT_FALSE(backend.keep_awake("Too early"));
+        ASSERT_TRUE(backend.initialize());
+        EXPECT_TRUE(backend.keep_awake("Recording a take"));
+        EXPECT_TRUE(backend.keep_awake("Recording a take"));
+        backend.allow_sleep();
+        backend.allow_sleep();
+        EXPECT_TRUE(backend.keep_awake("Again"));
+        backend.shutdown();
+        EXPECT_FALSE(backend.keep_awake("Too late"));
+    }
+
     MAYAFLUX_TEST_WITH(TEST_P, ComDialogTest, UninitializedBackendReportsBackendErrorSynchronously, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
     {
         Core::COMBackend backend;
