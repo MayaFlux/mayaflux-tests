@@ -49,6 +49,26 @@ namespace {
             return ::testing::AssertionSuccess();
         }
 
+        /**
+         * @brief Whether the time left until the next frame ends on the frame grid of the reset.
+         */
+        ::testing::AssertionResult next_frame_is_on_the_grid() const
+        {
+            const auto boundary = m_frame * static_cast<int64_t>(m_clock.current_position() + 1);
+
+            const auto before = Clock::now();
+            const std::chrono::nanoseconds until = m_clock.time_until_next_frame();
+            const auto after = Clock::now();
+
+            const std::chrono::nanoseconds least = std::max<std::chrono::nanoseconds>(0ns, m_before_reset + boundary - after);
+            const std::chrono::nanoseconds most = std::max<std::chrono::nanoseconds>(0ns, m_after_reset + boundary - before);
+            if (until < least || until > most) {
+                return ::testing::AssertionFailure()
+                    << until.count() << " ns until the next frame is outside [" << least.count() << ", " << most.count() << "]";
+            }
+            return ::testing::AssertionSuccess();
+        }
+
     private:
         Vruta::FrameClock& m_clock;
         std::chrono::nanoseconds m_frame;
@@ -126,9 +146,8 @@ TEST(FrameClockTest, TheNextFrameTimeIsTheNextBoundaryNotATickPlusAFrame)
 
     std::this_thread::sleep_for(frame_of(fps) * 16 / 10);
     ASSERT_TRUE(bounds.tick());
-    ASSERT_EQ(clock.current_position(), 1U) << "the sleep overshot past the second boundary";
-
-    EXPECT_LE(clock.time_until_next_frame(), frame_of(fps) / 2);
+    EXPECT_GE(clock.current_position(), 1U);
+    EXPECT_TRUE(bounds.next_frame_is_on_the_grid());
 }
 
 TEST(FrameClockTest, AForcedTickAdvancesExactlyAndWallTimeCountsFromItAfterwards)
@@ -189,22 +208,25 @@ TEST(FrameClockTest, ALoopPacedByWaitingForTheNextFrameAdvancesEveryTickAndKeeps
     }
 }
 
-TEST(FrameClockTest, TheMeasuredRateOfAPacedLoopIsNearTheTarget)
+TEST(FrameClockTest, TheMeasuredRateFollowsTheSpacingOfTheTicks)
 {
-    constexpr uint32_t fps = 50;
+    constexpr uint32_t fps = 100;
     Vruta::FrameClock clock(fps);
+    auto previous = Clock::now();
     clock.reset();
 
-    std::this_thread::sleep_for(frame_of(fps) * 11 / 10);
-    clock.tick();
-    clock.wait_for_next_frame();
-    for (int tick = 0; tick < 60; ++tick) {
+    double slowest = fps;
+    for (int tick = 0; tick < 40; ++tick) {
+        std::this_thread::sleep_for(50ms);
+        const auto before = Clock::now();
         clock.tick();
-        clock.wait_for_next_frame();
+        const auto after = Clock::now();
+        slowest = std::min(slowest, 1.0 / std::chrono::duration<double>(after - previous).count());
+        previous = before;
     }
 
-    EXPECT_GT(clock.get_measured_fps(), 35.0);
-    EXPECT_LT(clock.get_measured_fps(), 65.0);
+    EXPECT_GE(clock.get_measured_fps(), slowest);
+    EXPECT_LT(clock.get_measured_fps(), 25.0) << "ticks at least 50 ms apart are at most 20 a second";
 }
 
 TEST(FrameClockTest, ForcedTicksAreExactAndAdditiveWhateverTheWallTime)
