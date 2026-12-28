@@ -1,6 +1,8 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
+#include <thread>
+
 
 #include "../support/vulkan_test_support.hpp"
 
@@ -496,6 +498,26 @@ namespace {
         for (size_t i = 0; i < bytes.size(); ++i) {
             EXPECT_EQ(bytes[i], (i >= 4 && i < 12) ? 0x22 : 0xAA) << "byte " << i;
         }
+    }
+
+    TEST_P(StagingUtilsDeviceTest, ATransferIsSeenToCompleteWithoutBeingResolved)
+    {
+        const auto buffer = make_filled(64, 7);
+        std::shared_ptr<VKBuffer> staging;
+        const auto slot = Buffers::generation_slot(Buffers::gpu_buffer_handle(buffer));
+        auto handle = Buffers::download_back_buffer_async(slot, 64, staging);
+        track(staging);
+        EXPECT_EQ(static_cast<bool>(handle), device_local());
+
+        for (int i = 0; i < 2000 && !Buffers::transfer_complete(handle); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        EXPECT_TRUE(Buffers::transfer_complete(handle));
+
+        std::vector<uint8_t> bytes(64);
+        Buffers::resolve_back_buffer_read(handle, slot, bytes.data(), bytes.size(), staging);
+        EXPECT_EQ(bytes, std::vector<uint8_t>(64, 7));
+        EXPECT_TRUE(Buffers::transfer_complete(handle));
     }
 
     TEST_P(StagingUtilsDeviceTest, EnsureGpuCapacityGrowsOnlyWhenTooSmall)
