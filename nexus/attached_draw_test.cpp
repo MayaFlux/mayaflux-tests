@@ -588,17 +588,21 @@ namespace {
         show(20.0F);
         cycle();
         const Held held(*service);
-        held.release();
-
         for (const auto& hull : hulls) {
             hull->refit();
         }
+        for (const auto& hull : hulls) {
+            hull->evaluate(1U, {});
+        }
+        EXPECT_EQ(held.copies(), 1);
+        held.release();
+
         EXPECT_TRUE(until([&] {
             for (const auto& hull : hulls)
                 hull->evaluate(1U, {});
             return std::ranges::all_of(hulls, [](const auto& hull) { return hull->contains({ k_shift + 2.0F, 22.0F, 2.0F }); });
         }));
-        EXPECT_LE(held.copies(), 2);
+        EXPECT_EQ(held.copies(), 2);
     }
 
     TEST_P(NexusFieldCloudTest, AHullDroppedDuringItsCopyLeavesTheNextOneWorking)
