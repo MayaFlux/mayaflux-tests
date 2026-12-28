@@ -1011,6 +1011,48 @@ namespace {
         EXPECT_TRUE(stream->get_dynamic_data(a).empty());
     }
 
+    TEST(DynamicSoundStreamTest, DataOfADynamicSlotStaysWhereItIsAsOthersAreAdded)
+    {
+        const auto stream = dynamic_sound_make_stream(OrganizationStrategy::PLANAR, 2);
+        const uint32_t first = stream->allocate_dynamic_slot();
+        auto& data = stream->get_dynamic_data(first);
+        data.push_back(std::vector<double> { 7.0 });
+
+        for (int i = 0; i < 200; ++i) {
+            (void)stream->allocate_dynamic_slot();
+        }
+
+        EXPECT_EQ(&data, &stream->get_dynamic_data(first));
+        EXPECT_EQ(std::get<std::vector<double>>(data.front()), std::vector<double> { 7.0 });
+    }
+
+    TEST(DynamicSoundStreamTest, ThreadsNeverHoldTheSameDynamicSlot)
+    {
+        const auto stream = dynamic_sound_make_stream(OrganizationStrategy::PLANAR, 2);
+        std::atomic<int> shared { 0 };
+        {
+            std::vector<std::jthread> threads;
+            for (int t = 0; t < 4; ++t) {
+                threads.emplace_back([&, t] {
+                    for (int i = 0; i < 2000; ++i) {
+                        const uint32_t slot = stream->allocate_dynamic_slot();
+                        const double mark = (t * 10000.0) + i;
+                        auto& data = stream->get_dynamic_data(slot);
+                        data.emplace_back(std::vector<double> { mark });
+                        std::this_thread::yield();
+                        if (data.size() != 1 || std::get<std::vector<double>>(data.front()).front() != mark) {
+                            shared.fetch_add(1);
+                        }
+                        stream->release_dynamic_slot(slot);
+                    }
+                });
+            }
+        }
+
+        EXPECT_EQ(shared.load(), 0);
+        EXPECT_LT(stream->allocate_dynamic_slot(), 4U);
+    }
+
     TEST(DynamicSoundStreamTest, UnknownDynamicSlotsAreRefused)
     {
         const auto stream = dynamic_sound_make_stream(OrganizationStrategy::PLANAR, 2);
