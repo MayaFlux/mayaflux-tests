@@ -191,6 +191,26 @@ TEST_F(WorkerChainTest, UntilEndsTheChain)
     EXPECT_EQ(count.load(), 3);
 }
 
+TEST_F(WorkerChainTest, AChainCancelledWhileItWaitsReportsOnceAndCanStartAgain)
+{
+    std::atomic<int> steps { 0 };
+    std::atomic<int> reported { 0 };
+    auto chain = make_chain("again");
+    chain.then([&steps] { ++steps; }).then([&steps] { steps += 100; }, 30.0).on_complete([&reported] { ++reported; });
+
+    chain.start();
+    ASSERT_TRUE(eventually([&] { return steps.load() == 1; }));
+    chain.cancel();
+    EXPECT_FALSE(chain.is_active());
+    EXPECT_TRUE(eventually([&] { return reported.load() == 1; }));
+
+    chain.start();
+    EXPECT_TRUE(eventually([&] { return steps.load() == 2; }));
+    chain.cancel();
+    EXPECT_TRUE(eventually([&] { return reported.load() == 2; }));
+    EXPECT_EQ(steps.load(), 2);
+}
+
 TEST_F(WorkerChainTest, ParallelLanesStartOnTheParentsWorkerAndTheChainWaitsForThem)
 {
     const auto worker = scheduler->add_worker("lanes");

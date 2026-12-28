@@ -117,6 +117,56 @@ namespace {
         }
     }
 
+#ifndef _WIN32
+    TEST_F(TasksOnWorkerTest, AMetroStoppedByItsOwnCallbackFallsSilentAndLeavesTheWorkerIdle)
+    {
+        const auto self = std::make_shared<std::weak_ptr<Vruta::Routine>>();
+        const auto routine = Kriya::metro(
+            0.001, [self, beat = note(0)] {
+                beat();
+                if (const auto live = self->lock()) {
+                    live->set_should_terminate(true);
+                }
+            },
+            k_worker);
+        *self = routine;
+        scheduler->add_task(routine, "stops_itself");
+        ASSERT_TRUE(within([&] { return seen->count() == 1; }));
+        std::this_thread::sleep_for(20ms);
+
+        const std::clock_t before = std::clock();
+        std::this_thread::sleep_for(200ms);
+        const double busy = static_cast<double>(std::clock() - before) / CLOCKS_PER_SEC;
+
+        EXPECT_LT(busy, 0.1) << "the worker spins on a deadline nobody will take";
+        EXPECT_EQ(seen->count(), 1U);
+    }
+#endif
+
+    TEST_F(TasksOnWorkerTest, ARoutineStoppedFromInsideLeavesTheOthersOnItsWorkerRunning)
+    {
+        const auto self = std::make_shared<std::weak_ptr<Vruta::Routine>>();
+        const auto routine = Kriya::each_cycle(
+            [self, beat = note(1)] {
+                beat();
+                if (const auto live = self->lock()) {
+                    live->set_should_terminate(true);
+                }
+            },
+            k_worker);
+        *self = routine;
+        scheduler->add_task(Kriya::metro(0.002, note(0), k_worker), "goes_on");
+        scheduler->add_task(routine, "stops_itself");
+
+        EXPECT_TRUE(within([&] { return seen->count() >= 20; }));
+        ASSERT_TRUE(scheduler->cancel_task("stops_itself"));
+        const size_t reached = seen->count();
+        EXPECT_TRUE(within([&] { return seen->count() >= reached + 5; }));
+
+        const std::scoped_lock lock(seen->mutex);
+        EXPECT_EQ(std::ranges::count(seen->order, 1), 1);
+    }
+
     TEST_F(TasksOnWorkerTest, EachCyclePacesItselfOnAWorkerAndLeavesRoomForOthers)
     {
         const auto other = std::make_shared<Seen>();

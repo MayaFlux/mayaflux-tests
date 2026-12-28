@@ -934,6 +934,49 @@ TEST_F(SchedulerTest, FreeRoutineRunsOnItsOwnThreadUntilCancelled)
     EXPECT_TRUE(settles(count));
 }
 
+TEST_F(SchedulerTest, AFreeRoutineToldToStopStaysListedUntilCancelledAndThenGivesUpItsName)
+{
+    auto stopped = scheduler_make_count();
+    auto completions = scheduler_make_count();
+    auto routine = make_counting(SchedToken::CONDITIONAL, stopped);
+    routine->on_complete([completions] { completions->fetch_add(1); });
+    scheduler->add_task(routine, "same");
+    ASSERT_TRUE(wait_until([&stopped] { return stopped->load() >= 3; }));
+
+    routine->set_should_terminate(true);
+    EXPECT_TRUE(settles(stopped));
+    EXPECT_EQ(scheduler->get_task("same"), routine);
+    EXPECT_TRUE(scheduler->cancel_task(routine));
+    EXPECT_TRUE(wait_until([this] { return scheduler->get_task("same") == nullptr; }));
+    EXPECT_EQ(completions->load(), 1);
+
+    auto next = scheduler_make_count();
+    scheduler->add_task(make_counting(SchedToken::CONDITIONAL, next), "same");
+    EXPECT_TRUE(wait_until([&next] { return next->load() >= 3; }));
+}
+
+TEST_F(SchedulerTest, AStoppedFreeRoutineNeitherHoldsBackTheOthersNorCompletesTwiceAtShutdown)
+{
+    auto stopped = scheduler_make_count();
+    auto running = scheduler_make_count();
+    auto completions = scheduler_make_count();
+    auto routine = make_counting(SchedToken::CONDITIONAL, stopped);
+    routine->on_complete([completions] { completions->fetch_add(1); });
+    scheduler->add_task(routine, "stopped");
+    scheduler->add_task(Kriya::metro(0.002, [running] { running->fetch_add(1); }, SchedToken::CONDITIONAL), "metro");
+    scheduler->add_task(make_counting(SchedToken::CONDITIONAL, running), "polled");
+    ASSERT_TRUE(wait_until([&stopped] { return stopped->load() >= 3; }));
+
+    routine->set_should_terminate(true);
+    EXPECT_TRUE(settles(stopped));
+    const int reached = running->load();
+    EXPECT_TRUE(wait_until([&] { return running->load() >= reached + 10; }));
+
+    scheduler->terminate_all_tasks();
+    EXPECT_EQ(completions->load(), 1);
+    EXPECT_TRUE(scheduler->get_task_names(SchedToken::CONDITIONAL).empty());
+}
+
 TEST_F(SchedulerTest, DISABLED_FreeRoutineCancelledByRoutineBeforeItIsRegistered)
 {
     auto count = scheduler_make_count();
