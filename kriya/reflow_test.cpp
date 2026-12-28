@@ -564,5 +564,178 @@ namespace {
         EXPECT_EQ(written.values.size(), after);
     }
 
+    /** Shares a frame only while something holds it, as the file sources do, and counts what it had to load. */
+    class Loading final : public FrameSource<int> {
+    public:
+        explicit Loading(size_t count, double step = 0.125)
+            : m_times(every(step))
+            , m_live(count)
+        {
+        }
+
+        [[nodiscard]] size_t count() const override { return m_live.size(); }
+        [[nodiscard]] const TimeSampling& time_sampling() const override { return m_times; }
+
+        [[nodiscard]] std::shared_ptr<const int> read(size_t index) const override
+        {
+            if (auto held = m_live[index].lock()) {
+                return held;
+            }
+            loads.push_back(index);
+            auto frame = std::make_shared<const int>(static_cast<int>(index) * 10);
+            m_live[index] = frame;
+            return frame;
+        }
+
+        [[nodiscard]] size_t alive() const
+        {
+            return static_cast<size_t>(std::ranges::count_if(m_live, [](const auto& frame) { return !frame.expired(); }));
+        }
+
+        mutable std::vector<size_t> loads;
+
+    private:
+        TimeSampling m_times;
+        mutable std::vector<std::weak_ptr<const int>> m_live;
+    };
+
+    FrameOperation<int> weighted_mean()
+    {
+        return FrameOperation<int>::mix([](const FrameContext&, std::span<const WeightedFrame<int>> picks) {
+            double sum = 0.0;
+            double total = 0.0;
+            for (const auto& pick : picks) {
+                sum += *pick.frame * pick.weight;
+                total += pick.weight;
+            }
+            return std::make_shared<const int>(static_cast<int>(std::lround(sum / total)));
+        });
+    }
+
+    TEST(ReflowTest, ABlendLoadsEachFrameOfASourceOnce)
+    {
+        for (const bool own_lane : { false, true }) {
+            SCOPED_TRACE(own_lane);
+            Written written;
+            const auto source = std::make_shared<Loading>(5);
+            auto description = builder(source, written).selection(FrameSelection::Blend).operation(weighted_mean());
+            if (own_lane) {
+                description.route({ .course = reflow_over(0.0, 0.5, CourseEdge::Once, 0.25),
+                    .operations = { FrameOperation<int>::transform([](const FrameContext&, std::shared_ptr<const int> frame) { return frame; }) } });
+            } else {
+                description.course(reflow_over(0.0, 0.5, CourseEdge::Once, 0.25));
+            }
+            const auto reflow = description.build();
+            ASSERT_NE(reflow, nullptr);
+
+            run(*reflow, 20);
+
+            EXPECT_EQ(source->loads, (std::vector<size_t> { 0, 1, 2, 3, 4 }));
+            ASSERT_GE(written.values.size(), 6U);
+            EXPECT_EQ((std::vector<int> { written.values.begin(), written.values.begin() + 6 }), (std::vector<int> { 0, 3, 5, 8, 10, 13 }));
+            EXPECT_LE(source->alive(), 2U);
+        }
+    }
+
+    TEST(ReflowTest, APausedBlendLoadsNothingMore)
+    {
+        Written written;
+        const auto source = std::make_shared<Loading>(5);
+        const auto reflow = builder(source, written)
+                                .selection(FrameSelection::Blend)
+                                .operation(weighted_mean())
+                                .course(reflow_over(0.0, 0.5, CourseEdge::Once, 0.25))
+                                .build();
+        ASSERT_NE(reflow, nullptr);
+        run(*reflow, 3);
+        reflow->courses().front()->pause();
+        run(*reflow, 1);
+        const size_t before = source->loads.size();
+
+        run(*reflow, 10);
+
+        EXPECT_EQ(source->loads.size(), before);
+    }
+
+    TEST(ReflowTest, ALaneLetsGoOfFramesItNoLongerShows)
+    {
+        Written written;
+        const auto source = std::make_shared<Loading>(5);
+        const auto reflow = builder(source, written)
+                                .selection(FrameSelection::Blend)
+                                .operation(weighted_mean())
+                                .course(reflow_over(0.0, 0.5, CourseEdge::Loop, 0.25))
+                                .build();
+        ASSERT_NE(reflow, nullptr);
+        run(*reflow, 3);
+        ASSERT_EQ(source->alive(), 2U);
+
+        ASSERT_TRUE(reflow->set_source(reflow->courses().front(), numbers(5)));
+        run(*reflow, 2);
+
+        EXPECT_EQ(source->alive(), 0U);
+    }
+
+    TEST(ReflowTest, AMutedOrResampledLaneHoldsNoFramesOfItsSource)
+    {
+        class Steady final : public Kakshya::SampledFrames<int> {
+        public:
+            [[nodiscard]] std::pair<double, double> extent() const override { return { 0.0, 0.5 }; }
+            [[nodiscard]] std::shared_ptr<const int> sample(double) const override { return std::make_shared<const int>(7); }
+        };
+
+        for (const bool mute : { true, false }) {
+            SCOPED_TRACE(mute);
+            Written written;
+            const auto source = std::make_shared<Loading>(5);
+            const auto reflow = builder(source, written)
+                                    .selection(FrameSelection::Blend)
+                                    .operation(weighted_mean())
+                                    .course(reflow_over(0.0, 0.5, CourseEdge::Loop, 0.25))
+                                    .build();
+            ASSERT_NE(reflow, nullptr);
+            run(*reflow, 3);
+            ASSERT_EQ(source->alive(), 2U);
+
+            const auto course = reflow->courses().front();
+            if (mute) {
+                ASSERT_TRUE(course->weight(0.0));
+            } else {
+                ASSERT_TRUE(reflow->set_sampled(course, std::make_shared<Steady>()));
+            }
+            run(*reflow, 3);
+
+            EXPECT_EQ(source->alive(), 0U);
+        }
+    }
+
+    /** Answers a new value for the same index on every read. */
+    class Changing final : public FrameSource<int> {
+    public:
+        Changing()
+            : m_times(every(0.125))
+        {
+        }
+
+        [[nodiscard]] size_t count() const override { return 1; }
+        [[nodiscard]] const TimeSampling& time_sampling() const override { return m_times; }
+        [[nodiscard]] std::shared_ptr<const int> read(size_t) const override { return std::make_shared<const int>(++m_reads); }
+
+    private:
+        TimeSampling m_times;
+        mutable int m_reads {};
+    };
+
+    TEST(ReflowTest, ASourceWhoseFrameChangesIsStillReadEveryCycle)
+    {
+        Written written;
+        const auto reflow = builder(std::make_shared<Changing>(), written).build();
+        ASSERT_NE(reflow, nullptr);
+
+        run(*reflow, 4);
+
+        EXPECT_EQ(written.values, (std::vector<int> { 1, 2, 3, 4 }));
+    }
+
 }
 }
