@@ -9,6 +9,7 @@
 #include "MayaFlux/Kriya/Awaiters/ConditionAwaiter.hpp"
 #include "MayaFlux/Kriya/Awaiters/DelayAwaiters.hpp"
 #include "MayaFlux/Kriya/Awaiters/GetPromise.hpp"
+#include "MayaFlux/Kriya/Chain.hpp"
 #include "MayaFlux/Kriya/Course.hpp"
 #include "MayaFlux/Kriya/InputEvents.hpp"
 #include "MayaFlux/Nexus/Fabric.hpp"
@@ -1581,9 +1582,8 @@ namespace {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         EXPECT_EQ(held->load(), 4);
         EXPECT_EQ(completed.load(), 1);
-        EXPECT_TRUE(wiring_within([&] {
-            return frames.scheduler->get_tasks_for_token(Vruta::ProcessingToken::CONDITIONAL).empty();
-        }));
+        fabric.remove(emitter->id());
+        EXPECT_TRUE(wiring_within([&] { return held.use_count() == 1; }));
     }
 
     TEST_F(NexusWiringTest, CancellingAgainstTheLastWorkerFiringEndsTheWiringOnce)
@@ -1648,6 +1648,355 @@ namespace {
             local.reset();
 
             ASSERT_TRUE(wiring_within([&] { return watched.expired() && count.use_count() == 1; })) << "round " << round;
+        }
+    }
+
+    TEST_F(NexusWiringEndingTest, AScriptRunsItsStepsInOrderWithTheFiringAmongThem)
+    {
+        bool near {};
+        const auto emitter = std::make_shared<Emitter>([this](const InfluenceContext&) { order.emplace_back("fired"); });
+        fabric.wire(emitter)
+            .use([&](Kriya::EventChain& steps, const std::function<void()>& fire) {
+                steps.then([this] { order.emplace_back("first"); })
+                    .when([&near] { return near; }, fire)
+                    .then([this] { order.emplace_back("last"); }, 0.05);
+            })
+            .on_complete(note_completion())
+            .on_detach(note_detach())
+            .finalise();
+
+        step_frames(10);
+        fabric.commit();
+        EXPECT_EQ(order, (std::vector<std::string> { "first" }));
+        near = true;
+        step_frames(1);
+        EXPECT_EQ(order, (std::vector<std::string> { "first", "fired" }));
+        step_frames(20);
+        EXPECT_EQ(order, (std::vector<std::string> { "first", "fired", "last", "complete", "detach" }));
+
+        fabric.remove(emitter->id());
+        EXPECT_EQ(order.size(), 5U);
+    }
+
+    TEST_F(NexusWiringEndingTest, TimesEndsAScriptWithTheLastFiringAndRunsNoStepAfterIt)
+    {
+        const auto emitter = std::make_shared<Emitter>([this](const InfluenceContext&) { order.emplace_back("fired"); });
+        fabric.wire(emitter)
+            .use([this](Kriya::EventChain& steps, const std::function<void()>& fire) {
+                steps.then(fire).then([this] { order.emplace_back("after"); }).forever();
+            })
+            .times(2)
+            .on_complete(note_completion())
+            .on_detach(note_detach())
+            .finalise();
+
+        step_frames(20);
+
+        EXPECT_EQ(order, (std::vector<std::string> { "fired", "after", "fired", "complete", "detach" }));
+    }
+
+    TEST_F(NexusWiringEndingTest, RemovingAnEntityStopsItsScriptAndLanesWithoutCompleting)
+    {
+        int lanes {};
+        const auto emitter = make_counting_emitter();
+        fabric.wire(emitter)
+            .use([&lanes](Kriya::EventChain& steps, const std::function<void()>& fire) {
+                steps.fork({ [&lanes](Kriya::EventChain& lane) { lane.then([&lanes] { ++lanes; }).forever(); } }).then(fire);
+                steps.wait(1000.0);
+            })
+            .on_complete(note_completion())
+            .on_detach(note_detach())
+            .finalise();
+        step_frames(10);
+        ASSERT_GT(lanes, 3);
+        ASSERT_EQ(fired, 1);
+
+        fabric.remove(emitter->id());
+        step_frames(2);
+        const int stopped = lanes;
+        step_frames(10);
+
+        EXPECT_EQ(lanes, stopped);
+        EXPECT_EQ(order, taken_away);
+        EXPECT_EQ(emitter->id(), 0U);
+    }
+
+    TEST_F(NexusWiringEndingTest, ForkedLanesOfAScriptThatRanOutStopWithTheEntity)
+    {
+        int lanes {};
+        const auto emitter = make_counting_emitter();
+        fabric.wire(emitter)
+            .use([&lanes](Kriya::EventChain& steps, const std::function<void()>& fire) {
+                steps.fork({ [&](Kriya::EventChain& lane) { lane.then([&lanes] { ++lanes; }).then(fire).forever(); } });
+            })
+            .on_complete(note_completion())
+            .finalise();
+        step_frames(10);
+        ASSERT_GT(lanes, 3);
+        EXPECT_EQ(order, (std::vector<std::string> { "complete" }));
+
+        fabric.remove(emitter->id());
+        const int silenced = fired;
+        step_frames(2);
+        const int stopped = lanes;
+        step_frames(10);
+
+        EXPECT_EQ(lanes, stopped);
+        EXPECT_EQ(fired, silenced);
+    }
+
+    TEST_F(NexusWiringEndingTest, AStepMayRemoveItsOwnEntityOrCancelItsWiring)
+    {
+        for (const bool removes : { true, false }) {
+            order.clear();
+            fired = 0;
+            const auto emitter = make_counting_emitter();
+            fabric.wire(emitter)
+                .use([&, removes](Kriya::EventChain& steps, const std::function<void()>& fire) {
+                    steps.then(fire)
+                        .then([&, removes] { removes ? fabric.remove(emitter->id()) : fabric.cancel_wiring(emitter->id()); })
+                        .wait(0.05)
+                        .then(fire)
+                        .forever();
+                })
+                .on_complete(note_completion())
+                .on_detach(note_detach())
+                .finalise();
+
+            step_frames(30);
+
+            EXPECT_EQ(fired, 1);
+            EXPECT_EQ(order, taken_away);
+            fabric.remove(emitter->id());
+        }
+    }
+
+    TEST_F(NexusWiringTest, AScriptFiresAtTheEntitysPlacementAndHearsASignal)
+    {
+        const auto hit = std::make_shared<Vruta::BroadcastSource<float>>();
+        float x {};
+        float force {};
+        const auto emitter = make_counting_emitter();
+        fabric.wire(emitter)
+            .use([&](Kriya::EventChain& steps, const std::function<void()>& fire) {
+                steps.on<float>(hit, [&force, fire](const float& value) { force = value; fire(); }).forever();
+            })
+            .position_from([&x] { return glm::vec3(++x, 0.0F, 0.0F); })
+            .finalise();
+
+        step_frames(5);
+        EXPECT_EQ(fired, 0);
+        hit->signal(0.5F);
+        EXPECT_EQ(fired, 0) << "the script hears it on its own clock";
+        step_frames(2);
+        EXPECT_EQ(fired, 1);
+        EXPECT_EQ(force, 0.5F);
+        EXPECT_EQ(last.position, glm::vec3(1.0F, 0.0F, 0.0F));
+        hit->signal(0.7F);
+        step_frames(2);
+        EXPECT_EQ(fired, 2);
+        EXPECT_EQ(last.position, glm::vec3(2.0F, 0.0F, 0.0F));
+    }
+
+    TEST_F(NexusWiringTest, AnEntityWiredAgainLeavesItsFormerScriptBehind)
+    {
+        int former {};
+        int latter {};
+        const auto emitter = make_counting_emitter();
+        const auto beating = [](int& beats) {
+            return [&beats](Kriya::EventChain& steps, const std::function<void()>& fire) { steps.then([&beats] { ++beats; }).then(fire).forever(); };
+        };
+        fabric.wire(emitter).use(beating(former)).finalise();
+        step_frames(5);
+        ASSERT_GT(former, 2);
+
+        fabric.remove(emitter->id());
+        fabric.wire(emitter).use(beating(latter)).finalise();
+        const int stopped = former;
+        step_frames(10);
+
+        EXPECT_EQ(former, stopped);
+        EXPECT_GT(latter, 2);
+    }
+
+    TEST_F(NexusWiringTest, FiringsFromLanesOnTwoWorkersNeverPassTheLimit)
+    {
+        const auto first = frames.scheduler->add_worker("left");
+        const auto second = frames.scheduler->add_worker("right");
+        for (int round = 0; round < 40; ++round) {
+            const auto count = std::make_shared<std::atomic<int>>(0);
+            std::atomic<int> completed { 0 };
+            std::atomic<int> detached { 0 };
+            const auto emitter = std::make_shared<Emitter>([count](const InfluenceContext&) { ++*count; });
+            fabric.wire(emitter)
+                .on_worker(first)
+                .use([second](Kriya::EventChain& steps, const std::function<void()>& fire) {
+                    steps.fork({ [second, fire](Kriya::EventChain& lane) { lane.on_worker(second).then(fire).forever(); } }).then(fire).forever();
+                })
+                .times(9)
+                .on_complete([&completed] { ++completed; })
+                .on_detach([&detached] { ++detached; })
+                .finalise();
+
+            ASSERT_TRUE(wiring_within([&] { return detached.load() == 1; })) << "round " << round;
+            fabric.remove(emitter->id());
+            ASSERT_TRUE(wiring_within([&] { return emitter->id() == 0U; }));
+
+            EXPECT_EQ(count->load(), 9);
+            EXPECT_EQ(completed.load(), 1);
+        }
+    }
+
+    TEST_F(NexusWiringTest, DroppingAFabricStopsItsScriptsAndFreesWhatTheyHold)
+    {
+        const auto worker = frames.scheduler->add_worker("dropped");
+        for (int round = 0; round < 60; ++round) {
+            const auto beats = std::make_shared<std::atomic<int>>(0);
+            auto local = std::make_shared<Fabric>(frames.scheduler, events, buffers, 1.0F);
+            for (int i = 0; i < 4; ++i) {
+                local->wire(std::make_shared<Emitter>([beats](const InfluenceContext&) { ++*beats; }))
+                    .on_worker(worker)
+                    .use([beats](Kriya::EventChain& steps, const std::function<void()>& fire) {
+                        steps.fork({ [beats](Kriya::EventChain& lane) { lane.then([beats] { ++*beats; }, 0.0002).forever(); } }).then(fire).wait(0.0001).forever();
+                    })
+                    .finalise();
+            }
+            ASSERT_TRUE(wiring_within([&] { return beats->load() > 8; }));
+
+            local.reset();
+
+            ASSERT_TRUE(wiring_within([&] { return beats.use_count() == 1; })) << "round " << round;
+        }
+    }
+
+    TEST_F(NexusWiringTest, AScriptWithoutStepsOrWithoutAFunctionSchedulesNothing)
+    {
+        const auto idle = make_counting_emitter();
+        const auto unset = make_counting_emitter();
+        fabric.wire(idle).use([](Kriya::EventChain&, const std::function<void()>&) { }).finalise();
+        fabric.wire(unset).use(Wiring::Script {}).finalise();
+
+        step_frames(5);
+
+        EXPECT_EQ(fired, 0);
+        fabric.remove(idle->id());
+        fabric.remove(unset->id());
+    }
+
+    TEST_F(NexusWiringTest, EverythingTimedRunsOnTheWorkerItWasGiven)
+    {
+        const std::array workers { frames.scheduler->add_worker("first"), frames.scheduler->add_worker("second") };
+        using Set = std::function<void(Wiring&)>;
+        const std::vector<Set> kinds {
+            [](Wiring& w) { w.every(0.001); },
+            [](Wiring& w) { w.every(Vruta::ProcessingToken::FRAME_ACCURATE); },
+            [](Wiring& w) { w.when([on = std::make_shared<bool>(false)] { return *on = !*on; }); },
+            [](Wiring& w) { w.move_to(glm::vec3(1.0F), 0.001).times(50); },
+            [](Wiring& w) {
+                w.use([](Kriya::EventChain& steps, const std::function<void()>& fire) {
+                    steps.parallel({ [fire](Kriya::EventChain& lane) { lane.then(fire, 0.001); } }).then(fire).forever();
+                });
+            },
+        };
+
+        std::array<std::vector<std::thread::id>, 2> threads;
+        for (size_t which = 0; which < workers.size(); ++which) {
+            for (size_t kind = 0; kind < kinds.size(); ++kind) {
+                std::atomic<int> count { 0 };
+                std::atomic<std::thread::id> on;
+                std::atomic<bool> steady { true };
+                const auto emitter = std::make_shared<Emitter>([&](const InfluenceContext&) {
+                    const auto self = std::this_thread::get_id();
+                    steady = steady && (count == 0 || on.load() == self);
+                    on = self;
+                    ++count;
+                });
+                auto wiring = fabric.wire(emitter);
+                kinds[kind](wiring);
+                wiring.on_worker(workers[which]).finalise();
+                EXPECT_TRUE(wiring_within([&] { return count.load() >= 5; })) << "kind " << kind;
+                EXPECT_TRUE(steady.load()) << "kind " << kind;
+                threads[which].push_back(on.load());
+                fabric.remove(emitter->id());
+                ASSERT_TRUE(wiring_within([&] { return emitter->id() == 0U; }));
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
+
+        for (const auto& used : threads) {
+            EXPECT_TRUE(std::ranges::all_of(used, [&](const auto& id) { return id == used.front(); }));
+            EXPECT_NE(used.front(), std::this_thread::get_id());
+        }
+        EXPECT_NE(threads[0].front(), threads[1].front());
+    }
+
+    TEST_F(NexusWiringTest, AConditionOnAWorkerIsLookedAtAsSoonAsTheWorkerIsWoken)
+    {
+        frames.scheduler->set_conditional_poll_interval(std::chrono::seconds(30));
+        std::atomic<bool> holds { false };
+        std::atomic<int> count { 0 };
+        const auto emitter = std::make_shared<Emitter>([&count](const InfluenceContext&) { ++count; });
+        fabric.wire(emitter).when([&holds] { return holds.load(); }).on_worker({}).finalise();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+        holds = true;
+        frames.scheduler->wake_conditional();
+
+        EXPECT_TRUE(wiring_within([&] { return count.load() == 1; }));
+        fabric.remove(emitter->id());
+        EXPECT_TRUE(wiring_within([&] { return emitter->id() == 0U; }));
+    }
+
+    TEST_F(NexusWiringTest, ManyScriptsOnWorkersEndExactlyAndLeaveNothingBehind)
+    {
+        constexpr int k_entities = 16;
+        const auto worker = frames.scheduler->add_worker("crowd");
+        std::vector<std::shared_ptr<Emitter>> emitters;
+        const auto count = std::make_shared<std::atomic<int>>(0);
+        const auto completed = std::make_shared<std::atomic<int>>(0);
+        for (int i = 0; i < k_entities; ++i) {
+            auto& emitter = emitters.emplace_back(std::make_shared<Emitter>([count](const InfluenceContext&) { ++*count; }));
+            fabric.wire(emitter)
+                .on_worker(worker)
+                .use([](Kriya::EventChain& steps, const std::function<void()>& fire) {
+                    steps.fork({ [fire](Kriya::EventChain& lane) { lane.then(fire, 0.001).forever(); } }).then(fire).wait(0.001).forever();
+                })
+                .times(5)
+                .on_complete([completed] { ++*completed; })
+                .finalise();
+        }
+
+        EXPECT_TRUE(wiring_within([&] { return completed->load() == k_entities; }));
+        for (const auto& emitter : emitters) {
+            fabric.remove(emitter->id());
+        }
+        emitters.clear();
+
+        EXPECT_TRUE(wiring_within([&] { return count.use_count() == 1 && completed.use_count() == 1; }));
+        EXPECT_EQ(count->load(), k_entities * 5);
+    }
+
+    TEST_F(NexusWiringTest, RemovingAnEntityWhileItsScriptForksOnAWorkerStopsEveryLane)
+    {
+        const auto worker = frames.scheduler->add_worker("forks");
+        for (int round = 0; round < 60; ++round) {
+            const auto beats = std::make_shared<std::atomic<int>>(0);
+            std::atomic<int> detached { 0 };
+            const auto emitter = std::make_shared<Emitter>([](const InfluenceContext&) { });
+            fabric.wire(emitter)
+                .on_worker(worker)
+                .use([beats](Kriya::EventChain& steps, const std::function<void()>& fire) {
+                    const auto lane = [beats](Kriya::EventChain& steps) { steps.then([beats] { ++*beats; }, 0.0002).forever(); };
+                    steps.fork({ lane, lane }).then(fire).forever();
+                })
+                .on_detach([&detached] { ++detached; })
+                .finalise();
+            ASSERT_TRUE(wiring_within([&] { return beats->load() > 0; }));
+
+            fabric.remove(emitter->id());
+
+            EXPECT_EQ(detached.load(), 1);
+            ASSERT_TRUE(wiring_within([&] { return beats.use_count() == 1; })) << "round " << round << ": a lane still holds its step";
         }
     }
 

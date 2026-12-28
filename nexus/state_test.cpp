@@ -496,6 +496,60 @@ namespace {
         EXPECT_TRUE(restored);
     }
 
+    TEST_F(NexusStateTest, AScriptRoundTripsWithItsClockAndRunsAgain)
+    {
+        auto bindings = std::make_shared<Nexus::State::Bindings>();
+        bindings->functions.expose<&state_call_influence>();
+        bindings->functions.expose<&state_call_script>();
+        const auto emitter = std::make_shared<Emitter>("state_call_influence", state_call_influence(10));
+        emitter->set_fn_call({ "state_call_influence", { { "amount", "10" } } });
+        source.wire(emitter)
+            .use(Reflect::FunctionCall { "state_call_script", { { "amount", "1" } } }, state_call_script(1), Vruta::ProcessingToken::SAMPLE_ACCURATE)
+            .finalise();
+        StateEncoder named(bindings);
+        ASSERT_TRUE(named.encode(source, snap_base)) << named.last_error();
+        source.remove(emitter->id());
+        step_samples(10);
+        const auto schema = read_schema(snap_base);
+        ASSERT_TRUE(schema.has_value());
+        EXPECT_EQ(schema->entities[0].wiring.factory_kind, FactoryKind::Script);
+        EXPECT_EQ(schema->entities[0].wiring.script_token, Vruta::ProcessingToken::SAMPLE_ACCURATE);
+        EXPECT_FALSE(schema->entities[0].wiring.worker.has_value());
+
+        state_call_total() = 0;
+        StateDecoder loader(bindings);
+        const auto result = loader.reconstruct(target, snap_base);
+        EXPECT_TRUE(result.warnings.empty()) << (result.warnings.empty() ? std::string {} : result.warnings.front());
+        step_samples(20);
+        EXPECT_EQ(state_call_total(), 22);
+    }
+
+    TEST_F(NexusStateTest, AWorkerIsSavedByItsBoundNameAndFallsBackToTheDefaultOne)
+    {
+        auto bindings = std::make_shared<Nexus::State::Bindings>();
+        bindings->workers["crowd"] = Vruta::WorkerId { 3 };
+        source.wire(std::make_shared<Emitter>()).every(1000.0).on_worker({ 3 }).finalise();
+        source.wire(std::make_shared<Emitter>()).every(1000.0).on_worker({}).finalise();
+        source.wire(std::make_shared<Emitter>()).every(1000.0).on_worker({ 5 }).finalise();
+        source.wire(std::make_shared<Emitter>()).every(1000.0).finalise();
+        StateEncoder named(bindings);
+        ASSERT_TRUE(named.encode(source, snap_base)) << named.last_error();
+        const auto schema = read_schema(snap_base);
+        ASSERT_TRUE(schema.has_value());
+        ASSERT_EQ(schema->entities.size(), 4U);
+        EXPECT_EQ(schema->entities[0].wiring.worker, "crowd");
+        EXPECT_EQ(schema->entities[1].wiring.worker, "");
+        EXPECT_TRUE(schema->entities[1].wiring.lost.empty());
+        EXPECT_EQ(schema->entities[2].wiring.worker, "");
+        EXPECT_EQ(schema->entities[2].wiring.lost.size(), 1U);
+        EXPECT_FALSE(schema->entities[3].wiring.worker.has_value());
+
+        StateDecoder loader(std::make_shared<Nexus::State::Bindings>());
+        EXPECT_TRUE(has_warning(loader.reconstruct(target, snap_base).warnings, "worker 'crowd' is not bound"));
+        ASSERT_TRUE(named.encode(target, again_base)) << named.last_error();
+        EXPECT_EQ(read_schema(again_base)->entities[0].wiring.worker, "");
+    }
+
     TEST_F(NexusStateTest, TriggersSavedBeforeConditionsExistedStillLoadAndFire)
     {
         auto window = std::make_shared<ScriptedWindow>(400U, 300U);

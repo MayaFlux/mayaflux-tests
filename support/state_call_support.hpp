@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Kriya/Awaiters/GetPromise.hpp"
+#include "MayaFlux/Kriya/Chain.hpp"
 #include "MayaFlux/Nexus/Wiring.hpp"
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "MayaFlux/Vruta/Routine.hpp"
@@ -38,6 +39,14 @@ inline std::function<bool()> state_call_reached(int amount)
     return [amount] { return state_call_total() >= amount; };
 }
 
+/** @brief A script that adds its amount and fires, twice. */
+inline Nexus::Wiring::Script state_call_script(int amount)
+{
+    return [amount](Kriya::EventChain& steps, const std::function<void()>& fire) {
+        steps.then([amount] { state_call_total() += amount; }).then(fire).times(2);
+    };
+}
+
 /** @brief How much the routines made by state_call_worker added, on their worker. */
 inline std::atomic<int>& state_call_worked()
 {
@@ -69,6 +78,7 @@ MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_typed)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_influence)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_note)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_reached)
+MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_script)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_scrolled)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_worker)
 
