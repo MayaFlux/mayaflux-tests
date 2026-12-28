@@ -267,6 +267,57 @@ namespace {
         EXPECT_EQ(shared->occupied_fabrics().size(), fabrics.size() - 3);
     }
 
+    TEST_F(NexusSharedExpanseTest, RemovedFromATapestryItLeavesThatTapestrysFabricsAndNoOther)
+    {
+        held.back()->adopt_expanse("zone", shared);
+        for (const auto& fabric : fabrics) {
+            place(fabric, true);
+        }
+        commit_twice();
+
+        held.back()->remove_expanse("zone");
+
+        EXPECT_EQ(exited, 2);
+        EXPECT_EQ(held.back()->get_expanse("zone"), nullptr);
+        EXPECT_EQ(fabrics[3]->get_expanse(shared->id()), nullptr);
+        EXPECT_EQ(fabrics[4]->get_expanse(shared->id()), nullptr);
+        EXPECT_EQ(fabrics[2]->get_expanse(shared->id()), shared);
+        commit_twice();
+        EXPECT_EQ(entered, static_cast<int>(fabrics.size()));
+        EXPECT_EQ(exited, 2);
+    }
+
+    TEST_F(NexusSharedExpanseTest, UnderTwoNamesItStaysUntilTheLastIsRemoved)
+    {
+        held.back()->adopt_expanse("zone", shared);
+        held.back()->adopt_expanse("other", shared);
+        place(fabrics[3], true);
+        commit_twice();
+
+        held.back()->remove_expanse("nothing");
+        held.back()->remove_expanse("zone");
+        EXPECT_EQ(exited, 0);
+        EXPECT_EQ(fabrics[3]->get_expanse(shared->id()), shared);
+
+        held.back()->remove_expanse("other");
+        EXPECT_EQ(exited, 1);
+    }
+
+    TEST_F(NexusSharedExpanseTest, ItCanBeRemovedFromItsOwnCrossing)
+    {
+        held.back()->adopt_expanse("zone", shared);
+        shared->add_entry<int>([](const Nexus::CrossingContext&) { return 1; })
+            ->add_target([this](const int&) { held.back()->remove_expanse("zone"); });
+        place(fabrics[3], true);
+        place(fabrics[4], true);
+
+        commit_twice();
+
+        EXPECT_EQ(entered, 1);
+        EXPECT_EQ(exited, 1);
+        EXPECT_TRUE(shared->occupied_fabrics().empty());
+    }
+
     TEST_F(NexusSharedExpanseTest, ControlsSetWithinReachOnlyTheFabricTheyWereSetOn)
     {
         place(fabrics[0], true);
