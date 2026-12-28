@@ -972,6 +972,348 @@ namespace {
         EXPECT_EQ(dispatched, 3);
     }
 
+    struct FailurePoint {
+        std::string name;
+        std::function<void(BufferPipeline&)> arrange;
+    };
+
+    class BufferPipelineFailureTest : public BufferPipelineTest,
+                                      public ::testing::WithParamInterface<FailurePoint> { };
+
+    TEST_P(BufferPipelineFailureTest, AFailureEndsThatPipelineOnceAndLeavesOthersRunning)
+    {
+        const auto healthy = make_pipeline();
+        int healthy_cycles = 0;
+        *healthy >> BufferOperation::capture_from(source).on_data_ready([&](DataVariant&, uint32_t) { ++healthy_cycles; });
+        healthy->execute_continuous();
+
+        for (const auto strategy : { ExecutionStrategy::PHASED, ExecutionStrategy::STREAMING }) {
+            SCOPED_TRACE(static_cast<int>(strategy));
+            const auto failing = make_pipeline();
+            int completed = 0;
+            failing->with_strategy(strategy);
+            *failing >> BufferOperation::capture_from(source);
+            GetParam().arrange(*failing);
+            failing->on_complete([&completed] { ++completed; });
+            failing->execute_continuous();
+            tick(6);
+
+            EXPECT_FALSE(failing->is_running());
+            EXPECT_EQ(completed, 1);
+            failing->end();
+            EXPECT_EQ(completed, 1);
+        }
+
+        const int before = healthy_cycles;
+        tick(3);
+        EXPECT_TRUE(healthy->is_running());
+        EXPECT_EQ(healthy_cycles, before + 3);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(EveryCallable, BufferPipelineFailureTest,
+        ::testing::Values(
+            FailurePoint { "Transform", [](BufferPipeline& pipeline) {
+                              pipeline >> BufferOperation::transform([](DataVariant&, uint32_t) -> DataVariant { throw std::runtime_error("transform"); });
+                          } },
+            FailurePoint { "NotAStandardException", [](BufferPipeline& pipeline) {
+                              pipeline >> BufferOperation::dispatch_to([](DataVariant&, uint32_t) { throw 7; });
+                          } },
+            FailurePoint { "CycleStart", [](BufferPipeline& pipeline) {
+                              pipeline.with_lifecycle([](uint32_t) { throw std::runtime_error("start"); }, {});
+                          } },
+            FailurePoint { "CycleEnd", [](BufferPipeline& pipeline) {
+                              pipeline.with_lifecycle({}, [](uint32_t) { throw std::runtime_error("end"); });
+                          } },
+            FailurePoint { "BranchCondition", [](BufferPipeline& pipeline) {
+                              pipeline.branch_if([](uint32_t) -> bool { throw std::runtime_error("condition"); },
+                                  [](BufferPipeline& branch) { branch >> BufferOperation::dispatch_to([](DataVariant&, uint32_t) { }); });
+                          } }),
+        [](const ::testing::TestParamInfo<FailurePoint>& info) { return info.param.name; });
+
+    TEST_F(BufferPipelineTest, AFailingBranchDoesNotStopItsParent)
+    {
+        const auto pipeline = make_pipeline();
+        int captured = 0;
+        *pipeline >> BufferOperation::capture_from(source).on_data_ready([&](DataVariant&, uint32_t) { ++captured; });
+        pipeline->branch_if([](uint32_t cycle) { return cycle == 1; },
+            [](BufferPipeline& branch) {
+                branch >> BufferOperation::dispatch_to([](DataVariant&, uint32_t) { throw std::runtime_error("branch"); });
+            },
+            true);
+        pipeline->execute_for_cycles(4);
+        run(pipeline);
+
+        EXPECT_EQ(captured, 4);
+        EXPECT_FALSE(pipeline->is_running());
+    }
+
+    TEST_F(BufferPipelineTest, AThrowingCompletionCallbackStillEndsThePipeline)
+    {
+        const auto pipeline = make_pipeline();
+        *pipeline >> BufferOperation::capture_from(source);
+        pipeline->on_complete([] { throw std::runtime_error("complete"); });
+        pipeline->execute_for_cycles(2);
+        run(pipeline);
+
+        EXPECT_FALSE(pipeline->is_running());
+    }
+
+    TEST_F(BufferPipelineTest, AFrameRateFailureEndsThePipelineOnce)
+    {
+        for (const auto strategy : { ExecutionStrategy::PHASED, ExecutionStrategy::STREAMING }) {
+            SCOPED_TRACE(static_cast<int>(strategy));
+            FrameScheduler frames;
+            const auto pipeline = BufferPipeline::create(frames.scheduler, manager);
+            pipelines.push_back(pipeline);
+            int completed = 0;
+            pipeline->with_strategy(strategy);
+            *pipeline >> BufferOperation::dispatch_to([](DataVariant&, uint32_t) { throw std::runtime_error("dispatch"); });
+            pipeline->on_complete([&completed] { ++completed; });
+            pipeline->execute_frame_rate();
+            for (int i = 0; i < 4; ++i) {
+                frames.tick();
+            }
+
+            EXPECT_FALSE(pipeline->is_running());
+            EXPECT_EQ(completed, 1);
+            pipeline->end();
+        }
+    }
+
+    TEST_F(BufferPipelineTest, EndingFromInsideACycleReportsCompletionOnce)
+    {
+        const auto pipeline = make_pipeline();
+        int completed = 0;
+        *pipeline
+            >> BufferOperation::capture_from(source)
+            >> BufferOperation::dispatch_to([raw = pipeline.get()](DataVariant&, uint32_t) { raw->end(); });
+        pipeline->on_complete([&completed] { ++completed; });
+        pipeline->execute_continuous();
+        tick(6);
+
+        EXPECT_FALSE(pipeline->is_running());
+        EXPECT_EQ(completed, 1);
+    }
+
+    TEST_F(BufferPipelineTest, AFinishedPipelineNobodyHoldsIsReleasedAfterItsLastBlockIsWritten)
+    {
+        const auto target = make_buffer();
+        manager->add_buffer(target, ProcessingToken::AUDIO_BACKEND, 0);
+        auto pipeline = BufferPipeline::create(scheduler, manager);
+        const std::weak_ptr<BufferPipeline> watched = pipeline;
+
+        *pipeline
+            >> BufferOperation::capture_from(source)
+            >> BufferOperation::route_to_buffer(target);
+        pipeline->execute_for_cycles(1);
+        run(pipeline);
+        pipeline.reset();
+
+        tick(3);
+        EXPECT_FALSE(watched.expired());
+
+        manager->process_token(ProcessingToken::AUDIO_BACKEND, 1);
+        EXPECT_EQ(target->get_data(), ramp_blocks(0, 1, block));
+
+        tick(2);
+        EXPECT_TRUE(watched.expired());
+    }
+
+    TEST_F(BufferPipelineTest, AFailedPipelineNobodyHoldsIsReleased)
+    {
+        auto pipeline = BufferPipeline::create(scheduler, manager);
+        const std::weak_ptr<BufferPipeline> watched = pipeline;
+        *pipeline
+            >> BufferOperation::capture_from(source)
+            >> BufferOperation::dispatch_to([](DataVariant&, uint32_t) { throw std::runtime_error("dispatch"); });
+        pipeline->execute_continuous();
+        pipeline.reset();
+        tick(6);
+
+        EXPECT_TRUE(watched.expired());
+    }
+
+    TEST_F(BufferPipelineTest, AnEndedPipelineIsReleasedWithoutAnotherTick)
+    {
+        auto pipeline = BufferPipeline::create(scheduler, manager);
+        const std::weak_ptr<BufferPipeline> watched = pipeline;
+        *pipeline >> BufferOperation::capture_from(source);
+        pipeline->execute_continuous();
+        tick(2);
+        pipeline->end();
+        pipeline.reset();
+
+        EXPECT_TRUE(watched.expired());
+        tick(2);
+    }
+
+    TEST_F(BufferPipelineTest, APipelineCanBeStartedAgainFromItsCompletion)
+    {
+        FrameScheduler frames;
+        const auto pipeline = BufferPipeline::create(frames.scheduler, manager);
+        pipelines.push_back(pipeline);
+        int captured = 0;
+        int completed = 0;
+        *pipeline >> BufferOperation::capture_from(source).on_data_ready([&](DataVariant&, uint32_t) { ++captured; });
+        pipeline->on_complete([&, raw = pipeline.get()] {
+            if (++completed == 1) {
+                raw->execute_frame_rate(2);
+            }
+        });
+        pipeline->execute_frame_rate(2);
+        for (int i = 0; i < 12; ++i) {
+            frames.tick();
+        }
+
+        EXPECT_EQ(captured, 4);
+        EXPECT_EQ(completed, 2);
+        EXPECT_FALSE(pipeline->is_running());
+        pipeline->end();
+    }
+
+    TEST_F(BufferPipelineTest, AContinuousPipelineWithNothingToWaitForYieldsEveryBuffer)
+    {
+        constexpr int spinning = 1000;
+        for (const auto strategy : { ExecutionStrategy::PHASED, ExecutionStrategy::STREAMING }) {
+            SCOPED_TRACE(static_cast<int>(strategy));
+            const auto pipeline = make_pipeline();
+            int dispatched = 0;
+            pipeline->with_strategy(strategy);
+            pipeline->capture_timing(Vruta::DelayContext::SAMPLE_BASED);
+            *pipeline >> BufferOperation::dispatch_to([&, raw = pipeline.get()](DataVariant&, uint32_t) {
+                if (++dispatched == spinning) {
+                    raw->stop_continuous();
+                }
+            });
+            pipeline->execute_buffer_rate();
+            tick(5);
+
+            EXPECT_TRUE(pipeline->is_running());
+            EXPECT_GT(dispatched, 1);
+            EXPECT_LE(dispatched, 6);
+            pipeline->end();
+        }
+    }
+
+    TEST_F(BufferPipelineTest, AStreamingCycleWaitsForItsSynchronousBranch)
+    {
+        const auto pipeline = make_pipeline();
+        std::vector<std::string> events;
+        pipeline->with_strategy(ExecutionStrategy::STREAMING);
+        pipeline->with_lifecycle({}, [&](uint32_t cycle) { events.push_back("end" + std::to_string(cycle)); });
+        *pipeline >> BufferOperation::capture_from(source);
+        pipeline->branch_if([](uint32_t cycle) { return cycle == 1; },
+            [&](BufferPipeline& branch) {
+                branch >> BufferOperation::dispatch_to([&](DataVariant&, uint32_t) { events.emplace_back("branch"); });
+            },
+            true);
+        pipeline->execute_for_cycles(3);
+        run(pipeline);
+
+        EXPECT_EQ(events, (std::vector<std::string> { "end0", "branch", "end1", "end2" }));
+    }
+
+    TEST_F(BufferPipelineTest, ASynchronousBranchThatRoutesDoesNotHoldUpItsParent)
+    {
+        const auto target = make_buffer();
+        manager->add_buffer(target, ProcessingToken::AUDIO_BACKEND, 0);
+        const auto pipeline = make_pipeline();
+        *pipeline >> BufferOperation::capture_from(source);
+        pipeline->branch_if([](uint32_t) { return true; },
+            [&](BufferPipeline& branch) {
+                branch
+                    >> BufferOperation::transform([this](DataVariant&, uint32_t) -> DataVariant { return ramp_blocks(0, 1, block); })
+                    >> BufferOperation::route_to_buffer(target);
+            },
+            true);
+        pipeline->execute_for_cycles(3);
+
+        EXPECT_LT(run(pipeline, 50), 50U);
+    }
+
+    TEST_F(BufferPipelineTest, EndingWhileTheLastWriteIsPendingReportsNothingMoreAndReleases)
+    {
+        const auto target = make_buffer();
+        manager->add_buffer(target, ProcessingToken::AUDIO_BACKEND, 0);
+        auto pipeline = BufferPipeline::create(scheduler, manager);
+        const std::weak_ptr<BufferPipeline> watched = pipeline;
+        int completed = 0;
+        *pipeline
+            >> BufferOperation::capture_from(source)
+            >> BufferOperation::route_to_buffer(target);
+        pipeline->on_complete([&completed] { ++completed; });
+        pipeline->execute_for_cycles(1);
+        run(pipeline);
+        ASSERT_EQ(completed, 1);
+
+        pipeline->end();
+        pipeline.reset();
+
+        EXPECT_EQ(completed, 1);
+        EXPECT_TRUE(watched.expired());
+        tick(3);
+        manager->process_token(ProcessingToken::AUDIO_BACKEND, 1);
+    }
+
+    TEST_F(BufferPipelineTest, ARunStartedWhileTheLastOneAwaitsItsWriteIsNotReleasedWithIt)
+    {
+        const auto target = make_buffer();
+        manager->add_buffer(target, ProcessingToken::AUDIO_BACKEND, 0);
+        auto pipeline = BufferPipeline::create(scheduler, manager);
+        const std::weak_ptr<BufferPipeline> watched = pipeline;
+        int captured = 0;
+        int completed = 0;
+        *pipeline
+            >> BufferOperation::capture_from(source).on_data_ready([&](DataVariant&, uint32_t) { ++captured; })
+            >> BufferOperation::route_to_buffer(target);
+        pipeline->on_complete([&completed] { ++completed; });
+        pipeline->execute_for_cycles(1);
+        run(pipeline);
+        pipeline->execute_for_cycles(4);
+        pipeline.reset();
+
+        tick(2);
+        EXPECT_FALSE(watched.expired());
+        for (int i = 0; i < 8; ++i) {
+            tick();
+            manager->process_token(ProcessingToken::AUDIO_BACKEND, 1);
+        }
+
+        EXPECT_EQ(captured, 5);
+        EXPECT_EQ(completed, 2);
+        EXPECT_TRUE(watched.expired());
+    }
+
+    TEST_F(BufferPipelineTest, EndingFromAnotherThreadAsARunFinishesReportsOnceAndReleasesOnce)
+    {
+        for (int round = 0; round < 300; ++round) {
+            const auto clock = std::make_shared<Vruta::TaskScheduler>(k_buffer_pipeline_rate);
+            auto pipeline = BufferPipeline::create(clock, manager);
+            const std::weak_ptr<BufferPipeline> watched = pipeline;
+            std::atomic<int> completed { 0 };
+            *pipeline >> BufferOperation::capture_from(source);
+            pipeline->on_complete([&completed] { ++completed; });
+            pipeline->execute_for_cycles(3);
+            clock->process_buffer_cycle_tasks();
+
+            std::atomic<bool> go { false };
+            std::thread audio([&] {
+                while (!go.load()) { }
+                for (int i = 0; i < 4; ++i) {
+                    clock->process_buffer_cycle_tasks();
+                }
+            });
+            go.store(true);
+            pipeline->end();
+            audio.join();
+            clock->process_buffer_cycle_tasks();
+            pipeline.reset();
+
+            ASSERT_EQ(completed.load(), 1) << round;
+            ASSERT_TRUE(watched.expired()) << round;
+        }
+    }
+
     TEST_F(BufferPipelineTest, APipelineAddedInTheSamplePassCapturesEveryBuffer)
     {
         tick(300);

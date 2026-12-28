@@ -308,6 +308,43 @@ namespace {
         EXPECT_THROW(pipeline->execute_capture_to_frame(), std::logic_error);
     }
 
+    TEST_F(BufferPipelineCadenceTest, AFailureOnEitherSideStopsBothAndCompletesOnce)
+    {
+        for (const bool while_capturing : { true, false }) {
+            SCOPED_TRACE(while_capturing);
+            pipeline = BufferPipeline::create(frames.scheduler);
+            int completed = 0;
+            int heard = 0;
+            *pipeline
+                >> BufferOperation::capture_from(source).on_data_ready([&](DataVariant&, uint32_t) {
+                       ++heard;
+                       if (while_capturing) {
+                           throw std::runtime_error("capture");
+                       }
+                   })
+                >> BufferOperation::dispatch_to([&](DataVariant&, uint32_t) {
+                       if (!while_capturing) {
+                           throw std::runtime_error("dispatch");
+                       }
+                   });
+            pipeline->on_complete([&] { ++completed; });
+            pipeline->execute_capture_to_frame();
+            start();
+            for (int i = 0; i < 4; ++i) {
+                hear();
+                frame();
+            }
+            const int after = heard;
+            hear();
+            hear();
+
+            EXPECT_FALSE(pipeline->is_running());
+            EXPECT_EQ(completed, 1);
+            EXPECT_EQ(heard, after);
+            pipeline->end();
+        }
+    }
+
     TEST_F(BufferPipelineCadenceTest, CaptureStartedAtAnyMomentKeepsHearingEveryBuffer)
     {
         for (const bool late : { false, true }) {
