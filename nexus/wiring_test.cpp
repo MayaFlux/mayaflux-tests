@@ -590,6 +590,69 @@ namespace {
         EXPECT_EQ(detached, 1);
     }
 
+    TEST_F(NexusWiringTest, CancellingDuringADurationLeavesNothingScheduled)
+    {
+        const auto recurring = make_counting_emitter();
+        const auto bound = make_counting_emitter();
+        fabric.wire(recurring).every(0.001).for_duration(10.0).finalise();
+        fabric.wire(bound).bind([] { }, [] { }).for_duration(10.0).finalise();
+        run_samples(k_interval_samples);
+        ASSERT_FALSE(frames.scheduler->get_all_tasks().empty());
+
+        fabric.cancel_wiring(recurring->id());
+        fabric.cancel_wiring(bound->id());
+
+        EXPECT_TRUE(frames.scheduler->get_all_tasks().empty());
+    }
+
+    TEST_F(NexusWiringTest, RemovingDuringADurationLeavesNothingScheduled)
+    {
+        const auto recurring = make_counting_emitter();
+        const auto bound = make_counting_emitter();
+        fabric.wire(recurring).every(0.001).for_duration(10.0).finalise();
+        fabric.wire(bound).bind([] { }, [] { }).for_duration(10.0).finalise();
+
+        fabric.remove(recurring->id());
+        fabric.remove(bound->id());
+
+        EXPECT_TRUE(frames.scheduler->get_all_tasks().empty());
+    }
+
+    TEST_F(NexusWiringTest, ADetachThatRemovesItsEntityWhenTheDurationEndsLeavesNothingScheduled)
+    {
+        int detached {};
+        const auto emitter = make_counting_emitter();
+        fabric.wire(emitter)
+            .every(0.001)
+            .for_duration(0.005)
+            .on_detach([this, &detached, held = std::weak_ptr(emitter)] {
+                ++detached;
+                fabric.remove(held.lock()->id());
+            })
+            .finalise();
+
+        step_samples(1000);
+
+        EXPECT_EQ(detached, 1);
+        EXPECT_TRUE(fabric.all_ids().empty());
+        EXPECT_TRUE(frames.scheduler->get_all_tasks().empty());
+    }
+
+    TEST_F(NexusWiringTest, AnUnfinishedDurationDoesNotKeepADroppedSchedulerAlive)
+    {
+        auto scheduler = std::make_shared<Vruta::TaskScheduler>(48000);
+        const std::weak_ptr<Vruta::TaskScheduler> watched = scheduler;
+        {
+            Fabric local(scheduler, events, buffers, 1.0F);
+            local.wire(make_counting_emitter()).every(0.001).for_duration(10.0).finalise();
+            local.wire(make_counting_emitter()).bind([] { }, [] { }).for_duration(10.0).finalise();
+        }
+
+        scheduler.reset();
+
+        EXPECT_TRUE(watched.expired());
+    }
+
     TEST_F(NexusWiringTest, CancelWiringAfterTheDurationEndedDoesNotRunTheDetachAgain)
     {
         int detached {};
