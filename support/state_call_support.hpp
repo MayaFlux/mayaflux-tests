@@ -1,7 +1,9 @@
 #pragma once
 
-#include "MayaFlux/Nexus/Principals/Agent.hpp"
+#include "MayaFlux/Kriya/Awaiters/GetPromise.hpp"
+#include "MayaFlux/Nexus/Wiring.hpp"
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
+#include "MayaFlux/Vruta/Routine.hpp"
 
 namespace MayaFlux::Test {
 
@@ -30,6 +32,22 @@ inline std::function<void(double, double)> state_call_scrolled(int amount)
     return [amount](double, double) { state_call_total() += amount; };
 }
 
+/** @brief How much the routines made by state_call_worker added, on their worker. */
+inline std::atomic<int>& state_call_worked()
+{
+    static std::atomic<int> total { 0 };
+    return total;
+}
+
+/** @brief A factory of a worker routine that adds its amount. */
+inline Nexus::Wiring::FreeFactory state_call_worker(int amount)
+{
+    return [amount]() -> Vruta::FreeRoutine {
+        std::ignore = co_await Kriya::GetFreePromise {};
+        state_call_worked().fetch_add(amount);
+    };
+}
+
 /** @brief A setup that adds a typed influence delivering its amount. */
 inline std::function<void(Nexus::Agent&)> state_call_typed(int amount)
 {
@@ -45,5 +63,6 @@ MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_typed)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_influence)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_note)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_scrolled)
+MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_worker)
 
 #include "state_call_support.signatures.hpp"

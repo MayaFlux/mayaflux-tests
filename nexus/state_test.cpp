@@ -393,6 +393,64 @@ namespace {
         EXPECT_EQ(chord.modifiers, IO::Modifiers::Ctrl);
     }
 
+    TEST_F(NexusStateTest, AWorkerFactoryAndAWindowEventTypeRoundTripAndRun)
+    {
+        auto window = std::make_shared<ScriptedWindow>(400U, 300U);
+        auto bindings = std::make_shared<Nexus::State::Bindings>();
+        bindings->windows["main"] = window;
+        bindings->functions.expose<&state_call_worker>();
+        const Reflect::FunctionCall worker { "state_call_worker", { { "amount", "5" } } };
+        state_call_worked() = 0;
+        const auto worked = [](int amount) {
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (state_call_worked().load() < amount && std::chrono::steady_clock::now() < limit) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return state_call_worked().load();
+        };
+        source.wire(std::make_shared<Emitter>()).use(worker, state_call_worker(5)).finalise();
+        source.wire(std::make_shared<Emitter>()).on(window, Core::WindowEventType::WINDOW_CLOSED).finalise();
+        ASSERT_EQ(worked(5), 5);
+
+        StateEncoder named(bindings);
+        ASSERT_TRUE(named.encode(source, snap_base)) << named.last_error();
+        const auto schema = read_schema(snap_base);
+        ASSERT_TRUE(schema.has_value());
+        ASSERT_EQ(schema->entities.size(), 2U);
+        EXPECT_EQ(schema->entities[0].wiring.factory_kind, FactoryKind::Free);
+        ASSERT_EQ(schema->entities[1].wiring.triggers.size(), 1U);
+        EXPECT_EQ(schema->entities[1].wiring.triggers[0].kind, TriggerKind::WindowEvent);
+        EXPECT_EQ(schema->entities[1].wiring.triggers[0].event_type, Core::WindowEventType::WINDOW_CLOSED);
+
+        StateDecoder loader(bindings);
+        const auto result = loader.reconstruct(target, snap_base);
+
+        EXPECT_TRUE(result.warnings.empty()) << (result.warnings.empty() ? std::string {} : result.warnings.front());
+        EXPECT_EQ(worked(10), 10);
+    }
+
+    TEST_F(NexusStateTest, ANetworkTriggerWithAMessageFunctionIsLostAndNeverRestoredWithoutIt)
+    {
+        auto network = std::make_shared<Vruta::NetworkSource>(Core::EndpointInfo {});
+        auto bindings = std::make_shared<Nexus::State::Bindings>();
+        bindings->sources["osc"] = network;
+        source.wire(std::make_shared<Emitter>()).on(network).finalise();
+        source.wire(std::make_shared<Emitter>())
+            .on(network, [](const Core::NetworkMessage&) { return false; })
+            .finalise();
+
+        StateEncoder named(bindings);
+        ASSERT_TRUE(named.encode(source, snap_base)) << named.last_error();
+        const auto schema = read_schema(snap_base);
+
+        ASSERT_TRUE(schema.has_value());
+        ASSERT_EQ(schema->entities.size(), 2U);
+        EXPECT_EQ(schema->entities[0].wiring.triggers.size(), 1U);
+        EXPECT_TRUE(schema->entities[0].wiring.lost.empty());
+        EXPECT_TRUE(schema->entities[1].wiring.triggers.empty());
+        EXPECT_EQ(schema->entities[1].wiring.lost.size(), 1U);
+    }
+
     TEST_F(NexusStateTest, ATriggerOnAnUnboundWindowIsListedAsLost)
     {
         auto window = std::make_shared<ScriptedWindow>(400U, 300U);
