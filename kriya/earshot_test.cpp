@@ -902,5 +902,31 @@ namespace {
             std::invalid_argument);
     }
 
+    TEST_F(EarshotTest, AnEarshotStartedLateInTheSamplePassHearsEveryBufferAfterIt)
+    {
+        const auto consumer = std::make_shared<Noting>();
+        earshot->hook(consumer, [](int) { });
+        for (int i = 0; i < 500; ++i) {
+            frames.scheduler->process_buffer_cycle_tasks();
+            frames.scheduler->process_token(Vruta::ProcessingToken::SAMPLE_ACCURATE, block());
+        }
+        frames.scheduler->process_buffer_cycle_tasks();
+        earshot->start();
+        frames.scheduler->process_token(Vruta::ProcessingToken::SAMPLE_ACCURATE, block());
+        frame();
+
+        for (int i = 0; i < 6; ++i) {
+            hear();
+            frame();
+        }
+        frame(2);
+
+        ASSERT_EQ(consumer->taken.size(), 6U);
+        for (size_t i = 0; i < 6; ++i) {
+            EXPECT_EQ(consumer->taken[i], std::vector<double>(block(), static_cast<double>(i))) << i;
+        }
+        EXPECT_EQ(earshot->dropped(), 0U);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

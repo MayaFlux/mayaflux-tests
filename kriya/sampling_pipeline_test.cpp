@@ -1057,5 +1057,48 @@ namespace {
         EXPECT_FALSE(heard(0));
     }
 
+    TEST_F(SamplingPipelineTest, AVoiceStartedAtAnyMomentPlaysTheWholeStream)
+    {
+        for (const uint32_t before : { 0U, 600U }) {
+            for (const bool in_sample_pass : { false, true }) {
+                SCOPED_TRACE(::testing::Message() << before << " buffers in, in the sample pass " << in_sample_pass);
+                scheduler = std::make_shared<Vruta::TaskScheduler>(k_sampling_pipeline_rate);
+                tick(before);
+                auto& rig = make_rig();
+                const auto play = [&] { rig.sampler->play(0, rig.sampler->slice_from_stream()); };
+
+                if (in_sample_pass) {
+                    scheduler->process_buffer_cycle_tasks();
+                    play();
+                    scheduler->process_token(Vruta::ProcessingToken::SAMPLE_ACCURATE, block);
+                } else {
+                    play();
+                }
+                tick(k_stream_blocks);
+
+                ASSERT_GE(rig.blocks.size(), k_stream_blocks);
+                for (uint64_t i = 0; i < k_stream_blocks; ++i) {
+                    EXPECT_EQ(rig.blocks[i], sampling_pipeline_ramp_blocks(i, 1, block)) << i;
+                }
+            }
+        }
+    }
+
+    TEST_F(SamplingPipelineTest, ABoundedBuildLateInASessionStillEndsOnItsLastBlock)
+    {
+        const uint64_t cycles = Vruta::seconds_to_blocks(0.1, k_sampling_pipeline_rate, static_cast<uint32_t>(block));
+        tick(600);
+        auto& rig = make_rig();
+        scheduler->process_buffer_cycle_tasks();
+        rig.sampler->build_for(100);
+        rig.sampler->play_continuous(0, rig.sampler->slice_from_stream());
+        scheduler->process_token(Vruta::ProcessingToken::SAMPLE_ACCURATE, block);
+        tick(static_cast<uint32_t>(cycles) + 20);
+
+        EXPECT_EQ(rig.blocks.size(), cycles);
+        EXPECT_FALSE(rig.sampler->pipeline().is_running());
+        EXPECT_EQ(rig.sampler->get_buffer()->get_data(), silence());
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

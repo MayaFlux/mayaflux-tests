@@ -972,5 +972,89 @@ namespace {
         EXPECT_EQ(dispatched, 3);
     }
 
+    TEST_F(BufferPipelineTest, APipelineAddedInTheSamplePassCapturesEveryBuffer)
+    {
+        tick(300);
+        scheduler->process_buffer_cycle_tasks();
+        const auto pipeline = make_pipeline();
+        int captured = 0;
+        *pipeline >> BufferOperation::capture_from(source).on_data_ready([&](DataVariant&, uint32_t) { ++captured; });
+        pipeline->execute_buffer_rate();
+        scheduler->process_token(Vruta::ProcessingToken::SAMPLE_ACCURATE, block);
+        captured = 0;
+        tick(50);
+
+        EXPECT_EQ(captured, 50);
+    }
+
+    TEST_F(BufferPipelineTest, ALateSynchronousBranchThatCapturesHandsItsParentBack)
+    {
+        for (const auto strategy : { ExecutionStrategy::PHASED, ExecutionStrategy::STREAMING }) {
+            SCOPED_TRACE(static_cast<int>(strategy));
+            const auto pipeline = make_pipeline();
+            int parent = 0;
+            int child = 0;
+            pipeline->with_strategy(strategy);
+            *pipeline >> BufferOperation::capture_from(source).on_data_ready([&](DataVariant&, uint32_t) { ++parent; });
+            pipeline->branch_if([](uint32_t cycle) { return cycle == 100; },
+                [&](BufferPipeline& branch) {
+                    branch >> BufferOperation::capture_from(source).for_cycles(3).on_data_ready([&](DataVariant&, uint32_t) { ++child; });
+                },
+                true);
+            pipeline->execute_for_cycles(120);
+
+            EXPECT_LT(run(pipeline, 200), 200U);
+            EXPECT_EQ(parent, 120);
+            EXPECT_EQ(child, 3);
+        }
+    }
+
+    TEST_F(BufferPipelineTest, ABufferRatePipelineStartedFromItsCompletionKeepsCapturing)
+    {
+        const auto pipeline = make_pipeline();
+        int captured = 0;
+        int completed = 0;
+        tick(100);
+        *pipeline >> BufferOperation::capture_from(source).on_data_ready([&](DataVariant&, uint32_t) { ++captured; });
+        pipeline->on_complete([&, raw = pipeline.get()] {
+            if (++completed == 1) {
+                raw->execute_for_cycles(5);
+            }
+        });
+        pipeline->execute_for_cycles(5);
+        tick(20);
+
+        EXPECT_EQ(captured, 10);
+        EXPECT_EQ(completed, 2);
+    }
+
+    TEST_F(BufferPipelineTest, APipelineStartedLateBetweenBuffersKeepsTheRhythmItHasFromTheStart)
+    {
+        const auto rhythm = [this](ExecutionStrategy strategy, uint32_t per_cycle, uint32_t before) {
+            scheduler = std::make_shared<Vruta::TaskScheduler>(k_buffer_pipeline_rate);
+            ticks = 0;
+            tick(before);
+            std::vector<uint32_t> events;
+            const auto pipeline = make_pipeline();
+            pipeline->with_strategy(strategy);
+            *pipeline
+                >> BufferOperation::capture_from(source).for_cycles(per_cycle).on_data_ready([&](DataVariant&, uint32_t) { events.push_back(ticks - before); })
+                >> BufferOperation::dispatch_to([&](DataVariant&, uint32_t) { events.push_back(1000 + ticks - before); });
+            pipeline->on_complete([&] { events.push_back(2000 + ticks - before); });
+            pipeline->execute_for_cycles(4);
+            tick(20);
+            return events;
+        };
+
+        for (const auto strategy : { ExecutionStrategy::PHASED, ExecutionStrategy::STREAMING }) {
+            for (const uint32_t per_cycle : { 1U, 3U }) {
+                SCOPED_TRACE(::testing::Message() << static_cast<int>(strategy) << " x" << per_cycle);
+                const auto from_start = rhythm(strategy, per_cycle, 0);
+                ASSERT_EQ(std::ranges::count_if(from_start, [](uint32_t event) { return event < 1000; }), static_cast<std::ptrdiff_t>(4 * per_cycle));
+                EXPECT_EQ(rhythm(strategy, per_cycle, 700), from_start);
+            }
+        }
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

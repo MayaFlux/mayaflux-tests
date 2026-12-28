@@ -767,5 +767,34 @@ namespace {
         tap_set_expect_near(heard[1], tap_set_ramp_blocks(2, 1, block));
     }
 
+    TEST_F(TapSetTest, TapsStartedAtAnyMomentKeepSoundingOnEveryOutput)
+    {
+        for (const uint32_t before : { 0U, 600U }) {
+            for (const bool in_sample_pass : { false, true }) {
+                SCOPED_TRACE(::testing::Message() << before << " buffers in, in the sample pass " << in_sample_pass);
+                scheduler = std::make_shared<Vruta::TaskScheduler>(k_tap_set_rate);
+                tick(before);
+                auto taps = builder().tap().on_channels({ 0, 1 });
+                TapSet started;
+                uint64_t next = 0;
+                if (in_sample_pass) {
+                    scheduler->process_buffer_cycle_tasks();
+                    started = start(taps);
+                    scheduler->process_token(Vruta::ProcessingToken::SAMPLE_ACCURATE, block);
+                    next = 1;
+                } else {
+                    started = start(taps);
+                }
+
+                const auto heard = listen_to({ started.sampler(0, 0), started.sampler(0, 1) }, 3);
+
+                for (uint64_t i = 0; i < 3; ++i) {
+                    tap_set_expect_near(heard[0][i], tap_set_ramp_blocks((next + i) % k_tap_set_stream_blocks, 1, block));
+                    tap_set_expect_near(heard[1][i], tap_set_ramp_blocks((next + i) % k_tap_set_stream_blocks, 1, block));
+                }
+            }
+        }
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

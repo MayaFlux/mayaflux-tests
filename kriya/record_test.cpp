@@ -213,6 +213,21 @@ namespace {
         EXPECT_FALSE(heard_on(0, listener));
     }
 
+    TEST_F(RecordSyntheticTest, ARecordingStartedLateInTheSamplePassMissesNoBlockAfterItsFirst)
+    {
+        cycles(0, 600);
+        manager->process_input(std::vector<double>(static_cast<size_t>(k_block) * 2).data(), 2, k_block);
+        scheduler->process_buffer_cycle_tasks();
+        const auto [pipeline, listener] = Kriya::record(scheduler, manager, stream, 0, 5);
+        scheduler->process_token(Vruta::ProcessingToken::SAMPLE_ACCURATE, k_block);
+        cycles(0, 6);
+
+        EXPECT_FALSE(pipeline->is_running());
+        ASSERT_EQ(stream->get_write_head(0), 5ULL * k_block);
+        const auto take = recorded();
+        EXPECT_EQ(std::vector<double>(take.begin() + k_block, take.end()), expected(0, 4));
+    }
+
     TEST_F(RecordSyntheticTest, NullArgumentsAreRefused)
     {
         const auto no_scheduler = Kriya::record(nullptr, manager, stream, 0, 1);

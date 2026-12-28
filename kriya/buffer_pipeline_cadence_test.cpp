@@ -308,5 +308,44 @@ namespace {
         EXPECT_THROW(pipeline->execute_capture_to_frame(), std::logic_error);
     }
 
+    TEST_F(BufferPipelineCadenceTest, CaptureStartedAtAnyMomentKeepsHearingEveryBuffer)
+    {
+        for (const bool late : { false, true }) {
+            for (const bool in_sample_pass : { false, true }) {
+                SCOPED_TRACE(::testing::Message() << "late " << late << ", in the sample pass " << in_sample_pass);
+                const auto scheduler = std::make_shared<Vruta::TaskScheduler>(48000);
+                const auto callback = [&](const std::function<void()>& between = {}) {
+                    scheduler->process_buffer_cycle_tasks();
+                    if (between) {
+                        between();
+                    }
+                    scheduler->process_token(Vruta::ProcessingToken::SAMPLE_ACCURATE, block());
+                };
+                for (int i = 0; i < (late ? 500 : 0); ++i) {
+                    callback();
+                }
+
+                int heard = 0;
+                const auto listening = BufferPipeline::create(scheduler);
+                *listening
+                    >> BufferOperation::capture_from(source).on_data_ready([&](DataVariant&, uint32_t) { ++heard; })
+                    >> BufferOperation::dispatch_to([](DataVariant&, uint32_t) { });
+                if (in_sample_pass) {
+                    callback([&] { listening->execute_capture_to_frame(); });
+                } else {
+                    listening->execute_capture_to_frame();
+                    callback();
+                }
+                heard = 0;
+                for (int i = 0; i < 40; ++i) {
+                    callback();
+                }
+
+                EXPECT_EQ(heard, 40);
+                listening->end();
+            }
+        }
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
