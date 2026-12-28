@@ -1454,15 +1454,48 @@ namespace {
         EXPECT_EQ(restored->get_fabric("alpha")->all_ids().size(), 1U);
     }
 
-    TEST_F(NexusTapestryStateTest, AnUnnamedFabricIsStoredUnderItsId)
+    TEST_F(NexusTapestryStateTest, AnUnnamedFabricIsStoredUnderItsPlaceWhateverFabricsExistElsewhere)
     {
+        const auto elsewhere = make_tapestry();
+        static_cast<void>(elsewhere->create_fabric());
         auto original = make_tapestry();
-        const auto unnamed = original->create_fabric(1.0F);
-        add_emitter(*unnamed);
+        static_cast<void>(original->create_fabric("alpha"));
+        add_emitter(*original->create_fabric());
 
         ASSERT_TRUE(encoder.encode(*original, act_dir));
 
-        EXPECT_TRUE(std::filesystem::exists(act_dir + "/" + std::to_string(unnamed->id()) + ".json"));
+        EXPECT_TRUE(std::filesystem::exists(act_dir + "/alpha.json"));
+        EXPECT_TRUE(std::filesystem::exists(act_dir + "/2.json"));
+        EXPECT_FALSE(std::filesystem::exists(act_dir + "/1.json"));
+    }
+
+    TEST_F(NexusTapestryStateTest, AnUnnamedFabricNeverOverwritesOneNamedAfterItsPlace)
+    {
+        auto original = make_tapestry();
+        const auto zone = original->create_expanse("zone", box(4.0F));
+        const auto first = original->create_fabric("2");
+        const auto second = original->create_fabric();
+        const auto third = original->create_fabric();
+        add_emitter(*first);
+        for (int i = 0; i < 2; ++i) {
+            add_emitter(*second);
+        }
+        for (int i = 0; i < 3; ++i) {
+            add_emitter(*third);
+        }
+        third->add_expanse(zone);
+
+        ASSERT_TRUE(encoder.encode(*original, act_dir));
+        auto restored = make_tapestry();
+        restore(*restored, act_dir);
+
+        std::vector<size_t> entities;
+        for (const auto& fabric : restored->all_fabrics()) {
+            entities.push_back(fabric->all_ids().size());
+        }
+        EXPECT_EQ(entities, (std::vector<size_t> { 1, 2, 3 }));
+        EXPECT_TRUE(restored->all_fabrics()[0]->all_expanse_ids().empty());
+        EXPECT_EQ(restored->all_fabrics()[2]->all_expanse_ids().size(), 1U);
     }
 
     TEST_F(NexusTapestryStateTest, ReconstructPatchesAFabricAndExpanseTheTapestryAlreadyHolds)

@@ -92,7 +92,7 @@ namespace {
     TEST_F(NexusFabricTest, NameAndIdAreSettable)
     {
         EXPECT_TRUE(fabric.name().empty());
-        EXPECT_EQ(fabric.id(), 0U);
+        EXPECT_NE(fabric.id(), Fabric(scheduler, events, buffers, 1.0F).id());
 
         fabric.set_name("stage");
         fabric.set_id(12);
@@ -705,7 +705,7 @@ namespace {
         }
 
         EXPECT_EQ(exited, (std::vector<uint32_t> { entity }));
-        EXPECT_EQ(expanse->occupants(0), nullptr);
+        EXPECT_TRUE(expanse->occupied_fabrics().empty());
     }
 
     TEST_F(NexusFabricExpanseTest, TypedCrossingsCarryTheFabricId)

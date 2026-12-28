@@ -191,6 +191,97 @@ namespace {
     }
 
     // =========================================================================
+    // Fabrics that share an Expanse
+    // =========================================================================
+
+    class NexusSharedExpanseTest : public NexusGalleryTest {
+    protected:
+        void SetUp() override
+        {
+            const auto one = gallery->create_tapestry();
+            const auto two = gallery->create_tapestry();
+            held = { one, two };
+            fabrics = { gallery->create_fabric("loose"), gallery->create_fabric("loose"),
+                one->create_fabric(), two->create_fabric(), two->create_fabric("named") };
+            for (const auto& fabric : fabrics) {
+                fabric->add_expanse(shared);
+            }
+        }
+
+        /** @brief An entity of @p fabric, inside the shared Expanse or far from it. */
+        static void place(const std::shared_ptr<Fabric>& fabric, bool inside)
+        {
+            auto emitter = std::make_shared<Emitter>();
+            emitter->set({ .position = glm::vec3(inside ? 0.0F : 9.0F) });
+            fabric->wire(emitter).finalise();
+        }
+
+        void commit_twice()
+        {
+            for (int round = 0; round < 2; ++round) {
+                for (const auto& fabric : fabrics) {
+                    fabric->commit();
+                }
+            }
+        }
+
+        int entered {};
+        int exited {};
+        std::shared_ptr<Expanse> shared = std::make_shared<Expanse>(
+            AABB3D::from_center(glm::vec3(0.0F), glm::vec3(1.0F)),
+            [this](uint32_t) { ++entered; }, [this](uint32_t) { ++exited; });
+        std::vector<std::shared_ptr<Tapestry>> held;
+        std::vector<std::shared_ptr<Fabric>> fabrics;
+    };
+
+    TEST_F(NexusSharedExpanseTest, AnOccupantOfOneFabricDoesNotLeaveWhenAnotherCommits)
+    {
+        place(fabrics.front(), true);
+        for (size_t i = 1; i < fabrics.size(); ++i) {
+            place(fabrics[i], false);
+        }
+
+        commit_twice();
+
+        EXPECT_EQ(entered, 1);
+        EXPECT_EQ(exited, 0);
+        ASSERT_NE(shared->occupants(fabrics.front()->id()), nullptr);
+        for (size_t i = 1; i < fabrics.size(); ++i) {
+            EXPECT_EQ(shared->occupants(fabrics[i]->id()), nullptr) << i;
+        }
+    }
+
+    TEST_F(NexusSharedExpanseTest, TheSameEntityIdEntersOncePerFabricAndLeavesOnlyWithItsOwn)
+    {
+        for (const auto& fabric : fabrics) {
+            place(fabric, true);
+        }
+        commit_twice();
+        EXPECT_EQ(entered, static_cast<int>(fabrics.size()));
+        EXPECT_EQ(exited, 0);
+
+        fabrics.front()->shutdown();
+        held.back()->shutdown();
+
+        EXPECT_EQ(exited, 3);
+        EXPECT_EQ(shared->occupied_fabrics().size(), fabrics.size() - 3);
+    }
+
+    TEST_F(NexusSharedExpanseTest, ControlsSetWithinReachOnlyTheFabricTheyWereSetOn)
+    {
+        place(fabrics[0], true);
+        place(fabrics[1], false);
+        fabrics[1]->commit();
+        fabrics[0]->commit();
+
+        fabrics[0]->set_within(*shared, Nexus::EmitterControls { .intensity = 3.0F });
+        fabrics[1]->set_within(*shared, Nexus::EmitterControls { .intensity = 5.0F });
+
+        EXPECT_FLOAT_EQ(fabrics[0]->get_emitter(1)->intensity(), 3.0F);
+        EXPECT_FLOAT_EQ(fabrics[1]->get_emitter(1)->intensity(), 1.0F);
+    }
+
+    // =========================================================================
     // Removal that runs callbacks
     // =========================================================================
 
