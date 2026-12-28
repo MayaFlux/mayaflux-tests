@@ -6,10 +6,17 @@
 #include "../support/scripted_window.hpp"
 
 #include "MayaFlux/Buffers/BufferManager.hpp"
+#include "MayaFlux/Kriya/Awaiters/ConditionAwaiter.hpp"
+#include "MayaFlux/Kriya/Awaiters/DelayAwaiters.hpp"
+#include "MayaFlux/Kriya/Awaiters/GetPromise.hpp"
 #include "MayaFlux/Kriya/Course.hpp"
+#include "MayaFlux/Kriya/InputEvents.hpp"
 #include "MayaFlux/Nexus/Fabric.hpp"
 #include "MayaFlux/Nexus/Principals/Locus.hpp"
+#include "MayaFlux/Vruta/Event.hpp"
 #include "MayaFlux/Vruta/EventManager.hpp"
+#include "MayaFlux/Vruta/NetworkSource.hpp"
+#include "MayaFlux/Vruta/Routine.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -1070,6 +1077,114 @@ namespace {
         EXPECT_EQ(other, 5);
     }
 
+    TEST_F(NexusWiringTriggerTest, AWindowEventTypeFiresOnThatTypeAloneAndCarriesTheEvent)
+    {
+        using Type = Core::WindowEventType;
+        for (const auto type : { Type::TEXT_INPUT, Type::MOUSE_MOTION, Type::WINDOW_RESIZED, Type::WINDOW_CLOSED }) {
+            window = std::make_shared<ScriptedWindow>(400U, 300U);
+            std::vector<Type> seen;
+            const auto emitter = std::make_shared<Emitter>([&seen](const InfluenceContext& ctx) {
+                ASSERT_NE(ctx.input, nullptr);
+                seen.push_back(ctx.input->type);
+            });
+            fabric.wire(emitter).on(window, type).finalise();
+
+            window->type(U'a');
+            window->move_to_pixel(3.0, 4.0);
+            window->resize(320U, 200U);
+            window->close();
+            window->key_down(IO::Keys::A);
+
+            EXPECT_EQ(seen, std::vector<Type> { type });
+            fabric.remove(emitter->id());
+        }
+    }
+
+    TEST_F(NexusWiringTriggerTest, AWindowEventTypeSharesTimesWithAKey)
+    {
+        fabric.wire(make_counting_emitter()).on(window, Core::WindowEventType::TEXT_INPUT).on(window, IO::Keys::A).times(3).finalise();
+
+        window->type(U'a');
+        window->key_down(IO::Keys::A);
+        window->type(U'b');
+        window->type(U'c');
+        window->key_down(IO::Keys::A);
+
+        EXPECT_EQ(fired, 3);
+    }
+
+    TEST_F(NexusWiringTriggerTest, AMessageFunctionSeesEachMessageBeforeTheFiringAndMayDeclineIt)
+    {
+        const auto source = std::make_shared<Vruta::NetworkSource>(Core::EndpointInfo {});
+        std::vector<std::pair<size_t, int>> seen;
+        fabric.wire(make_counting_emitter())
+            .on(source, [this, &seen](const Core::NetworkMessage& message) {
+                seen.emplace_back(message.data.size(), fired);
+                return message.sender_address == "kept";
+            })
+            .finalise();
+
+        source->signal({ .data = { 1 }, .sender_address = "kept" });
+        source->signal({ .data = { 1, 2 }, .sender_address = "other" });
+        source->signal({ .data = { 1, 2, 3 }, .sender_address = "kept" });
+
+        EXPECT_EQ(seen, (std::vector<std::pair<size_t, int>> { { 1, 0 }, { 2, 1 }, { 3, 1 } }));
+        EXPECT_EQ(fired, 2);
+    }
+
+    TEST_F(NexusWiringTriggerTest, DeclinedMessagesDoNotCountTowardTimesAndNoneAreShownAfterIt)
+    {
+        const auto source = std::make_shared<Vruta::NetworkSource>(Core::EndpointInfo {});
+        int shown {};
+        fabric.wire(make_counting_emitter())
+            .on(source, [&shown](const Core::NetworkMessage&) { return ++shown % 2 == 0; })
+            .times(2)
+            .finalise();
+
+        for (int i = 0; i < 10; ++i) {
+            source->signal({ .data = { 1 } });
+        }
+
+        EXPECT_EQ(fired, 2);
+        EXPECT_EQ(shown, 4);
+    }
+
+    TEST_F(NexusWiringTriggerTest, AMessageFunctionIsSilentAfterCancelAndMayCancelItself)
+    {
+        const auto source = std::make_shared<Vruta::NetworkSource>(Core::EndpointInfo {});
+        const auto outside = make_counting_emitter();
+        const auto inside = make_counting_emitter();
+        int first {};
+        int second {};
+        fabric.wire(outside).on(source, [&first](const Core::NetworkMessage&) { return ++first > 0; }).finalise();
+        fabric.wire(inside)
+            .on(source, [&](const Core::NetworkMessage&) {
+                ++second;
+                fabric.cancel_wiring(inside->id());
+                return true;
+            })
+            .finalise();
+
+        fabric.cancel_wiring(outside->id());
+        source->signal({ .data = { 1 } });
+        source->signal({ .data = { 2 } });
+
+        EXPECT_EQ(first, 0);
+        EXPECT_EQ(second, 1);
+        EXPECT_EQ(fired, 0);
+    }
+
+    TEST_F(NexusWiringTriggerTest, AnEmptyMessageFunctionFiresOnEveryMessage)
+    {
+        const auto source = std::make_shared<Vruta::NetworkSource>(Core::EndpointInfo {});
+        fabric.wire(make_counting_emitter()).on(source, nullptr).finalise();
+
+        source->signal({ .data = { 1 } });
+        source->signal({ .data = { 2 } });
+
+        EXPECT_EQ(fired, 2);
+    }
+
     TEST_F(NexusWiringTriggerTest, ABroadcastTriggerFiresOnEverySignalAndStopsWhenCancelled)
     {
         const auto source = std::make_shared<Vruta::BroadcastSource<int>>();
@@ -1240,6 +1355,105 @@ namespace {
         EXPECT_EQ(runs, 1);
         EXPECT_EQ(fabric.wiring_for(emitter->id())->factory_name(), "custom");
         EXPECT_FALSE(std::holds_alternative<std::monostate>(fabric.wiring_for(emitter->id())->factory()));
+    }
+
+    template <typename Predicate>
+    bool wiring_within(Predicate&& predicate)
+    {
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!predicate() && std::chrono::steady_clock::now() < limit) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return predicate();
+    }
+
+    TEST_F(NexusWiringTest, AWorkerRoutineRunsOffTheThreadAndCompletesOnce)
+    {
+        std::atomic<int> completed { 0 };
+        std::atomic<int> detached { 0 };
+        std::atomic<bool> elsewhere { false };
+        const auto here = std::this_thread::get_id();
+        const auto emitter = make_counting_emitter();
+        fabric.wire(emitter)
+            .use("worker", [&elsewhere, here]() -> Vruta::FreeRoutine {
+                std::ignore = co_await Kriya::GetFreePromise {};
+                elsewhere = std::this_thread::get_id() != here;
+            })
+            .on_complete([&completed] { ++completed; })
+            .on_detach([&detached] { ++detached; })
+            .finalise();
+
+        EXPECT_TRUE(wiring_within([&] { return detached.load() == 1; }));
+        EXPECT_TRUE(elsewhere.load());
+        EXPECT_EQ(completed.load(), 1);
+        EXPECT_EQ(fabric.wiring_for(emitter->id())->factory_name(), "worker");
+        EXPECT_TRUE(std::holds_alternative<Wiring::FreeFactory>(fabric.wiring_for(emitter->id())->factory()));
+
+        fabric.remove(emitter->id());
+        EXPECT_EQ(completed.load(), 1);
+        EXPECT_EQ(detached.load(), 1);
+    }
+
+    TEST_F(NexusWiringTest, RemovingAnEntityEndsItsWorkerRoutineWithoutCompletingIt)
+    {
+        const auto beats = std::make_shared<std::atomic<int>>(0);
+        int completed {};
+        int detached {};
+        const auto emitter = make_counting_emitter();
+        fabric.wire(emitter)
+            .use([beats]() -> Vruta::FreeRoutine {
+                auto& promise = co_await Kriya::GetFreePromise {};
+                while (!promise.should_terminate) {
+                    beats->fetch_add(1);
+                    co_await Kriya::SteadyDelay { 0.001 };
+                }
+            })
+            .on_complete([&completed] { ++completed; })
+            .on_detach([&detached] { ++detached; })
+            .finalise();
+        ASSERT_TRUE(wiring_within([&] { return beats->load() >= 3; }));
+
+        fabric.remove(emitter->id());
+
+        EXPECT_TRUE(wiring_within([&] { return beats.use_count() == 1; })) << "the factory was not let go";
+        const int stopped = beats->load();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        EXPECT_EQ(beats->load(), stopped);
+        EXPECT_EQ(completed, 0);
+        EXPECT_EQ(detached, 1);
+    }
+
+    TEST_F(NexusWiringTest, ACoroutineLambdaKeepsWhatItCapturedUntilItEnds)
+    {
+        std::array<int, 3> runs {};
+        const auto emitter = make_counting_emitter();
+        const auto evented = make_counting_emitter();
+        const auto window = std::make_shared<ScriptedWindow>(400U, 300U);
+        const auto finalise = [&](int& sound, int& event) {
+            fabric.wire(emitter).use([&sound]() -> Vruta::SoundRoutine {
+                for (int i = 0; i < 3; ++i) {
+                    co_await Kriya::SampleDelay { 1 };
+                    ++sound;
+                }
+            }).finalise();
+            fabric.wire(evented).use(Wiring::EventFactory([window, &event](Vruta::TaskScheduler&) -> Vruta::Event {
+                auto& promise = co_await Kriya::GetEventPromise {};
+                while (!promise.should_terminate) {
+                    co_await window->get_event_source().next_event();
+                    if (!promise.should_terminate) {
+                        ++event;
+                    }
+                }
+            })).finalise();
+        };
+        finalise(runs[0], runs[1]);
+
+        step_samples(10);
+        window->key_down(IO::Keys::A);
+        window->key_down(IO::Keys::B);
+
+        EXPECT_EQ(runs[0], 3);
+        EXPECT_EQ(runs[1], 2);
     }
 
     TEST_F(NexusWiringTest, UseDoesNotFireTheEntityOnItsOwn)
