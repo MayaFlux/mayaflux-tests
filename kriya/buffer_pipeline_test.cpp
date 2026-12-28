@@ -1002,6 +1002,9 @@ namespace {
             FailurePoint { "NotAStandardException", [](BufferPipeline& pipeline) {
                               pipeline >> BufferOperation::dispatch_to([](DataVariant&, uint32_t) { throw 7; });
                           } },
+            FailurePoint { "CycleHandler", [](BufferPipeline& pipeline) {
+                              pipeline >> BufferOperation::dispatch_to([](uint32_t) { throw std::runtime_error("cycle handler"); });
+                          } },
             FailurePoint { "CycleStart", [](BufferPipeline& pipeline) {
                               pipeline.with_lifecycle([](uint32_t) { throw std::runtime_error("start"); }, {});
                           } },
@@ -1380,6 +1383,85 @@ namespace {
                 EXPECT_EQ(rhythm(strategy, per_cycle, 700), from_start);
             }
         }
+    }
+
+    TEST_F(BufferPipelineTest, AHandlerThatChangesItsDataChangesNothingDownstream)
+    {
+        const auto stream = std::make_shared<DynamicSoundStream>(k_buffer_pipeline_rate, 1);
+        const auto pipeline = make_pipeline();
+        std::vector<double> second;
+
+        *pipeline
+            >> BufferOperation::capture_from(source)
+            >> BufferOperation::dispatch_to([](DataVariant& data, uint32_t) { std::get<std::vector<double>>(data).assign(3, -1.0); })
+            >> BufferOperation::dispatch_to([&](DataVariant& data, uint32_t) { second = buffer_pipeline_values_of(data); })
+            >> BufferOperation::route_to_container(stream);
+        pipeline->execute_for_cycles(1);
+        run(pipeline);
+
+        EXPECT_EQ(second, ramp_blocks(0, 1, block));
+        ASSERT_EQ(stream->get_write_head(0), block);
+        const auto frames = stream->get_channel_frames(0, 0, block);
+        EXPECT_EQ(std::vector<double>(frames.begin(), frames.end()), ramp_blocks(0, 1, block));
+    }
+
+    TEST_F(BufferPipelineTest, ACycleHandlerRunsWithTheDataHandlersAndKeepsItsInterval)
+    {
+        const auto pipeline = make_pipeline();
+        std::vector<uint32_t> with_data;
+        std::vector<uint32_t> without;
+        std::vector<uint32_t> spaced;
+        auto every_third = BufferOperation::dispatch_to([&](uint32_t cycle) { spaced.push_back(cycle); });
+        every_third.every_n_cycles(3);
+
+        *pipeline
+            >> BufferOperation::capture_from(source)
+            >> BufferOperation::dispatch_to([&](DataVariant&, uint32_t cycle) { with_data.push_back(cycle); })
+            >> BufferOperation::dispatch_to([&](uint32_t cycle) { without.push_back(cycle); });
+        *pipeline >> std::move(every_third);
+        pipeline->execute_for_cycles(7);
+        run(pipeline);
+
+        ASSERT_EQ(with_data.size(), 7U);
+        EXPECT_EQ(without, with_data);
+        EXPECT_EQ(spaced, (std::vector<uint32_t> { 0, 3, 6 }));
+    }
+
+    TEST_F(BufferPipelineTest, AnOperationNeverSeesAnEarlierCyclesDataFromTheFirstCycleOn)
+    {
+        for (const auto strategy : { ExecutionStrategy::PHASED, ExecutionStrategy::STREAMING }) {
+            SCOPED_TRACE(static_cast<int>(strategy));
+            const auto pipeline = make_pipeline();
+            std::vector<size_t> sizes;
+            auto capture = static_cast<BufferOperation>(BufferOperation::capture_from(source));
+            capture.every_n_cycles(4);
+            pipeline->with_strategy(strategy);
+            *pipeline >> std::move(capture);
+            *pipeline >> BufferOperation::dispatch_to([&](DataVariant& data, uint32_t) { sizes.push_back(size_of(data)); });
+            pipeline->execute_for_cycles(8);
+            run(pipeline);
+
+            EXPECT_EQ(sizes, (std::vector<size_t> { block, 0, 0, 0, block, 0, 0, 0 }));
+        }
+    }
+
+    TEST_F(BufferPipelineTest, StreamedAccumulationStartsOverEveryCycle)
+    {
+        const auto pipeline = make_pipeline();
+        std::vector<size_t> sizes;
+
+        pipeline->with_strategy(ExecutionStrategy::STREAMING);
+        *pipeline
+            >> BufferOperation::capture_from(source).for_cycles(2)
+            >> BufferOperation::dispatch_to([&](DataVariant& data, uint32_t) { sizes.push_back(size_of(data)); });
+        pipeline->execute_for_cycles(5);
+        run(pipeline);
+
+        std::vector<size_t> expected;
+        for (int cycle = 0; cycle < 5; ++cycle) {
+            expected.insert(expected.end(), { block, 2 * block });
+        }
+        EXPECT_EQ(sizes, expected);
     }
 
 } // namespace

@@ -154,6 +154,29 @@ namespace {
         EXPECT_FALSE(dispatched.empty());
     }
 
+    TEST_F(BufferPipelineGpuTest, HandlersRunOnlyOnCyclesWhoseReadArrivedWhetherTheyTakeTheDataOrNot)
+    {
+        const auto source = make_buffer(256);
+        const auto bytes = pattern(256, 5);
+        Buffers::upload_to_gpu(bytes.data(), bytes.size(), source);
+        const auto pipeline = make_pipeline();
+        std::vector<uint32_t> arrived;
+        std::vector<uint32_t> with_data;
+        std::vector<uint32_t> without;
+
+        *pipeline
+            >> BufferOperation::capture_from(source).on_data_ready([&](DataVariant&, uint32_t cycle) { arrived.push_back(cycle); })
+            >> BufferOperation::dispatch_to([&](DataVariant&, uint32_t cycle) { with_data.push_back(cycle); })
+            >> BufferOperation::dispatch_to([&](uint32_t cycle) { without.push_back(cycle); });
+        pipeline->execute_for_cycles(16);
+        run(pipeline);
+
+        ASSERT_FALSE(arrived.empty());
+        EXPECT_GT(arrived.front(), 0U);
+        EXPECT_EQ(with_data, arrived);
+        EXPECT_EQ(without, arrived);
+    }
+
     TEST_F(BufferPipelineGpuTest, RoutingAudioIntoARawBufferWritesItsBytesWhenTheManagerProcesses)
     {
         const auto source = std::make_shared<Buffers::AudioBuffer>(0, static_cast<uint32_t>(block));
