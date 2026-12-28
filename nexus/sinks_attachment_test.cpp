@@ -17,6 +17,7 @@
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
+#include "MayaFlux/Buffers/Geometry/GeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Staging/DataWriteProcessor.hpp"
@@ -39,6 +40,7 @@
 #include "MayaFlux/Nexus/State/Decoder.hpp"
 #include "MayaFlux/Nexus/State/Encoder.hpp"
 #include "MayaFlux/Nexus/Tapestry.hpp"
+#include "MayaFlux/Nodes/Graphics/PointCollectionNode.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 #include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
@@ -1548,6 +1550,45 @@ namespace {
         fabric.commit();
 
         expect_near(*rider->position(), { 5.0F, 0.0F, 0.0F });
+    }
+
+    TEST_F(NexusHolderTest, ReplacedGeometryIsFollowedAndAVertexThatIsGoneIsKept)
+    {
+        const auto vertex = add_agent();
+        const auto middle = add_agent();
+        vertex->attach(walker, { .index = 2U });
+        middle->attach(walker);
+
+        body->set_mesh_data(make_mesh({ { 0.0F, 0.0F, 0.0F }, { 4.0F, 0.0F, 0.0F }, { 0.0F, 10.0F, 0.0F } }, { 0, 1, 2 }));
+        fabric.commit();
+        expect_near(*vertex->position(), { 0.0F, 10.0F, 0.0F });
+        expect_near(*middle->position(), { 4.0F / 3.0F, 10.0F / 3.0F, 0.0F });
+        expect_near(*walker->position(), { 4.0F, 0.0F, 0.0F });
+
+        body->set_mesh_data(make_mesh({ { 0.0F, 0.0F, 0.0F }, { 2.0F, 0.0F, 0.0F } }, {}));
+        fabric.commit();
+        expect_near(*vertex->position(), { 0.0F, 10.0F, 0.0F });
+        expect_near(*middle->position(), { 1.0F, 0.0F, 0.0F });
+    }
+
+    TEST_F(NexusHolderTest, PointsTheirNodeMovesAreFollowed)
+    {
+        const auto node = std::make_shared<Nodes::GpuSync::PointCollectionNode>();
+        const auto show = [&node](float up) {
+            node->set_points({ { .position = { 0.0F, up, 0.0F } }, { .position = { 4.0F, up, 0.0F } } });
+            node->compute_frame();
+        };
+        show(0.0F);
+        const auto swarm = add_agent();
+        swarm->attach(std::make_shared<Buffers::GeometryBuffer>(node));
+        const auto rider = add_agent();
+        rider->attach(swarm, { .index = 1U });
+
+        for (const float up : { 3.0F, 7.0F }) {
+            show(up);
+            fabric.commit();
+            expect_near(*rider->position(), { 4.0F, up, 0.0F });
+        }
     }
 
     TEST_F(NexusHolderTest, RecenteringReadsReplacedGeometryAndKeepsThePosition)
