@@ -1,6 +1,8 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
+#include <thread>
+
 #include "MayaFlux/Nexus/Expanse.hpp"
 
 #include "../transitive/control_store_fixtures.hpp"
@@ -539,6 +541,91 @@ namespace {
 
         EXPECT_EQ(gated->begun, 2);
         EXPECT_EQ(entered, (std::vector<uint32_t> { 1 }));
+    }
+
+    // =========================================================================
+    // Lingering
+    // =========================================================================
+
+    TEST_F(NexusExpanseTest, ARegionThatWaversNeitherLeavesNorEntersAgainWhileItLingers)
+    {
+        box->set({ .linger = 1000.0F });
+        int inside {};
+        box->add_inside<int>([](const CrossingContext&) { return 1; })->add_target([&inside](const int& n) { inside += n; });
+
+        for (int round = 0; round < 3; ++round) {
+            box->evaluate(1U, at(7U, glm::vec3(0.0F)));
+            box->evaluate(1U, at(7U, glm::vec3(9.0F)));
+        }
+
+        EXPECT_EQ(entered, (std::vector<uint32_t> { 7U }));
+        EXPECT_TRUE(exited.empty());
+        EXPECT_EQ(inside, 6);
+        ASSERT_NE(box->occupants(1U), nullptr);
+        EXPECT_TRUE(box->occupants(1U)->contains(7U));
+    }
+
+    TEST_F(NexusExpanseTest, ItLeavesOnceItHasBeenOutLongEnoughCountedFromTheLastTimeItWasIn)
+    {
+        box->set({ .linger = 0.2F });
+        box->evaluate(1U, at(7U, glm::vec3(0.0F)));
+        box->evaluate(1U, at(7U, glm::vec3(9.0F)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+        box->evaluate(1U, at(7U, glm::vec3(0.0F)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+        box->evaluate(1U, at(7U, glm::vec3(9.0F)));
+        EXPECT_TRUE(exited.empty());
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(220));
+        box->evaluate(1U, at(7U, glm::vec3(9.0F)));
+
+        EXPECT_EQ(exited, (std::vector<uint32_t> { 7U }));
+        EXPECT_EQ(box->occupants(1U), nullptr);
+    }
+
+    TEST_F(NexusExpanseTest, LingeringDoesNotLetInWhatWasNeverInside)
+    {
+        box->set({ .linger = 1000.0F });
+
+        box->evaluate(1U, at(7U, glm::vec3(9.0F)));
+        box->evaluate(1U, at(7U, glm::vec3(0.0F)));
+        box->evaluate(2U, at(7U, glm::vec3(9.0F)));
+
+        EXPECT_EQ(entered, (std::vector<uint32_t> { 7U }));
+        EXPECT_EQ(box->occupants(2U), nullptr);
+    }
+
+    TEST_F(NexusExpanseTest, AnEntityOrFabricThatGoesLeavesAtOnceAndComesBackAnew)
+    {
+        box->set({ .linger = 1000.0F });
+        const auto both = snap({ { 7U, glm::vec3(0.0F) }, { 8U, glm::vec3(0.0F) } });
+        box->evaluate(1U, both);
+        box->evaluate(1U, snap({ { 7U, glm::vec3(9.0F) }, { 8U, glm::vec3(9.0F) } }));
+
+        box->evict(1U, 7U);
+        EXPECT_EQ(exited, (std::vector<uint32_t> { 7U }));
+        box->evaluate(1U, snap({ { 7U, glm::vec3(9.0F) }, { 8U, glm::vec3(9.0F) } }));
+        EXPECT_FALSE(box->occupants(1U)->contains(7U));
+
+        box->evict(1U);
+        EXPECT_EQ(exited, (std::vector<uint32_t> { 7U, 8U }));
+
+        box->evaluate(1U, at(9U, glm::vec3(0.0F)));
+        box->evaluate(1U, {});
+        EXPECT_EQ(exited, (std::vector<uint32_t> { 7U, 8U, 9U }));
+    }
+
+    TEST_F(NexusExpanseTest, UnsettingLingerLetsGoAtTheNextEvaluation)
+    {
+        box->set({ .linger = 1000.0F });
+        box->evaluate(1U, at(7U, glm::vec3(0.0F)));
+        box->evaluate(1U, at(7U, glm::vec3(9.0F)));
+        ASSERT_TRUE(exited.empty());
+
+        box->set({ .linger = Nexus::Quantity::unset() });
+        box->evaluate(1U, at(7U, glm::vec3(9.0F)));
+
+        EXPECT_EQ(exited, (std::vector<uint32_t> { 7U }));
     }
 
 }
