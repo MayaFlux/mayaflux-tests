@@ -534,18 +534,18 @@ namespace {
         EXPECT_TRUE(hull.contains({ k_shift + 2.0F, 22.0F, 2.0F }));
     }
 
-    TEST_P(NexusFieldCloudTest, AnIntervalOfZeroKeepsUpUntilItIsUnset)
+    TEST_P(NexusFieldCloudTest, AnAgeOfZeroKeepsUpUntilItIsUnset)
     {
         cycle();
         Nexus::Hull hull(buffer);
-        hull.refit(0.0);
+        hull.set(Nexus::HullControls { .max_age = 0.0 });
         for (const float up : { 20.0F, 40.0F }) {
             show(up);
             cycle();
             EXPECT_TRUE(until([&] { hull.evaluate(1U, {}); return hull.contains({ k_shift + 2.0F, up + 2.0F, 2.0F }); })) << up;
         }
 
-        hull.set(Nexus::HullControls { .interval = Nexus::Quantity::unset() });
+        hull.set(Nexus::HullControls { .max_age = Nexus::Quantity::unset() });
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         hull.evaluate(1U, {});
         const Held held(*service);
@@ -553,6 +553,29 @@ namespace {
             hull.evaluate(1U, {});
         }
         EXPECT_EQ(held.copies(), 0);
+    }
+
+    TEST_P(NexusFieldCloudTest, ARefitAtEveryEvaluationStillArrivesWhenCopiesTakeLonger)
+    {
+        cycle();
+        Nexus::Hull hull(buffer);
+        show(20.0F);
+        cycle();
+        const Held held(*service);
+        held.release();
+        const auto complete = service->fenced_complete;
+        int asked = 0;
+        service->fenced_complete = [&asked, complete](const std::shared_ptr<void>& handle) {
+            return ++asked % 4 == 0 && complete(handle);
+        };
+
+        for (int i = 0; i < 40 && !hull.contains({ k_shift + 2.0F, 22.0F, 2.0F }); ++i) {
+            hull.refit();
+            hull.evaluate(1U, {});
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+
+        EXPECT_TRUE(hull.contains({ k_shift + 2.0F, 22.0F, 2.0F }));
     }
 
     TEST_P(NexusFieldCloudTest, ManyHullsOfOneBufferShareItsCopies)

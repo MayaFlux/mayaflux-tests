@@ -148,27 +148,47 @@ namespace {
         EXPECT_FALSE(hull.contains({ 2.0F, 2.0F, 2.0F }));
     }
 
-    TEST_F(NexusHullTest, AnIntervalReadsAgainWhenItIsDueAndNotBefore)
+    TEST_F(NexusHullTest, ItIsReadAgainOnceItsBoundsAreTooOldAndNotBefore)
     {
-        const auto moved_to = [this](float x) {
+        const auto show_at = [this](float x) {
             buffer->set_mesh_data(make_mesh({ { x, 0.0F, 0.0F }, { x + 4.0F, 4.0F, 4.0F }, { x, 4.0F, 0.0F } }, { 0, 1, 2 }));
         };
-        Hull eager(buffer);
-        Hull patient(buffer);
-        eager.refit(0.0);
-        patient.refit(1000.0);
-        patient.evaluate(1U, {});
+        Hull hull(buffer);
+        show_at(20.0F);
+        hull.evaluate(1U, {}, 5.0);
+        EXPECT_FALSE(hull.contains({ 22.0F, 2.0F, 2.0F }));
 
-        for (const float x : { 20.0F, 40.0F }) {
-            moved_to(x);
-            eager.evaluate(1U, {});
-            patient.evaluate(1U, {});
-            EXPECT_TRUE(eager.contains({ x + 2.0F, 2.0F, 2.0F }));
-            EXPECT_FALSE(patient.contains({ x + 2.0F, 2.0F, 2.0F }));
-        }
+        hull.set(Nexus::HullControls { .max_age = 0.5 });
+        hull.evaluate(1U, {}, 5.0);
+        EXPECT_TRUE(hull.contains({ 22.0F, 2.0F, 2.0F }));
 
-        patient.refit();
-        EXPECT_TRUE(patient.contains({ 42.0F, 2.0F, 2.0F }));
+        show_at(40.0F);
+        hull.evaluate(1U, {}, 5.25);
+        EXPECT_FALSE(hull.contains({ 42.0F, 2.0F, 2.0F }));
+        hull.evaluate(1U, {}, 5.5);
+        EXPECT_TRUE(hull.contains({ 42.0F, 2.0F, 2.0F }));
+
+        show_at(60.0F);
+        hull.refit();
+        EXPECT_TRUE(hull.contains({ 62.0F, 2.0F, 2.0F }));
+
+        hull.set(Nexus::HullControls { .max_age = Nexus::Quantity::unset() });
+        show_at(80.0F);
+        hull.evaluate(1U, {}, 1000.0);
+        EXPECT_FALSE(hull.contains({ 82.0F, 2.0F, 2.0F }));
+    }
+
+    TEST_F(NexusHullTest, AClockThatStartsOverDoesNotStopItsReadings)
+    {
+        Hull hull(buffer);
+        hull.set(Nexus::HullControls { .max_age = 0.5 });
+        hull.evaluate(1U, {}, 1000.0);
+        buffer->set_mesh_data(make_mesh({ { 20.0F, 0.0F, 0.0F }, { 24.0F, 4.0F, 4.0F }, { 20.0F, 4.0F, 0.0F } }, { 0, 1, 2 }));
+
+        hull.evaluate(1U, {}, 1.0);
+        hull.evaluate(1U, {}, 1.5);
+
+        EXPECT_TRUE(hull.contains({ 22.0F, 2.0F, 2.0F }));
     }
 
     TEST_F(NexusHullTest, KeepsUpWithASkinWithoutTheDevice)
@@ -180,7 +200,7 @@ namespace {
         skin->add_vertices(1, { { 0U, 0.5F }, { 1U, 0.5F } });
         bare->set_skin(skin, { glm::mat4(1.0F), glm::mat4(1.0F) });
         Hull hull(bare);
-        hull.refit(0.0);
+        hull.set(Nexus::HullControls { .max_age = 0.0 });
         ASSERT_FALSE(hull.contains({ 1.0F, 1.0F, 8.0F }));
 
         bare->set_skin(skin, { glm::mat4(1.0F), glm::translate(glm::mat4(1.0F), { 0.0F, 0.0F, 10.0F }) });
@@ -497,10 +517,10 @@ namespace {
         expect_near(placed(buffer, { 0.0F, 0.0F, 0.0F }), { 0.0F, 0.0F, 0.0F });
     }
 
-    TEST_F(NexusMantleTest, AnIntervalKeepsTheBoxFilledAsTheGeometryChanges)
+    TEST_F(NexusMantleTest, AnAgeOfZeroKeepsTheBoxFilledAsTheGeometryChanges)
     {
         Mantle mantle(box({ 0.0F, 0.0F, 0.0F }, { 8.0F, 8.0F, 8.0F }), buffer);
-        mantle.refit(0.0);
+        mantle.set(Nexus::MantleControls { .max_age = 0.0 });
 
         for (const float size : { 2.0F, 16.0F }) {
             buffer->set_mesh_data(make_mesh({ { 0.0F, 0.0F, 0.0F }, { size, size, size }, { 0.0F, size, 0.0F } }, { 0, 1, 2 }));

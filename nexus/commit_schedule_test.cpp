@@ -32,9 +32,12 @@ namespace {
 
     class NexusCommitScheduleTest : public ::testing::Test {
     protected:
+        void SetUp() override { frames.scheduler->register_clock(Vruta::ProcessingToken::FRAME_ACCURATE, clock); }
+
         void step_frames(uint64_t count)
         {
             for (uint64_t i = 0; i < count; ++i) {
+                clock->tick(1);
                 frames.tick(1);
             }
         }
@@ -45,6 +48,7 @@ namespace {
         }
 
         FrameScheduler frames;
+        std::shared_ptr<Vruta::FrameClock> clock = std::make_shared<Vruta::FrameClock>(60);
         std::shared_ptr<Vruta::EventManager> events = std::make_shared<Vruta::EventManager>();
         std::shared_ptr<Buffers::BufferManager> buffers = std::make_shared<Buffers::BufferManager>();
         int fired {};
@@ -67,6 +71,79 @@ namespace {
         step_frames(4);
 
         EXPECT_EQ(fired, 0);
+    }
+
+    /** @brief An entity inside a region it lingers in for six frames, or 4800 samples, moved out. */
+    struct Lingerer {
+        explicit Lingerer(Fabric& fabric)
+        {
+            zone->set({ .linger = 0.1 });
+            entity->set({ .position = glm::vec3(0.0F) });
+            fabric.wire(entity).finalise();
+            fabric.add_expanse(zone);
+            fabric.commit();
+            entity->set({ .position = glm::vec3(9.0F) });
+        }
+
+        int left {};
+        std::shared_ptr<Emitter> entity = std::make_shared<Emitter>();
+        std::shared_ptr<Nexus::Expanse> zone = std::make_shared<Nexus::Expanse>(
+            Kinesis::AABB3D::from_center(glm::vec3(0.0F), glm::vec3(1.0F)),
+            Nexus::Expanse::CrossingFn {}, [this](uint32_t) { ++left; });
+    };
+
+    TEST_F(NexusFabricCommitScheduleTest, LingeringGoesByTheFramesTheCommitsRunOn)
+    {
+        Lingerer lingerer(fabric);
+        fabric.commit_every();
+
+        step_frames(5);
+        run_samples(48000);
+        EXPECT_EQ(lingerer.left, 0);
+
+        step_frames(4);
+        EXPECT_EQ(lingerer.left, 1);
+    }
+
+    TEST_F(NexusFabricCommitScheduleTest, LingeringGoesByTheSamplesTheCommitsRunOn)
+    {
+        Lingerer lingerer(fabric);
+        fabric.commit_every(k_commit_interval_audio_seconds, Vruta::ProcessingToken::SAMPLE_ACCURATE);
+
+        run_samples(4000);
+        step_frames(60);
+        EXPECT_EQ(lingerer.left, 0);
+
+        run_samples(2000);
+        EXPECT_EQ(lingerer.left, 1);
+    }
+
+    TEST_F(NexusTapestryCommitScheduleTest, LingeringGoesByTheTapestrysClockUnlessTheFabricHasItsOwn)
+    {
+        const auto fabric = tapestry->create_fabric();
+        const auto own = tapestry->create_fabric();
+        Lingerer follows(*fabric);
+        Lingerer keeps(*own);
+        own->commit_every();
+        tapestry->commit_every(k_commit_interval_audio_seconds, Vruta::ProcessingToken::SAMPLE_ACCURATE);
+
+        run_samples(6000);
+
+        EXPECT_EQ(follows.left, 1);
+        EXPECT_EQ(keeps.left, 0);
+    }
+
+    TEST_F(NexusFabricCommitScheduleTest, CommitsMadeByHandGoByFrames)
+    {
+        Lingerer lingerer(fabric);
+        fabric.commit();
+        run_samples(48000);
+        fabric.commit();
+        EXPECT_EQ(lingerer.left, 0);
+
+        step_frames(7);
+        fabric.commit();
+        EXPECT_EQ(lingerer.left, 1);
     }
 
     TEST_F(NexusFabricCommitScheduleTest, TheDefaultScheduleCommitsOncePerFrame)

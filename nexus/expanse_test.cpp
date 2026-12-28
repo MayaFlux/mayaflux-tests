@@ -1,8 +1,6 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
-#include <thread>
-
 #include "MayaFlux/Nexus/Expanse.hpp"
 
 #include "../transitive/control_store_fixtures.hpp"
@@ -567,20 +565,38 @@ namespace {
 
     TEST_F(NexusExpanseTest, ItLeavesOnceItHasBeenOutLongEnoughCountedFromTheLastTimeItWasIn)
     {
-        box->set({ .linger = 0.2F });
-        box->evaluate(1U, at(7U, glm::vec3(0.0F)));
-        box->evaluate(1U, at(7U, glm::vec3(9.0F)));
-        std::this_thread::sleep_for(std::chrono::milliseconds(120));
-        box->evaluate(1U, at(7U, glm::vec3(0.0F)));
-        std::this_thread::sleep_for(std::chrono::milliseconds(120));
-        box->evaluate(1U, at(7U, glm::vec3(9.0F)));
+        box->set({ .linger = 0.5 });
+        const glm::vec3 in(0.0F);
+        const glm::vec3 out(9.0F);
+        box->evaluate(1U, at(7U, in), 10.0);
+        box->evaluate(1U, at(7U, out), 10.25);
+        box->evaluate(1U, at(7U, in), 10.5);
+        box->evaluate(1U, at(7U, out), 10.75);
+        box->evaluate(1U, at(7U, out), 11.125);
         EXPECT_TRUE(exited.empty());
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(220));
-        box->evaluate(1U, at(7U, glm::vec3(9.0F)));
+        box->evaluate(1U, at(7U, out), 11.25);
 
         EXPECT_EQ(exited, (std::vector<uint32_t> { 7U }));
+        EXPECT_EQ(entered, (std::vector<uint32_t> { 7U }));
         EXPECT_EQ(box->occupants(1U), nullptr);
+    }
+
+    TEST_F(NexusExpanseTest, EachEntityAndEachFabricLingersOnItsOwnTime)
+    {
+        box->set({ .linger = 1.0 });
+        const glm::vec3 out(9.0F);
+        box->evaluate(1U, snap({ { 7U, glm::vec3(0.0F) }, { 8U, glm::vec3(0.0F) } }), 0.0);
+        box->evaluate(2U, at(7U, glm::vec3(0.0F)), 500.0);
+        box->evaluate(1U, snap({ { 7U, out }, { 8U, glm::vec3(0.0F) } }), 1.0);
+        box->evaluate(1U, snap({ { 7U, out }, { 8U, out } }), 1.5);
+        box->evaluate(2U, at(7U, out), 501.0);
+
+        box->evaluate(1U, snap({ { 7U, out }, { 8U, out } }), 2.0);
+
+        EXPECT_EQ(exited, (std::vector<uint32_t> { 7U }));
+        EXPECT_TRUE(box->occupants(1U)->contains(8U));
+        ASSERT_NE(box->occupants(2U), nullptr);
     }
 
     TEST_F(NexusExpanseTest, LingeringDoesNotLetInWhatWasNeverInside)
