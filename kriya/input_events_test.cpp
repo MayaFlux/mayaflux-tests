@@ -396,4 +396,104 @@ TEST(InputEventsCancelTest, CancelledHeldKeyHandlerDoesNotRunItsCallbackOnTheNex
     EXPECT_FALSE(held->is_active());
 }
 
+TEST(InputEventsCancelTest, EveryHandlerRunsOncePerEventUntilItIsCancelled)
+{
+    InputRig rig;
+    std::map<std::string, int> calls;
+    const auto count = [&calls](const std::string& name) { return [&calls, name](auto...) { ++calls[name]; }; };
+    const auto left = IO::MouseButtons::Left;
+
+    rig.start("key_pressed", Kriya::key_pressed(rig.window, IO::Keys::A, count("key_pressed")));
+    rig.start("key_released", Kriya::key_released(rig.window, IO::Keys::A, count("key_released")));
+    rig.start("key_held", Kriya::key_held(rig.window, IO::Keys::A, count("key_held")));
+    rig.start("text_input", Kriya::text_input(rig.window, count("text_input")));
+    rig.start("any_key", Kriya::any_key(rig.window, count("any_key")));
+    rig.start("mouse_pressed", Kriya::mouse_pressed(rig.window, left, count("mouse_pressed")));
+    rig.start("mouse_released", Kriya::mouse_released(rig.window, left, count("mouse_released")));
+    rig.start("mouse_moved", Kriya::mouse_moved(rig.window, count("mouse_moved")));
+    rig.start("mouse_dragged", Kriya::mouse_dragged(rig.window, left, count("mouse_dragged")));
+    rig.start("mouse_scrolled", Kriya::mouse_scrolled(rig.window, count("mouse_scrolled")));
+    rig.start("window_resized", Kriya::window_resized(rig.window, count("window_resized")));
+    rig.start("window_closed", Kriya::window_closed(rig.window, count("window_closed")));
+
+    const auto play = [&rig, left] {
+        rig.window->key_down(IO::Keys::A);
+        rig.window->key_up(IO::Keys::A);
+        rig.window->type(U'a');
+        rig.window->press(left);
+        rig.window->move_to_pixel(3.0, 4.0);
+        rig.window->release(left);
+        rig.window->scroll(0.0, 1.0);
+        rig.window->resize(320U, 200U);
+        rig.window->close();
+    };
+
+    play();
+    EXPECT_EQ(calls.size(), 12U);
+    for (const auto& [name, seen] : calls) {
+        EXPECT_EQ(seen, 1) << name;
+    }
+
+    const auto names = calls | std::views::keys | std::ranges::to<std::vector>();
+    for (const auto& name : names) {
+        EXPECT_TRUE(rig.manager.cancel_event(name)) << name;
+    }
+    play();
+    for (const auto& [name, seen] : calls) {
+        EXPECT_EQ(seen, 1) << name << " after it was cancelled";
+    }
+}
+
+TEST(InputEventsMouseTest, TwoDragsOnOneWindowKeepTheirOwnState)
+{
+    InputRig rig;
+    std::vector<std::string> seen;
+    const auto say = [&seen](std::string what) { return [&seen, what](double, double) { seen.push_back(what); }; };
+    rig.start("left", Kriya::mouse_dragged(rig.window, IO::MouseButtons::Left, say("left"), say("left start"), say("left end")));
+    rig.start("right", Kriya::mouse_dragged(rig.window, IO::MouseButtons::Right, say("right"), say("right start"), say("right end")));
+
+    rig.window->press(IO::MouseButtons::Left);
+    rig.window->press(IO::MouseButtons::Right);
+    rig.window->release(IO::MouseButtons::Left);
+    rig.window->move_to_pixel(5.0, 5.0);
+    rig.window->release(IO::MouseButtons::Right);
+
+    EXPECT_EQ(seen, (std::vector<std::string> { "left start", "right start", "left end", "right", "right end" }));
+}
+
+TEST(InputEventsMouseTest, APressWhileADragIsOpenEndsItFirst)
+{
+    InputRig rig;
+    std::vector<std::string> seen;
+    rig.start("drag", Kriya::mouse_dragged(
+                          rig.window, IO::MouseButtons::Left, {},
+                          [&seen](double, double) { seen.emplace_back("start"); },
+                          [&seen](double, double) { seen.emplace_back("end"); }));
+
+    rig.window->press(IO::MouseButtons::Left);
+    rig.window->press(IO::MouseButtons::Left);
+    rig.window->release(IO::MouseButtons::Left);
+
+    EXPECT_EQ(seen, (std::vector<std::string> { "start", "end", "start", "end" }));
+}
+
+TEST(InputEventsKeyTest, AHandlerMayAddAnotherFromItsCallback)
+{
+    InputRig rig;
+    int first = 0;
+    int second = 0;
+    rig.start("first", Kriya::key_pressed(rig.window, IO::Keys::A, [&] {
+        if (++first == 1) {
+            rig.start("second", Kriya::key_pressed(rig.window, IO::Keys::A, [&second] { ++second; }));
+        }
+    }));
+
+    rig.window->key_down(IO::Keys::A);
+    const int during = second;
+    rig.window->key_down(IO::Keys::A);
+
+    EXPECT_EQ(first, 2);
+    EXPECT_EQ(second, during + 1);
+}
+
 } // namespace MayaFlux::Test
