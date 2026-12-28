@@ -2,6 +2,7 @@
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Buffers/BufferManager.hpp"
+#include "MayaFlux/Nexus/Gallery.hpp"
 #include "MayaFlux/Nexus/Tapestry.hpp"
 
 #include "MayaFlux/MayaFlux.hpp"
@@ -77,6 +78,57 @@ TEST_F(ApiStagecraftTest, CreateTapestryReturnsATapestryWhoseFabricsWork)
 
     EXPECT_EQ(tapestry->get_fabric("alpha"), fabric);
     EXPECT_EQ(fired, 1);
+}
+
+TEST_F(ApiStagecraftTest, TheGalleryListsWhatTheCreatorsMadeButNotWhatWasBuiltDirectly)
+{
+    const auto tapestry = MayaFlux::create_tapestry();
+    const auto fabric = MayaFlux::create_fabric("main");
+    const auto direct = std::make_shared<Nexus::Tapestry>(
+        MayaFlux::get_scheduler(), MayaFlux::get_event_manager(), MayaFlux::get_buffer_manager());
+
+    const auto gallery = MayaFlux::get_gallery();
+    ASSERT_NE(gallery, nullptr);
+    ASSERT_EQ(gallery->all_tapestries().size(), 1U);
+    EXPECT_EQ(gallery->all_tapestries().front(), tapestry);
+    ASSERT_EQ(gallery->loose_fabrics().size(), 1U);
+    EXPECT_EQ(gallery->loose_fabrics().front(), fabric);
+}
+
+TEST_F(ApiStagecraftTest, EndReleasesAFabricTheCallerStillHoldsBeforeItsBuffersGo)
+{
+    const auto fabric = MayaFlux::create_fabric("main");
+    const auto agent = std::make_shared<Nexus::Agent>(1.0F);
+    MayaFlux::sink_audio(agent, 0);
+    int detached {};
+    fabric->wire(agent).on_detach([&detached] { ++detached; }).finalise();
+
+    MayaFlux::End();
+
+    EXPECT_EQ(detached, 1);
+    EXPECT_TRUE(fabric->all_ids().empty());
+    EXPECT_TRUE(agent->audio_sinks().empty());
+}
+
+TEST_F(ApiStagecraftTest, WithoutAConfiguredEngineTheCreatorsMakeNothing)
+{
+    MayaFlux::End();
+
+    EXPECT_EQ(MayaFlux::get_gallery(), nullptr);
+    EXPECT_EQ(MayaFlux::create_tapestry(), nullptr);
+    EXPECT_EQ(MayaFlux::create_fabric("main"), nullptr);
+    EXPECT_FALSE(MayaFlux::is_initialized());
+}
+
+TEST_F(ApiStagecraftTest, ARestartedEngineDoesNotListWhatTheLastOneMade)
+{
+    const auto before = MayaFlux::create_tapestry();
+    MayaFlux::End();
+    MayaFlux::Init(STAGECRAFT_SAMPLE_RATE, STAGECRAFT_BUFFER_SIZE, STAGECRAFT_NUM_CHANNELS, 0);
+
+    EXPECT_TRUE(MayaFlux::get_gallery()->all_tapestries().empty());
+    EXPECT_EQ(before->create_fabric(), nullptr);
+    EXPECT_NE(MayaFlux::create_tapestry(), nullptr);
 }
 
 TEST_F(ApiStagecraftTest, SinkAudioUsesTheEnginesBufferManager)

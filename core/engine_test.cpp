@@ -10,6 +10,8 @@
 #include "MayaFlux/Core/Subsystems/AudioSubsystem.hpp"
 #include "MayaFlux/Core/Subsystems/GraphicsSubsystem.hpp"
 #include "MayaFlux/Kriya/Tasks.hpp"
+#include "MayaFlux/Nexus/Gallery.hpp"
+#include "MayaFlux/Nexus/Tapestry.hpp"
 #include "MayaFlux/Nodes/Generators/Sine.hpp"
 #include "MayaFlux/Nodes/NodeGraphManager.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
@@ -287,6 +289,7 @@ namespace {
         EXPECT_EQ(engine.get_node_graph_manager(), nullptr);
         EXPECT_EQ(engine.get_buffer_manager(), nullptr);
         EXPECT_EQ(engine.get_subsystem_manager(), nullptr);
+        EXPECT_EQ(engine.get_gallery(), nullptr);
         EXPECT_NE(engine.get_stochastic_engine(), nullptr);
     }
 
@@ -408,6 +411,54 @@ namespace {
         EXPECT_EQ(destination.get_scheduler()->get_rate(), resolved_for(mono).sample_rate);
         destination.Start();
         destination.End();
+    }
+
+    TEST(EngineLifecycleTest, AMovedEngineStillEndsTheTapestriesOfItsSource)
+    {
+        Core::Engine source;
+        source.Init(stream_for({ "Stereo48k", 48000, 512, 2 }));
+        const auto tapestry = source.get_gallery()->create_tapestry();
+        const auto fabric = tapestry->create_fabric();
+        fabric->wire(std::make_shared<Nexus::Emitter>()).finalise();
+
+        Core::Engine destination(std::move(source));
+        EXPECT_EQ(source.get_gallery(), nullptr);
+        ASSERT_NE(destination.get_gallery(), nullptr);
+        EXPECT_EQ(fabric->all_ids().size(), 1U);
+
+        destination.Start();
+        destination.End();
+
+        EXPECT_TRUE(fabric->all_ids().empty());
+    }
+
+    TEST(EngineLifecycleTest, EndStopsAHeldTapestryThatIsCommittingEveryFrame)
+    {
+        Core::Engine engine;
+        engine.Start();
+        const auto fired = std::make_shared<std::atomic<int>>(0);
+        const auto detached = std::make_shared<std::atomic<int>>(0);
+        const auto tapestry = engine.get_gallery()->create_tapestry();
+        const auto fabric = tapestry->create_fabric();
+        fabric->wire(std::make_shared<Nexus::Emitter>([fired](const Nexus::InfluenceContext&) { ++*fired; }))
+            .on_detach([detached] { ++*detached; })
+            .finalise();
+        tapestry->commit_every();
+
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (fired->load() == 0 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(5ms);
+        }
+        ASSERT_GT(fired->load(), 0);
+
+        engine.End();
+        const int at_end = fired->load();
+        std::this_thread::sleep_for(50ms);
+
+        EXPECT_EQ(fired->load(), at_end);
+        EXPECT_EQ(detached->load(), 1);
+        EXPECT_TRUE(fabric->all_ids().empty());
+        EXPECT_EQ(tapestry->create_fabric(), nullptr);
     }
 
     TEST(EngineLifecycleTest, RealAudioOutputContainsNodeSignal)
