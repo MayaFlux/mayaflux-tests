@@ -1277,6 +1277,80 @@ namespace {
         EXPECT_TRUE(has_warning(result.warnings, "Unknown kind 'banana'"));
     }
 
+    TEST_F(NexusStateTest, AnAttachmentToAnEntityWiredLaterComesBackUnderNewIds)
+    {
+        const auto lamp = add_emitter(source);
+        const auto holder = std::make_shared<Agent>(1.0F);
+        holder->set({ .position = glm::vec3(5.0F, 0.0F, 0.0F) });
+        source.wire(holder).finalise();
+        lamp->attach(holder, { .offset = { 0.0F, 2.0F, 0.0F } });
+        ASSERT_TRUE(encoder.encode(source, snap_base)) << encoder.last_error();
+        ASSERT_EQ(read_schema(snap_base)->entities[0].attach->holder, holder->id());
+
+        prime_influence(target, "unused", [](const InfluenceContext&) { });
+        prime_influence(target, "unused", [](const InfluenceContext&) { });
+        const auto result = decoder.reconstruct(target, snap_base);
+
+        EXPECT_FALSE(has_warning(result.warnings, "attached"));
+        std::shared_ptr<Emitter> again;
+        std::shared_ptr<Agent> leader;
+        for (const uint32_t id : target.all_ids()) {
+            again = again ? again : target.get_emitter(id);
+            leader = leader ? leader : target.get_agent(id);
+        }
+        ASSERT_NE(again, nullptr);
+        ASSERT_NE(leader, nullptr);
+        EXPECT_NE(leader->id(), holder->id());
+        EXPECT_EQ(*again->position(), glm::vec3(5.0F, 2.0F, 0.0F));
+
+        leader->set({ .position = glm::vec3(0.0F, 0.0F, 9.0F) });
+        target.commit();
+        target.commit();
+        EXPECT_EQ(*again->position(), glm::vec3(0.0F, 2.0F, 9.0F));
+    }
+
+    TEST_F(NexusStateTest, PatchingTurnsAroundWhoIsAttachedToWhom)
+    {
+        const auto first = add_emitter(source, glm::vec3(1.0F, 0.0F, 0.0F));
+        const auto second = add_emitter(source, glm::vec3(0.0F));
+        first->attach(second);
+        ASSERT_TRUE(encoder.encode(source, snap_base)) << encoder.last_error();
+        first->detach();
+        second->attach(first);
+
+        ASSERT_TRUE(decoder.decode(source, snap_base)) << decoder.last_error();
+
+        EXPECT_TRUE(first->attached());
+        EXPECT_FALSE(second->attached());
+        second->set({ .position = glm::vec3(0.0F, 3.0F, 0.0F) });
+        source.commit();
+        source.commit();
+        EXPECT_EQ(*first->position(), glm::vec3(1.0F, 3.0F, 0.0F));
+    }
+
+    TEST_F(NexusStateTest, AHolderOutsideTheFabricIsNotSaved)
+    {
+        const auto lamp = add_emitter(source);
+        const auto stranger = add_emitter(target, glm::vec3(1.0F));
+        lamp->attach(stranger);
+
+        ASSERT_TRUE(encoder.encode(source, snap_base)) << encoder.last_error();
+
+        EXPECT_FALSE(read_schema(snap_base)->entities[0].attach.has_value());
+    }
+
+    TEST_F(NexusStateTest, ASchemaSevenStateStillLoads)
+    {
+        add_emitter(source, glm::vec3(1.0F, 2.0F, 3.0F));
+        ASSERT_TRUE(encoder.encode(source, snap_base)) << encoder.last_error();
+        edit_schema(snap_base, [](nlohmann::json& json) { json["version"] = 7; });
+
+        const auto result = decoder.reconstruct(target, snap_base);
+
+        EXPECT_EQ(result.constructed, 1);
+        EXPECT_TRUE(decoder.last_error().empty());
+    }
+
     class NexusTapestryStateTest : public NexusStateTest {
     protected:
         std::shared_ptr<Tapestry> make_tapestry()

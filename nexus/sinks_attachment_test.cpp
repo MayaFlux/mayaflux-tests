@@ -26,6 +26,7 @@
 #include "MayaFlux/IO/Image/EXRWriter.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshData.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshSkin.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Nexus/Expanses/Hull.hpp"
 #include "MayaFlux/Nexus/Expanses/Mantle.hpp"
@@ -1386,6 +1387,215 @@ namespace {
     // =========================================================================
     // Locus view targets
     // =========================================================================
+
+    // =========================================================================
+    // Attached to another entity
+    // =========================================================================
+
+    class NexusHolderTest : public ::testing::Test {
+    protected:
+        void SetUp() override
+        {
+            fabric.wire(walker).finalise();
+            walker->attach(body, { .index = 1U, .on_move = AttachConfig::OnMove::Carry });
+        }
+
+        std::shared_ptr<Nexus::Agent> add_agent()
+        {
+            auto agent = std::make_shared<Nexus::Agent>(1.0F);
+            fabric.wire(agent).finalise();
+            return agent;
+        }
+
+        std::shared_ptr<Vruta::TaskScheduler> scheduler = std::make_shared<Vruta::TaskScheduler>(48000);
+        std::shared_ptr<Vruta::EventManager> events = std::make_shared<Vruta::EventManager>();
+        Nexus::Fabric fabric { scheduler, events, std::make_shared<Buffers::BufferManager>(), 1.0F };
+        std::shared_ptr<Buffers::MeshBuffer> body = std::make_shared<Buffers::MeshBuffer>(triangle_mesh());
+        std::shared_ptr<Nexus::Agent> walker = std::make_shared<Nexus::Agent>(1.0F);
+    };
+
+    TEST_F(NexusHolderTest, TheOffsetTurnsWithTheBodyAndNotWithTheRider)
+    {
+        const auto rider = add_agent();
+        rider->attach(walker, { .index = 0U, .offset = { 0.0F, 1.0F, 0.0F } });
+        expect_near(*rider->position(), { 0.0F, 1.0F, 0.0F });
+
+        walker->set({ .position = glm::vec3(10.0F, 0.0F, 0.0F),
+            .orientation = glm::angleAxis(glm::half_pi<float>(), glm::vec3(0.0F, 0.0F, 1.0F)) });
+        rider->set({ .orientation = glm::angleAxis(1.0F, glm::vec3(0.0F, 1.0F, 0.0F)) });
+        fabric.commit();
+
+        expect_near(*walker->position(), { 10.0F, 0.0F, 0.0F });
+        expect_near(*rider->position(), { 9.0F, -4.0F, 0.0F });
+    }
+
+    TEST_F(NexusHolderTest, ASkinnedVertexIsFollowedAsItDeformsAndAnotherIsNot)
+    {
+        auto skin = std::make_shared<Kakshya::MeshSkin>();
+        skin->inverse_bind = { glm::mat4(1.0F), glm::mat4(1.0F) };
+        skin->add_vertices(1, { { 0U, 1.0F } });
+        skin->add_vertices(2, { { 1U, 1.0F } });
+        body->set_skin(skin, { glm::mat4(1.0F), glm::mat4(1.0F) });
+        const auto hand = add_agent();
+        const auto foot = add_agent();
+        hand->attach(walker, { .index = 2U });
+        foot->attach(walker, { .index = 0U });
+
+        for (int step = 1; step <= 3; ++step) {
+            const auto lift = static_cast<float>(step);
+            body->set_skin(skin, { glm::mat4(1.0F), glm::translate(glm::mat4(1.0F), { 0.0F, 0.0F, lift }) });
+            fabric.commit();
+
+            expect_near(*hand->position(), { 0.0F, 4.0F, lift });
+            expect_near(*foot->position(), { 0.0F, 0.0F, 0.0F });
+        }
+        expect_near(*walker->position(), { 4.0F, 0.0F, 0.0F });
+    }
+
+    TEST_F(NexusHolderTest, AMoveOfTheRiderCountsOnceAndLeavesTheBody)
+    {
+        const auto rider = add_agent();
+        rider->attach(walker, { .index = 1U });
+        fabric.commit();
+
+        rider->set({ .position = *rider->position() + glm::vec3(0.0F, 0.0F, 1.0F) });
+        for (int i = 0; i < 3; ++i) {
+            fabric.commit();
+            expect_near(*rider->position(), { 4.0F, 0.0F, 1.0F });
+            expect_near(*walker->position(), { 4.0F, 0.0F, 0.0F });
+        }
+
+        walker->set({ .position = glm::vec3(7.0F, 0.0F, 0.0F) });
+        rider->set({ .position = *rider->position() + glm::vec3(0.0F, 2.0F, 0.0F) });
+        fabric.commit();
+        expect_near(*rider->position(), { 7.0F, 2.0F, 1.0F });
+    }
+
+    TEST_F(NexusHolderTest, ALocusWalksOnAMovingBodyAsFarAsItWouldAlone)
+    {
+        const auto walk = [this] {
+            auto locus = std::make_shared<Nexus::Locus>(
+                Kinesis::NavigationConfig {}, 1.0F, [](const PerceptionContext&) { }, [](const InfluenceContext&) { });
+            locus->set(Nexus::LocusControls { .timestep = 0.1 });
+            locus->nav().forward_held = true;
+            fabric.wire(std::shared_ptr<Nexus::Agent>(locus)).finalise();
+            return locus;
+        };
+        const auto alone = walk();
+        const auto riding = walk();
+        riding->attach(walker);
+        const glm::vec3 began = *alone->position();
+        const glm::vec3 between = *riding->position() - *alone->position();
+
+        for (int step = 1; step <= 4; ++step) {
+            walker->set({ .position = glm::vec3(4.0F + static_cast<float>(step), 0.0F, 0.0F) });
+            fabric.commit();
+            expect_near(*riding->position() - *alone->position(), between + glm::vec3(static_cast<float>(step), 0.0F, 0.0F));
+        }
+        EXPECT_GT(glm::length(*alone->position() - began), 0.01F);
+    }
+
+    TEST_F(NexusHolderTest, NothingItselfAndACircleAreRefusedAndTheOldAttachmentStays)
+    {
+        const auto second = add_agent();
+        const auto third = std::make_shared<Nexus::Emitter>();
+        fabric.wire(third).finalise();
+        second->attach(walker);
+        third->attach(second);
+
+        second->attach(nullptr);
+        second->attach(std::shared_ptr<Nexus::Agent> {});
+        second->attach(second);
+        second->attach(third);
+
+        ASSERT_TRUE(second->attached());
+        EXPECT_FALSE(Nexus::leads_to(second, *third));
+        EXPECT_TRUE(Nexus::leads_to(third, *walker));
+        const glm::vec3 before = *third->position();
+        walker->set({ .position = *walker->position() + glm::vec3(3.0F, 0.0F, 0.0F) });
+        fabric.commit();
+        expect_near(*third->position(), before + glm::vec3(3.0F, 0.0F, 0.0F));
+    }
+
+    TEST_F(NexusHolderTest, ARiderStaysWhereItIsOnceItsHolderIsGoneAndCanStillBeMoved)
+    {
+        const auto rider = add_agent();
+        rider->attach(walker, { .index = 1U });
+        walker->set({ .position = glm::vec3(9.0F, 0.0F, 0.0F) });
+        fabric.commit();
+
+        fabric.remove(walker->id());
+        walker.reset();
+        fabric.commit();
+        expect_near(*rider->position(), { 9.0F, 0.0F, 0.0F });
+
+        rider->set({ .position = glm::vec3(1.0F, 2.0F, 3.0F) });
+        fabric.commit();
+        expect_near(*rider->position(), { 1.0F, 2.0F, 3.0F });
+    }
+
+    TEST_F(NexusHolderTest, AHolderWithNoBodyIsFollowedItselfUntilItTakesOne)
+    {
+        const auto lamp = std::make_shared<Nexus::Emitter>();
+        lamp->set({ .position = glm::vec3(0.0F, 8.0F, 0.0F) });
+        fabric.wire(lamp).finalise();
+        const auto rider = add_agent();
+        rider->attach(lamp, { .index = 1U, .offset = { 1.0F, 0.0F, 0.0F } });
+        expect_near(*rider->position(), { 1.0F, 8.0F, 0.0F });
+
+        lamp->set({ .position = glm::vec3(0.0F) });
+        lamp->attach(std::make_shared<Buffers::MeshBuffer>(triangle_mesh()), { .index = 0U });
+        fabric.commit();
+
+        expect_near(*rider->position(), { 5.0F, 0.0F, 0.0F });
+    }
+
+    TEST_F(NexusHolderTest, RecenteringReadsReplacedGeometryAndKeepsThePosition)
+    {
+        const auto rider = add_agent();
+        rider->attach(walker, { .index = 2U });
+        body->set_mesh_data(make_mesh(
+            { { 0.0F, 0.0F, 0.0F }, { 4.0F, 0.0F, 0.0F }, { 0.0F, 6.0F, 0.0F } }, { 0, 1, 2 }));
+
+        rider->recenter();
+        fabric.commit();
+
+        expect_near(*rider->position(), { 0.0F, 4.0F, 0.0F });
+        ASSERT_TRUE(rider->attachment().has_value());
+        expect_near(rider->attachment()->config.offset, { 0.0F, -2.0F, 0.0F });
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, ARiderNeverPlacesTheBodyItsHolderDraws, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        glm::mat4 source { 1.0F };
+        renderer->set_geometry_transform_source([&source] { return source; });
+        Nexus::Fabric fabric { scheduler, events, std::make_shared<Buffers::BufferManager>(), 1.0F };
+        const auto holder = std::make_shared<Nexus::Agent>(1.0F);
+        const auto rider = std::make_shared<Nexus::Agent>(1.0F);
+        fabric.wire(holder).finalise();
+        fabric.wire(rider).finalise();
+        holder->attach(buffer, { .index = 1U });
+        rider->attach(holder, { .index = 0U });
+        fabric.commit();
+        const glm::mat4 drawn = Nexus::read_placement(buffer);
+
+        rider->set({ .position = glm::vec3(3.0F), .orientation = glm::angleAxis(1.0F, glm::vec3(0.0F, 1.0F, 0.0F)) });
+        fabric.commit();
+        fabric.commit();
+        EXPECT_EQ(Nexus::read_placement(buffer), drawn);
+
+        source = glm::translate(glm::mat4(1.0F), { 0.0F, 5.0F, 0.0F });
+        fabric.commit();
+        expect_near(*rider->position(), { 3.0F, 8.0F, 3.0F });
+
+        source = glm::mat4(0.0F);
+        fabric.commit();
+        expect_near(*rider->position(), { 3.0F, 8.0F, 3.0F });
+
+        rider->detach();
+        EXPECT_TRUE(static_cast<bool>(renderer->get_geometry_transform_source()));
+        EXPECT_TRUE(holder->attached());
+    }
 
     class NexusLocusViewTest : public NexusDeviceTest {
     protected:

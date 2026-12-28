@@ -764,6 +764,25 @@ namespace {
         expect_near(*anchor, { 4.0F / 3.0F, 4.0F / 3.0F, 2.0F });
     }
 
+    TEST(NexusSurveyDeformedTest, AnIndexedVertexIsTrackedUnderItsOwnJointAlone)
+    {
+        const auto buffer = std::make_shared<Buffers::MeshBuffer>(triangle_mesh());
+        auto skin = std::make_shared<Kakshya::MeshSkin>();
+        skin->inverse_bind = { glm::mat4(1.0F), glm::mat4(1.0F) };
+        skin->add_vertices(2, { { 0U, 1.0F } });
+        skin->add_vertices(1, { { 0U, 0.5F }, { 1U, 0.5F } });
+        buffer->set_skin(skin, { glm::mat4(1.0F), glm::translate(glm::mat4(1.0F), { 0.0F, 0.0F, 2.0F }) });
+
+        const auto still = Nexus::track_anchor(buffer, std::nullopt, 1U)();
+        const auto blended = Nexus::track_anchor(buffer, std::nullopt, 2U)();
+
+        ASSERT_TRUE(still.has_value());
+        ASSERT_TRUE(blended.has_value());
+        expect_near(*still, { 4.0F, 0.0F, 0.0F });
+        expect_near(*blended, { 0.0F, 4.0F, 1.0F });
+        EXPECT_FALSE(Nexus::track_anchor(buffer, std::nullopt, 3U)().has_value());
+    }
+
     TEST(NexusSurveyDeformedTest, MorphTargetsMoveTheAnchorByTheirWeightsBeforeTheSkin)
     {
         const auto buffer = std::make_shared<Buffers::MeshBuffer>(triangle_mesh());
