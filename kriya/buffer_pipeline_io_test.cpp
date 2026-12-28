@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
+#include "../io/ffmpeg/ffmpeg_fixture.hpp"
 #include "../support/scoped_working_dir.hpp"
 
 #include "MayaFlux/Buffers/BufferManager.hpp"
@@ -8,6 +9,8 @@
 #include "MayaFlux/IO/Audio/SoundFileWriter.hpp"
 #include "MayaFlux/IO/IOManager.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
+#include "MayaFlux/Kakshya/Source/DynamicVideoStream.hpp"
+#include "MayaFlux/Kakshya/Source/VideoFileContainer.hpp"
 #include "MayaFlux/Kriya/BufferPipeline.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::writable_temp>() }))
@@ -206,6 +209,119 @@ namespace {
         EXPECT_THROW((void)BufferOperation::capture_file(io, missing), std::runtime_error);
         EXPECT_THROW((void)BufferOperation::capture_file_from(io, missing), std::runtime_error);
         EXPECT_THROW((void)BufferOperation::file_to_stream(io, missing, target), std::runtime_error);
+    }
+
+    class BufferPipelineVideoFileTest : public BufferPipelineFileTest {
+    protected:
+        static constexpr uint32_t k_width = 64;
+        static constexpr uint32_t k_height = 48;
+        static constexpr uint32_t k_frames = 90;
+
+        void SetUp() override
+        {
+            BufferPipelineFileTest::SetUp();
+            clip = std::filesystem::absolute("clip.mp4").string();
+            ASSERT_TRUE(FFmpegFixture::write_mpeg4_clip(clip, k_width, k_height, k_frames, 24.0));
+            config.target_width = k_width;
+            config.target_height = k_height;
+            reference = io->load_video(clip, config).first;
+            ASSERT_NE(reference, nullptr);
+        }
+
+        [[nodiscard]] std::shared_ptr<Kakshya::DynamicVideoStream> make_target(uint32_t width = k_width) const
+        {
+            return std::make_shared<Kakshya::DynamicVideoStream>(Kakshya::VideoStreamSpec {
+                .width = width,
+                .height = k_height,
+                .format = reference->get_format(),
+                .frame_rate = 24.0,
+                .ring_frames = 0 });
+        }
+
+        /** Tick until the stream holds a number of frames, or a generous time has passed. */
+        void run_until(const Kakshya::DynamicVideoStream& stream, uint64_t frames)
+        {
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            while (stream.get_num_frames() < frames && std::chrono::steady_clock::now() < limit) {
+                tick();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+
+        std::string clip;
+        IO::VideoLoadConfig config;
+        std::shared_ptr<Kakshya::VideoFileContainer> reference;
+    };
+
+    TEST_F(BufferPipelineVideoFileTest, AVideoFileIsRoutedPastWhatItsRingHolds)
+    {
+        ASSERT_LT(reference->get_ring_capacity(), k_frames);
+        const auto target = make_target();
+        const auto pipeline = make_pipeline();
+        const uint64_t wanted = reference->get_ring_capacity() + 8ULL;
+
+        *pipeline >> BufferOperation::file_to_stream(io, clip, target, config);
+        pipeline->execute_buffer_rate();
+        run_until(*target, wanted);
+
+        ASSERT_GE(target->get_num_frames(), wanted);
+        for (uint64_t f = 0; f < 8; ++f) {
+            const auto routed = target->get_frame_pixels(f);
+            const auto decoded = reference->get_frame_pixels(f);
+            ASSERT_FALSE(decoded.empty()) << f;
+            EXPECT_TRUE(std::ranges::equal(routed, decoded)) << f;
+        }
+    }
+
+    TEST_F(BufferPipelineVideoFileTest, BoundedCyclesNeitherSkipNorRepeatAFrame)
+    {
+        const auto target = make_target();
+        const auto pipeline = make_pipeline();
+
+        *pipeline >> BufferOperation::file_to_stream(io, clip, target, config, 3);
+        pipeline->execute_for_cycles(5);
+        run(pipeline);
+
+        ASSERT_EQ(target->get_num_frames(), 15U);
+        for (uint64_t f = 0; f < 15; ++f) {
+            EXPECT_TRUE(std::ranges::equal(target->get_frame_pixels(f), reference->get_frame_pixels(f))) << f;
+        }
+    }
+
+    TEST_F(BufferPipelineVideoFileTest, RoutingStopsAtTheEndOfTheFileAndAddsNothingAfterIt)
+    {
+        const auto target = make_target();
+        const auto pipeline = make_pipeline();
+
+        *pipeline >> BufferOperation::file_to_stream(io, clip, target, config);
+        pipeline->execute_buffer_rate();
+        run_until(*target, k_frames - 2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        for (int i = 0; i < 20; ++i) {
+            tick();
+        }
+
+        EXPECT_GE(target->get_num_frames(), k_frames - 2U);
+        EXPECT_LE(target->get_num_frames(), static_cast<uint64_t>(k_frames));
+        EXPECT_TRUE(pipeline->is_running());
+    }
+
+    TEST_F(BufferPipelineVideoFileTest, AStreamOfAnotherFrameSizeStopsThePipelineAndStaysEmpty)
+    {
+        const auto target = make_target(k_width / 2);
+        const auto pipeline = make_pipeline();
+        int completed = 0;
+
+        *pipeline >> BufferOperation::file_to_stream(io, clip, target, config);
+        pipeline->on_complete([&completed] { ++completed; });
+        pipeline->execute_buffer_rate();
+        for (int i = 0; i < 4; ++i) {
+            tick();
+        }
+
+        EXPECT_FALSE(pipeline->is_running());
+        EXPECT_EQ(completed, 1);
+        EXPECT_EQ(target->get_num_frames(), 0U);
     }
 
 } // namespace
