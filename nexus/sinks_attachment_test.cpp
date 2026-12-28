@@ -1595,6 +1595,75 @@ namespace {
         EXPECT_EQ(Nexus::read_placement(buffer), glm::mat4(1.0F));
     }
 
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, ALocusWalksAwayFromTheBodyAsFarAsItWouldAlone, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        Nexus::Fabric fabric { scheduler, events, std::make_shared<Buffers::BufferManager>(), 1.0F };
+        const auto walking = [&fabric] {
+            auto locus = std::make_shared<Nexus::Locus>(
+                Kinesis::NavigationConfig {}, 1.0F, [](const PerceptionContext&) { }, [](const InfluenceContext&) { });
+            locus->set(Nexus::LocusControls { .timestep = 0.1 });
+            locus->nav().forward_held = true;
+            fabric.wire(std::shared_ptr<Nexus::Agent>(locus)).finalise();
+            return locus;
+        };
+        const auto alone = walking();
+        const auto attached = walking();
+        attached->set({ .position = Nexus::Quantity::unset() });
+        attached->attach(buffer, { .index = 1U });
+        const glm::vec3 between = *attached->position() - *alone->position();
+
+        for (int step = 0; step < 4; ++step) {
+            const glm::vec3 before = *attached->position();
+            fabric.commit();
+
+            EXPECT_GT(glm::distance(*attached->position(), before), 0.01F);
+            expect_near(*attached->position() - *alone->position(), between);
+            expect_near(placed(buffer, { 4.0F, 0.0F, 0.0F }), { 4.0F, 0.0F, 0.0F });
+        }
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, ALocusThatCarriesTheBodyTakesItExactlyAlong, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        Nexus::Fabric fabric { scheduler, events, std::make_shared<Buffers::BufferManager>(), 1.0F };
+        const auto walking = [&fabric] {
+            auto locus = std::make_shared<Nexus::Locus>(
+                Kinesis::NavigationConfig {}, 1.0F, [](const PerceptionContext&) { }, [](const InfluenceContext&) { });
+            locus->set(Nexus::LocusControls { .timestep = 0.1 });
+            locus->nav().forward_held = true;
+            fabric.wire(std::shared_ptr<Nexus::Agent>(locus)).finalise();
+            return locus;
+        };
+        const auto alone = walking();
+        const auto attached = walking();
+        attached->attach(buffer, { .index = 1U, .on_move = AttachConfig::OnMove::Carry });
+
+        for (int step = 0; step < 4; ++step) {
+            fabric.commit();
+
+            expect_near(*attached->position(), *alone->position());
+            expect_near(placed(buffer, { 4.0F, 0.0F, 0.0F }), *alone->position());
+        }
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, AnAgentThatMovesItselfWhilePerceivingMovesOnce, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        Nexus::Fabric fabric { scheduler, events, std::make_shared<Buffers::BufferManager>(), 1.0F };
+        const auto agent = std::make_shared<Nexus::Agent>(1.0F);
+        const std::weak_ptr<Nexus::Agent> self = agent;
+        agent->add_perception<glm::vec3>([](const PerceptionContext& ctx) { return ctx.position + glm::vec3(1.0F, 0.0F, 0.0F); })
+            ->add_target([self](const glm::vec3& next) { self.lock()->set({ .position = next }); });
+        fabric.wire(agent).finalise();
+        agent->attach(buffer, { .index = 1U, .on_move = AttachConfig::OnMove::Carry });
+
+        for (int step = 1; step <= 4; ++step) {
+            fabric.commit();
+
+            const glm::vec3 expected { 4.0F + static_cast<float>(step), 0.0F, 0.0F };
+            expect_near(*agent->position(), expected);
+            expect_near(placed(buffer, { 4.0F, 0.0F, 0.0F }), expected);
+        }
+    }
+
     MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, ARiderNeverPlacesTheBodyItsHolderDraws, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
     {
         glm::mat4 source { 1.0F };
