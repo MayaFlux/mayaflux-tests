@@ -211,6 +211,100 @@ TEST_F(WorkerChainTest, AChainCancelledWhileItWaitsReportsOnceAndCanStartAgain)
     EXPECT_EQ(steps.load(), 2);
 }
 
+TEST_F(WorkerChainTest, AChainCancelledJustBeforeShutdownRunsNoFurtherStep)
+{
+    for (int round = 0; round < 50; ++round) {
+        std::atomic<int> steps { 0 };
+        const auto local = std::make_shared<Vruta::TaskScheduler>(CHAIN_WORKER_SAMPLE_RATE);
+        Kriya::EventChain chain(local, "cut", SchedToken::CONDITIONAL);
+        chain.then([&steps] { ++steps; }).then([&steps] { steps += 100; }, 30.0);
+        chain.start();
+        ASSERT_TRUE(eventually([&] { return steps.load() == 1; }));
+
+        chain.cancel();
+        local->terminate_all_tasks();
+
+        ASSERT_EQ(steps.load(), 1) << "round " << round;
+    }
+}
+
+TEST_F(WorkerChainTest, CancelStopsForkedLanesAfterTheChainItselfEnded)
+{
+    std::atomic<int> beats { 0 };
+    auto chain = make_chain("forking");
+    chain.fork({ [&beats](Kriya::EventChain& lane) { lane.then([&beats] { ++beats; }, 0.001).forever(); } });
+    chain.start();
+    ASSERT_TRUE(eventually([&] { return !chain.is_active() && beats.load() >= 3; }));
+
+    chain.cancel();
+
+    std::this_thread::sleep_for(20ms);
+    const int stopped = beats.load();
+    std::this_thread::sleep_for(30ms);
+    EXPECT_EQ(beats.load(), stopped);
+}
+
+TEST_F(WorkerChainTest, CancelReachesLanesOnTwoOtherWorkers)
+{
+    const auto quick = scheduler->add_worker("quick");
+    const auto slow = scheduler->add_worker("slow");
+    for (int round = 0; round < 40; ++round) {
+        const auto beats = std::make_shared<std::array<std::atomic<int>, 2>>();
+        const auto lane_on = [beats](Vruta::WorkerId worker, size_t which) {
+            return [beats, worker, which](Kriya::EventChain& lane) {
+                lane.on_worker(worker).then([beats, which] { ++(*beats)[which]; }, 0.0003).forever();
+            };
+        };
+        {
+            auto chain = make_chain("two");
+            chain.parallel({ lane_on(quick, 0), lane_on(slow, 1) }).start();
+            ASSERT_TRUE(eventually([&] { return (*beats)[0].load() > 1 && (*beats)[1].load() > 1; }));
+            chain.cancel();
+        }
+        ASSERT_TRUE(eventually([&] { return beats.use_count() == 2; })) << "round " << round << ": a lane is still held";
+    }
+}
+
+TEST_F(WorkerChainTest, StartingAndCancellingAtAnyMomentLeavesNothingRunning)
+{
+    const auto beats = std::make_shared<std::atomic<int>>(0);
+    std::atomic<int> reported { 0 };
+    constexpr int ROUNDS = 300;
+    {
+        auto chain = make_chain("any_moment");
+        chain.then([beats] { ++*beats; }).then([beats] { ++*beats; }, 0.0001).forever().on_complete([&reported] { ++reported; });
+        for (int round = 0; round < ROUNDS; ++round) {
+            chain.start();
+            if (round % 3 != 0) {
+                std::this_thread::sleep_for(std::chrono::microseconds(30 * (round % 7)));
+            }
+            chain.cancel();
+        }
+    }
+
+    EXPECT_EQ(reported.load(), ROUNDS);
+    EXPECT_TRUE(eventually([&] { return beats.use_count() == 1; }));
+}
+
+TEST_F(WorkerChainTest, ASchedulerDroppedWhileLanesRunIsDestroyedByItsOwner)
+{
+    for (int round = 0; round < 40; ++round) {
+        const auto beats = std::make_shared<std::atomic<int>>(0);
+        auto local = std::make_shared<Vruta::TaskScheduler>(CHAIN_WORKER_SAMPLE_RATE);
+        {
+            Kriya::EventChain chain(local, "", SchedToken::CONDITIONAL);
+            chain.fork({ [beats](Kriya::EventChain& lane) { lane.then([beats] { ++*beats; }, 0.0002); } }).wait(0.0005).forever().start();
+        }
+        ASSERT_TRUE(eventually([&] { return beats->load() > 1; }));
+        const std::weak_ptr<Vruta::TaskScheduler> watched = local;
+
+        local.reset();
+
+        ASSERT_TRUE(watched.expired()) << "round " << round;
+        ASSERT_EQ(beats.use_count(), 1) << "round " << round;
+    }
+}
+
 TEST_F(WorkerChainTest, ParallelLanesStartOnTheParentsWorkerAndTheChainWaitsForThem)
 {
     const auto worker = scheduler->add_worker("lanes");

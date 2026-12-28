@@ -388,4 +388,116 @@ TEST_F(ChainStepsTest, CancelStopsForkedLanes)
     EXPECT_EQ(fired, 0);
 }
 
+//-----------------------------------------------------------------------------
+// cancelling and starting again
+//-----------------------------------------------------------------------------
+
+TEST_F(ChainStepsTest, CancellingIsReportedOnceAndTheChainIsNoLongerActive)
+{
+    int reported = 0;
+    int fired = 0;
+    Kriya::EventChain chain(scheduler);
+    chain.then([&fired]() { ++fired; }, 0.05).on_complete([&reported]() { ++reported; });
+
+    chain.cancel();
+    EXPECT_EQ(chain.routine(), nullptr);
+    EXPECT_EQ(reported, 0);
+
+    chain.start();
+    EXPECT_TRUE(chain.is_active());
+    chain.cancel();
+    EXPECT_FALSE(chain.is_active());
+    chain.cancel();
+    run_seconds(0.1);
+
+    EXPECT_EQ(reported, 1);
+    EXPECT_EQ(fired, 0);
+}
+
+TEST_F(ChainStepsTest, AStepThatCancelsItsChainIsTheLastOneToRun)
+{
+    int before = 0;
+    int after = 0;
+    Kriya::EventChain chain(scheduler);
+    chain.then([&]() { ++before; chain.cancel(); }).then([&after]() { ++after; }).forever().start();
+
+    run_seconds(0.05);
+
+    EXPECT_EQ(before, 1);
+    EXPECT_EQ(after, 0);
+    EXPECT_FALSE(chain.is_active());
+}
+
+TEST_F(ChainStepsTest, AChainStartedAgainFromItsOwnCompletionRunsFromTheTop)
+{
+    std::vector<int> order;
+    int laps = 0;
+    Kriya::EventChain chain(scheduler);
+    chain.then([&order]() { order.push_back(1); }).then([&order]() { order.push_back(2); }, 0.01).on_complete([&]() {
+        if (++laps < 3) {
+            chain.start();
+        }
+    });
+    chain.start();
+
+    run_seconds(0.1);
+
+    EXPECT_EQ(order, (std::vector<int> { 1, 2, 1, 2, 1, 2 }));
+    EXPECT_EQ(laps, 3);
+}
+
+TEST_F(ChainStepsTest, CancelStopsForkedLanesAfterTheChainItselfEnded)
+{
+    int beats = 0;
+    Kriya::EventChain chain(scheduler);
+    chain.fork({ [&beats](Kriya::EventChain& lane) { lane.then([&beats]() { ++beats; }, 0.001).forever(); } }).start();
+    run_seconds(0.01);
+    ASSERT_FALSE(chain.is_active());
+    ASSERT_GT(beats, 3);
+
+    chain.cancel();
+    const int stopped = beats;
+    run_seconds(0.05);
+
+    EXPECT_EQ(beats, stopped);
+}
+
+TEST_F(ChainStepsTest, AChainThatGoesOutOfScopeKeepsForkingItsLanes)
+{
+    int beats = 0;
+    int echoes = 0;
+    {
+        Kriya::EventChain chain(scheduler);
+        chain.every(0.01, [&beats]() { ++beats; })
+            .fork({ [&echoes](Kriya::EventChain& lane) { lane.then([&echoes]() { ++echoes; }, 0.002).then([&echoes]() { ++echoes; }, 0.002); } })
+            .forever()
+            .start();
+    }
+
+    run_seconds(0.105);
+
+    EXPECT_GE(beats, 9);
+    EXPECT_GE(echoes, 2 * (beats - 1));
+}
+
+TEST_F(ChainStepsTest, LanesDoNotKeepTheirSchedulerAlive)
+{
+    const auto held = std::make_shared<int>(0);
+    auto local = std::make_shared<Vruta::TaskScheduler>(48000);
+    {
+        Kriya::EventChain chain(local);
+        chain.fork({ [held](Kriya::EventChain& lane) { lane.then([held]() { ++*held; }, 0.001).forever(); } }).wait(0.001).forever().start();
+    }
+    for (int i = 0; i < 480; ++i) {
+        local->process_token(Vruta::ProcessingToken::SAMPLE_ACCURATE, 1);
+    }
+    ASSERT_GT(*held, 1);
+    const std::weak_ptr<Vruta::TaskScheduler> watched = local;
+
+    local.reset();
+
+    EXPECT_TRUE(watched.expired());
+    EXPECT_EQ(held.use_count(), 1);
+}
+
 }

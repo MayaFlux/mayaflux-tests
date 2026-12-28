@@ -934,7 +934,7 @@ TEST_F(SchedulerTest, FreeRoutineRunsOnItsOwnThreadUntilCancelled)
     EXPECT_TRUE(settles(count));
 }
 
-TEST_F(SchedulerTest, AFreeRoutineToldToStopStaysListedUntilCancelledAndThenGivesUpItsName)
+TEST_F(SchedulerTest, AFreeRoutineToldToStopIsNeverResumedAndGivesUpItsName)
 {
     auto stopped = scheduler_make_count();
     auto completions = scheduler_make_count();
@@ -945,9 +945,8 @@ TEST_F(SchedulerTest, AFreeRoutineToldToStopStaysListedUntilCancelledAndThenGive
 
     routine->set_should_terminate(true);
     EXPECT_TRUE(settles(stopped));
-    EXPECT_EQ(scheduler->get_task("same"), routine);
+    EXPECT_TRUE(wait_until([&routine] { return routine.use_count() == 1; })) << "the worker still holds it";
     EXPECT_TRUE(scheduler->cancel_task(routine));
-    EXPECT_TRUE(wait_until([this] { return scheduler->get_task("same") == nullptr; }));
     EXPECT_EQ(completions->load(), 1);
 
     auto next = scheduler_make_count();
@@ -977,7 +976,7 @@ TEST_F(SchedulerTest, AStoppedFreeRoutineNeitherHoldsBackTheOthersNorCompletesTw
     EXPECT_TRUE(scheduler->get_task_names(SchedToken::CONDITIONAL).empty());
 }
 
-TEST_F(SchedulerTest, DISABLED_FreeRoutineCancelledByRoutineBeforeItIsRegistered)
+TEST_F(SchedulerTest, FreeRoutineCancelledByRoutineBeforeItIsRegistered)
 {
     auto count = scheduler_make_count();
     auto routine = make_counting(SchedToken::CONDITIONAL, count);
@@ -991,6 +990,94 @@ TEST_F(SchedulerTest, DISABLED_FreeRoutineCancelledByRoutineBeforeItIsRegistered
 //-----------------------------------------------------------------------------
 // Pause, resume, terminate, restart
 //-----------------------------------------------------------------------------
+
+TEST_F(SchedulerTest, WorkerRoutinesCancelledRightAfterTheyAreAddedAllEndOnceAndAreLetGo)
+{
+    constexpr int ROUNDS = 400;
+    auto steps = scheduler_make_count();
+    std::vector<Count> completions;
+    for (int i = 0; i < ROUNDS; ++i) {
+        auto completed = completions.emplace_back(scheduler_make_count());
+        auto routine = make_counting(SchedToken::CONDITIONAL, steps);
+        routine->on_complete([completed] { completed->fetch_add(1); });
+        scheduler->add_task(routine, "churn_" + std::to_string(i % 7));
+        if (i % 3 == 0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+        }
+        EXPECT_TRUE(scheduler->cancel_task(routine));
+        routine.reset();
+        if (i % 16 == 15) {
+            ASSERT_TRUE(wait_until([&steps] { return steps.use_count() == 1; })) << "a cancelled routine is still held";
+        }
+    }
+    EXPECT_TRUE(std::ranges::all_of(completions, [](const Count& c) { return c->load() == 1; }));
+}
+
+TEST_F(SchedulerTest, ShutdownLetsAWaitingWorkerRoutineCleanUpButNotOneThatWasCancelled)
+{
+    const auto body = [](Count ready, Count cleaned) -> Vruta::FreeRoutine {
+        auto& promise = co_await Kriya::GetFreePromise {};
+        ready->fetch_add(1);
+        co_await Kriya::SteadyDelay { 30.0 };
+        if (promise.should_terminate) {
+            cleaned->fetch_add(1);
+        }
+    };
+    auto ready = scheduler_make_count();
+    auto waiting = scheduler_make_count();
+    auto cancelled = scheduler_make_count();
+    const auto routine = std::make_shared<Vruta::FreeRoutine>(body(ready, cancelled));
+    scheduler->add_task(std::make_shared<Vruta::FreeRoutine>(body(ready, waiting)), "waiting");
+    scheduler->add_task(routine, "cancelled");
+    ASSERT_TRUE(wait_until([&ready] { return ready->load() == 2; }));
+
+    EXPECT_TRUE(scheduler->cancel_task(routine));
+    scheduler->terminate_all_tasks();
+
+    EXPECT_EQ(waiting->load(), 1);
+    EXPECT_EQ(cancelled->load(), 0);
+}
+
+TEST_F(SchedulerTest, CancellingAWorkerRoutineThatWasNeverAddedOrAlreadyEndedIsHarmless)
+{
+    auto count = scheduler_make_count();
+    const auto unknown = make_counting(SchedToken::CONDITIONAL, count);
+    EXPECT_TRUE(scheduler->cancel_task(unknown));
+    EXPECT_EQ(count->load(), 0);
+
+    auto other = scheduler_make_count();
+    scheduler->add_task(make_counting(SchedToken::CONDITIONAL, other), "other");
+    auto completions = scheduler_make_count();
+    const auto brief = Kriya::sequence({ { 0.0, [count] { count->fetch_add(1); } } }, SchedToken::CONDITIONAL);
+    brief->on_complete([completions] { completions->fetch_add(1); });
+    scheduler->add_task(brief, "brief");
+    ASSERT_TRUE(wait_until([&completions] { return completions->load() == 1; }));
+
+    EXPECT_TRUE(scheduler->cancel_task(brief));
+
+    EXPECT_EQ(count->load(), 1);
+    EXPECT_EQ(completions->load(), 1);
+    const int reached = other->load();
+    EXPECT_TRUE(wait_until([&] { return other->load() > reached + 3; }));
+}
+
+TEST_F(SchedulerTest, CancellingOneOfTwoRoutinesNeverTouchesTheOtherOfTheSameNameOnAnotherWorker)
+{
+    const auto other = scheduler->add_worker("other");
+    auto kept = scheduler_make_count();
+    auto gone = scheduler_make_count();
+    auto keep = Kriya::metro(0.001, [kept] { kept->fetch_add(1); }, SchedToken::CONDITIONAL, other);
+    auto cancel = Kriya::metro(0.001, [gone] { gone->fetch_add(1); }, SchedToken::CONDITIONAL);
+    scheduler->add_task(keep, "same");
+    scheduler->add_task(cancel, "same");
+    ASSERT_TRUE(wait_until([&] { return kept->load() > 0 && gone->load() > 0; }));
+
+    EXPECT_TRUE(scheduler->cancel_task(cancel));
+
+    EXPECT_TRUE(settles(gone));
+    const int reached = kept->load();
+    EXPECT_TRUE(wait_until([&] { return kept->load() > reached + 5; }));
+}
 
 class PauseTest : public SchedulerParamTest<SchedToken> { };
 
