@@ -451,6 +451,106 @@ namespace {
         EXPECT_EQ(schema->entities[1].wiring.lost.size(), 1U);
     }
 
+    TEST_F(NexusStateTest, AConditionRoundTripsWithItsClockAndItsFunction)
+    {
+        auto bindings = std::make_shared<Nexus::State::Bindings>();
+        bindings->functions.expose<&state_call_influence>();
+        bindings->functions.expose<&state_call_reached>();
+        const Reflect::FunctionCall influence { "state_call_influence", { { "amount", "100" } } };
+        const Reflect::FunctionCall reached { "state_call_reached", { { "amount", "5" } } };
+        state_call_total() = 0;
+        const auto emitter = std::make_shared<Emitter>("state_call_influence", state_call_influence(100));
+        emitter->set_fn_call(influence);
+        source.wire(emitter).when(reached, state_call_reached(5), Vruta::ProcessingToken::SAMPLE_ACCURATE).finalise();
+        source.wire(std::make_shared<Emitter>()).when([] { return false; }).finalise();
+
+        StateEncoder named(bindings);
+        ASSERT_TRUE(named.encode(source, snap_base)) << named.last_error();
+        const auto schema = read_schema(snap_base);
+        ASSERT_TRUE(schema.has_value());
+        ASSERT_EQ(schema->entities.size(), 2U);
+        ASSERT_EQ(schema->entities[0].wiring.triggers.size(), 1U);
+        EXPECT_EQ(schema->entities[0].wiring.triggers[0].kind, TriggerKind::Condition);
+        EXPECT_EQ(schema->entities[0].wiring.triggers[0].token, Vruta::ProcessingToken::SAMPLE_ACCURATE);
+        EXPECT_TRUE(schema->entities[1].wiring.triggers.empty());
+        EXPECT_EQ(schema->entities[1].wiring.lost.size(), 1U);
+        source.remove(emitter->id());
+
+        StateDecoder loader(bindings);
+        std::ignore = loader.reconstruct(target, snap_base);
+        const auto* wiring = target.wiring_for(first_id(target));
+        ASSERT_NE(wiring, nullptr);
+        ASSERT_EQ(wiring->triggers().size(), 1U);
+        bool restored = false;
+        std::visit([&](const auto& trigger) {
+            if constexpr (requires { trigger.condition; }) {
+                restored = true;
+                EXPECT_EQ(trigger.token, Vruta::ProcessingToken::SAMPLE_ACCURATE);
+                EXPECT_EQ(trigger.call, reached);
+                EXPECT_FALSE(trigger.condition());
+                state_call_total() = 5;
+                EXPECT_TRUE(trigger.condition());
+            }
+        },
+            wiring->triggers()[0]);
+        EXPECT_TRUE(restored);
+    }
+
+    TEST_F(NexusStateTest, TriggersSavedBeforeConditionsExistedStillLoadAndFire)
+    {
+        auto window = std::make_shared<ScriptedWindow>(400U, 300U);
+        auto network = std::make_shared<Vruta::NetworkSource>(Core::EndpointInfo {});
+        auto bindings = std::make_shared<Nexus::State::Bindings>();
+        bindings->windows["main"] = window;
+        bindings->sources["osc"] = network;
+        bindings->functions.expose<&state_call_influence>();
+        const auto emitter = std::make_shared<Emitter>("state_call_influence", state_call_influence(1));
+        emitter->set_fn_call({ "state_call_influence", { { "amount", "1" } } });
+        source.wire(emitter).on(window, IO::Keys::A).on(network).times(3).finalise();
+        StateEncoder named(bindings);
+        ASSERT_TRUE(named.encode(source, snap_base)) << named.last_error();
+        source.remove(emitter->id());
+        edit_schema(snap_base, [](nlohmann::json& json) {
+            json["version"] = 7;
+            for (auto& trigger : json["entities"][0]["wiring"]["triggers"]) {
+                trigger.erase("token");
+            }
+        });
+
+        StateDecoder loader(bindings);
+        const auto result = loader.reconstruct(target, snap_base);
+
+        EXPECT_TRUE(result.warnings.empty()) << (result.warnings.empty() ? std::string {} : result.warnings.front());
+        state_call_total() = 0;
+        window->key_down(IO::Keys::A);
+        network->signal({ .data = { 1 } });
+        window->key_down(IO::Keys::A);
+        window->key_down(IO::Keys::A);
+        EXPECT_EQ(state_call_total(), 3);
+    }
+
+    TEST_F(NexusStateTest, AConditionWhoseFunctionIsNotBoundIsReportedAndLeavesTheOtherTriggers)
+    {
+        auto window = std::make_shared<ScriptedWindow>(400U, 300U);
+        auto saving = std::make_shared<Nexus::State::Bindings>();
+        saving->windows["main"] = window;
+        saving->functions.expose<&state_call_reached>();
+        const Reflect::FunctionCall reached { "state_call_reached", { { "amount", "5" } } };
+        source.wire(std::make_shared<Emitter>()).when(reached, state_call_reached(5)).on(window, IO::Keys::A).finalise();
+        StateEncoder named(saving);
+        ASSERT_TRUE(named.encode(source, snap_base)) << named.last_error();
+
+        auto loading = std::make_shared<Nexus::State::Bindings>();
+        loading->windows["main"] = window;
+        StateDecoder loader(loading);
+        const auto result = loader.reconstruct(target, snap_base);
+
+        EXPECT_TRUE(has_warning(result.warnings, "state_call_reached"));
+        const auto* wiring = target.wiring_for(first_id(target));
+        ASSERT_NE(wiring, nullptr);
+        EXPECT_EQ(wiring->triggers().size(), 1U);
+    }
+
     TEST_F(NexusStateTest, ATriggerOnAnUnboundWindowIsListedAsLost)
     {
         auto window = std::make_shared<ScriptedWindow>(400U, 300U);

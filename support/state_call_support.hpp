@@ -32,6 +32,12 @@ inline std::function<void(double, double)> state_call_scrolled(int amount)
     return [amount](double, double) { state_call_total() += amount; };
 }
 
+/** @brief A condition that holds once the total has reached its amount. */
+inline std::function<bool()> state_call_reached(int amount)
+{
+    return [amount] { return state_call_total() >= amount; };
+}
+
 /** @brief How much the routines made by state_call_worker added, on their worker. */
 inline std::atomic<int>& state_call_worked()
 {
@@ -62,6 +68,7 @@ inline std::function<void(Nexus::Agent&)> state_call_typed(int amount)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_typed)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_influence)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_note)
+MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_reached)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_scrolled)
 MF_DESCRIBE_FUNCTION(&MayaFlux::Test::state_call_worker)
 

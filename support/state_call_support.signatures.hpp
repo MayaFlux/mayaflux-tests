@@ -41,6 +41,23 @@ struct Signature<&::MayaFlux::Test::state_call_note> {
 };
 
 template <>
+struct Signature<&::MayaFlux::Test::state_call_reached> {
+    static constexpr std::string_view name = "MayaFlux::Test::state_call_reached";
+    static constexpr std::size_t required = 1;
+    static constexpr std::array<std::string_view, 1> parameters { "amount" };
+
+    template <std::size_t K, typename Values>
+    static decltype(auto) call(Values& values)
+    {
+        if constexpr (K == 1) {
+            return ::MayaFlux::Test::state_call_reached(std::get<0>(values));
+        } else {
+            static_assert(K != K, "the sidecar has no call with that many arguments");
+        }
+    }
+};
+
+template <>
 struct Signature<&::MayaFlux::Test::state_call_scrolled> {
     static constexpr std::string_view name = "MayaFlux::Test::state_call_scrolled";
     static constexpr std::size_t required = 1;

@@ -242,6 +242,66 @@ namespace {
         EXPECT_EQ(emitter->id(), 0U);
     }
 
+    TEST_F(NexusLifetimeTest, AConditionOrItsFiringCanDropTheLastReferenceToItsFabric)
+    {
+        for (const bool while_checking : { true, false }) {
+            FrameScheduler clock;
+            auto local = std::make_shared<Fabric>(clock.scheduler, events, std::make_shared<Buffers::BufferManager>(), 1.0F);
+            const std::weak_ptr<Fabric> watched = local;
+            int asked {};
+            int ran {};
+            const auto emitter = std::make_shared<Emitter>([&](const InfluenceContext&) {
+                ++ran;
+                local.reset();
+            });
+            local->wire(emitter)
+                .when([&] {
+                    ++asked;
+                    if (while_checking) {
+                        local.reset();
+                    }
+                    return true;
+                })
+                .on(window, IO::Keys::A)
+                .finalise();
+
+            clock.tick(1);
+            clock.tick(1);
+            window->key_down(IO::Keys::A);
+
+            EXPECT_EQ(asked, 1);
+            EXPECT_EQ(ran, 1) << "the Fabric lives until the check that dropped it returns";
+            EXPECT_TRUE(watched.expired());
+            EXPECT_EQ(emitter->id(), 0U);
+        }
+    }
+
+    TEST_F(NexusLifetimeTest, AWorkerFiringCanDropTheLastReferenceToItsFabric)
+    {
+        for (int round = 0; round < 50; ++round) {
+            auto scheduler = std::make_shared<Vruta::TaskScheduler>(48000U);
+            auto local = std::make_shared<Fabric>(scheduler, events, std::make_shared<Buffers::BufferManager>(), 1.0F);
+            const auto held = std::make_shared<std::shared_ptr<Fabric>>(local);
+            const std::weak_ptr<Fabric> watched = local;
+            const auto ran = std::make_shared<std::atomic<int>>(0);
+            const auto emitter = std::make_shared<Emitter>([held, ran](const InfluenceContext&) {
+                ++*ran;
+                held->reset();
+            });
+            local->wire(emitter).when([] { return true; }, Vruta::ProcessingToken::CONDITIONAL).finalise();
+            local.reset();
+
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!watched.expired() && std::chrono::steady_clock::now() < limit) {
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+            EXPECT_TRUE(watched.expired());
+            scheduler->terminate_all_tasks();
+            EXPECT_EQ(ran->load(), 1);
+            EXPECT_EQ(emitter->id(), 0U);
+        }
+    }
+
     TEST_F(NexusLifetimeTest, ATriggerRemovingAnotherEntityStopsItForTheSameEvent)
     {
         int victim {};

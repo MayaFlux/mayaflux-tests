@@ -1456,6 +1456,370 @@ namespace {
         EXPECT_EQ(runs[1], 2);
     }
 
+    TEST_F(NexusWiringEndingTest, TheLastFiringReturnsBeforeTheWiringCompletesOnEveryPath)
+    {
+        const std::vector<std::string> expected { "fired", "fired", "complete", "detach" };
+        const auto window = std::make_shared<ScriptedWindow>(400U, 300U);
+        const auto source = std::make_shared<Vruta::BroadcastSource<int>>();
+        const auto network = std::make_shared<Vruta::NetworkSource>(Core::EndpointInfo {});
+        bool holds {};
+        const std::vector<std::pair<std::function<void(Wiring&)>, std::function<void()>>> paths {
+            { [](Wiring& w) { w.every(0.001); }, [this] { run_samples(k_interval_samples); } },
+            { [](Wiring& w) { w.every(Vruta::ProcessingToken::FRAME_ACCURATE); }, [this] { step_frames(1); } },
+            { [&](Wiring& w) { w.on(window, IO::Keys::A); }, [&] { window->key_down(IO::Keys::A); } },
+            { [&](Wiring& w) { w.on(source); }, [&] { source->signal(1); } },
+            { [&](Wiring& w) { w.on(network); }, [&] { network->signal({ .data = { 1 } }); } },
+            { [&](Wiring& w) { w.when([&holds] { return holds = !holds; }); }, [this] { step_frames(2); } },
+        };
+
+        for (size_t path = 0; path < paths.size(); ++path) {
+            order.clear();
+            holds = false;
+            auto wiring = fabric.wire(std::make_shared<Emitter>([this](const InfluenceContext&) { order.emplace_back("fired"); }));
+            paths[path].first(wiring);
+            wiring.times(2).on_complete(note_completion()).on_detach(note_detach());
+            wiring.finalise();
+            for (int i = 0; i < 6; ++i) {
+                paths[path].second();
+            }
+            EXPECT_EQ(order, expected) << "path " << path;
+        }
+    }
+
+    TEST_F(NexusWiringEndingTest, AFiringCausedByAFiringIsCountedAndCompletionWaitsForTheOuterOne)
+    {
+        const auto window = std::make_shared<ScriptedWindow>(400U, 300U);
+        const auto source = std::make_shared<Vruta::BroadcastSource<int>>();
+        int depth {};
+        const auto emitter = std::make_shared<Emitter>([&](const InfluenceContext&) {
+            order.emplace_back("begin");
+            if (++depth == 1) {
+                source->signal(1);
+            }
+            --depth;
+            order.emplace_back("end");
+        });
+        fabric.wire(emitter).on(window, IO::Keys::A).on(source).times(3).on_complete(note_completion()).finalise();
+
+        for (int i = 0; i < 4; ++i) {
+            window->key_down(IO::Keys::A);
+        }
+
+        EXPECT_EQ(std::ranges::count(order, "begin"), 3);
+        EXPECT_EQ(std::ranges::count(order, "complete"), 1);
+        ASSERT_FALSE(order.empty());
+        EXPECT_EQ(order.back(), "complete");
+    }
+
+    TEST_F(NexusWiringTest, APlacementSourceRunsBeforeEveryKindOfFiring)
+    {
+        const auto window = std::make_shared<ScriptedWindow>(400U, 300U);
+        const auto source = std::make_shared<Vruta::BroadcastSource<int>>();
+        float x {};
+        bool holds {};
+        const auto emitter = make_counting_emitter();
+        fabric.wire(emitter)
+            .on(window, IO::Keys::A)
+            .on(source)
+            .when([&holds] { return holds; })
+            .position_from([&x] { return glm::vec3(++x, 0.0F, 0.0F); })
+            .finalise();
+
+        window->key_down(IO::Keys::A);
+        EXPECT_EQ(last.position, glm::vec3(1.0F, 0.0F, 0.0F));
+        source->signal(1);
+        EXPECT_EQ(last.position, glm::vec3(2.0F, 0.0F, 0.0F));
+        holds = true;
+        step_frames(3);
+        EXPECT_EQ(last.position, glm::vec3(3.0F, 0.0F, 0.0F));
+        fabric.fire(emitter->id());
+        EXPECT_EQ(last.position, glm::vec3(4.0F, 0.0F, 0.0F));
+        EXPECT_EQ(fired, 4);
+    }
+
+    TEST_F(NexusWiringTest, AnEntityWiredAgainFiresOnlyByItsNewestWiring)
+    {
+        const auto window = std::make_shared<ScriptedWindow>(400U, 300U);
+        const auto emitter = make_counting_emitter();
+        fabric.wire(emitter).every(Vruta::ProcessingToken::SAMPLE_ACCURATE).finalise();
+        run_samples(2);
+        ASSERT_EQ(fired, 2);
+
+        fabric.remove(emitter->id());
+        fabric.wire(emitter).when([] { return true; }).finalise();
+        run_samples(5);
+        EXPECT_EQ(fired, 2);
+        step_frames(5);
+        EXPECT_EQ(fired, 3);
+
+        bool asked {};
+        fabric.remove(emitter->id());
+        fabric.wire(emitter).when([&asked] { return asked = true; }).finalise();
+        fabric.remove(emitter->id());
+        fabric.wire(emitter).on(window, IO::Keys::A).finalise();
+        step_frames(5);
+        run_samples(5);
+        EXPECT_FALSE(asked);
+        EXPECT_EQ(fired, 3);
+        window->key_down(IO::Keys::A);
+        EXPECT_EQ(fired, 4);
+    }
+
+    TEST_F(NexusWiringTest, ACountedWorkerIntervalEndsExactlyAndIsLetGo)
+    {
+        const auto held = std::make_shared<std::atomic<int>>(0);
+        std::atomic<int> completed { 0 };
+        const auto emitter = std::make_shared<Emitter>([](const InfluenceContext&) { });
+        fabric.wire(emitter)
+            .every(0.001, Vruta::ProcessingToken::CONDITIONAL)
+            .times(4)
+            .position_from([held] { held->fetch_add(1); return glm::vec3(0.0F); })
+            .on_complete([&completed] { ++completed; })
+            .finalise();
+
+        ASSERT_TRUE(wiring_within([&] { return completed.load() == 1; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        EXPECT_EQ(held->load(), 4);
+        EXPECT_EQ(completed.load(), 1);
+        EXPECT_TRUE(wiring_within([&] {
+            return frames.scheduler->get_tasks_for_token(Vruta::ProcessingToken::CONDITIONAL).empty();
+        }));
+    }
+
+    TEST_F(NexusWiringTest, CancellingAgainstTheLastWorkerFiringEndsTheWiringOnce)
+    {
+        for (int round = 0; round < 300; ++round) {
+            std::atomic<int> count { 0 };
+            std::atomic<int> completed { 0 };
+            std::atomic<int> detached { 0 };
+            const auto emitter = std::make_shared<Emitter>([&count](const InfluenceContext&) { ++count; });
+            fabric.wire(emitter)
+                .every(0.0001, Vruta::ProcessingToken::CONDITIONAL)
+                .times(2)
+                .on_complete([&completed] { ++completed; })
+                .on_detach([&detached] { ++detached; })
+                .finalise();
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (count.load() == 0 && std::chrono::steady_clock::now() < limit) { }
+
+            fabric.cancel_wiring(emitter->id());
+            fabric.remove(emitter->id());
+
+            ASSERT_TRUE(wiring_within([&] { return emitter->id() == 0U && detached.load() == 1; })) << "round " << round;
+            EXPECT_LE(completed.load(), 1);
+            EXPECT_LE(count.load(), 2);
+        }
+    }
+
+    TEST_F(NexusWiringTest, RemovingAnEntityWhileAWorkerFiresItSilencesAndReleasesIt)
+    {
+        for (int round = 0; round < 40; ++round) {
+            const auto count = std::make_shared<std::atomic<int>>(0);
+            std::atomic<int> detached { 0 };
+            const auto emitter = std::make_shared<Emitter>([count](const InfluenceContext&) { ++*count; });
+            fabric.wire(emitter)
+                .when([count, state = std::make_shared<bool>(false)] { return *state = !*state; }, Vruta::ProcessingToken::CONDITIONAL)
+                .on_detach([&detached] { ++detached; })
+                .finalise();
+            ASSERT_TRUE(wiring_within([&] { return count->load() > 0; }));
+
+            fabric.remove(emitter->id());
+
+            ASSERT_TRUE(wiring_within([&] { return emitter->id() == 0U; })) << "round " << round;
+            EXPECT_EQ(detached.load(), 1);
+            const int stopped = count->load();
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+            EXPECT_EQ(count->load(), stopped);
+        }
+    }
+
+    TEST_F(NexusWiringTest, DroppingAFabricWhileAWorkerFiresIsSafe)
+    {
+        for (int round = 0; round < 100; ++round) {
+            const auto count = std::make_shared<std::atomic<int>>(0);
+            auto local = std::make_shared<Fabric>(frames.scheduler, events, buffers, 1.0F);
+            for (int i = 0; i < 4; ++i) {
+                local->wire(std::make_shared<Emitter>([count](const InfluenceContext&) { ++*count; }))
+                    .every(0.0001, Vruta::ProcessingToken::CONDITIONAL)
+                    .finalise();
+            }
+            ASSERT_TRUE(wiring_within([&] { return count->load() > 4; }));
+            const std::weak_ptr<Fabric> watched = local;
+            local.reset();
+
+            ASSERT_TRUE(wiring_within([&] { return watched.expired() && count.use_count() == 1; })) << "round " << round;
+        }
+    }
+
+    TEST_F(NexusWiringTest, AConditionFiresEachTimeItTurnsTrueAndNotWhileItStays)
+    {
+        bool holds = true;
+        fabric.wire(make_counting_emitter()).when([&holds] { return holds; }).finalise();
+        fabric.commit();
+        run_samples(100);
+        EXPECT_EQ(fired, 0);
+
+        step_frames(5);
+        EXPECT_EQ(fired, 1) << "true at the first check counts as turning true";
+
+        holds = false;
+        step_frames(5);
+        EXPECT_EQ(fired, 1);
+
+        holds = true;
+        step_frames(5);
+        EXPECT_EQ(fired, 2);
+    }
+
+    TEST_F(NexusWiringTest, AConditionSharesTimesWithATriggerAndIsNotAskedAfterwards)
+    {
+        const auto window = std::make_shared<ScriptedWindow>(400U, 300U);
+        int asked {};
+        int completed {};
+        fabric.wire(make_counting_emitter())
+            .when([&asked] { return ++asked % 2 == 1; }, Vruta::ProcessingToken::SAMPLE_ACCURATE)
+            .on(window, IO::Keys::A)
+            .times(3)
+            .on_complete([&completed] { ++completed; })
+            .finalise();
+
+        window->key_down(IO::Keys::A);
+        step_samples(20);
+        window->key_down(IO::Keys::A);
+
+        EXPECT_EQ(fired, 3);
+        EXPECT_EQ(asked, 3);
+        EXPECT_EQ(completed, 1);
+    }
+
+    TEST_F(NexusWiringTest, EveryConditionOfAWiringStopsWithIt)
+    {
+        std::array<int, 2> asked {};
+        const auto emitter = make_counting_emitter();
+        fabric.wire(emitter)
+            .when([&asked] { return ++asked[0] < 0; })
+            .when([&asked] { return ++asked[1] < 0; }, Vruta::ProcessingToken::SAMPLE_ACCURATE)
+            .finalise();
+        step_frames(2);
+        step_samples(2);
+        ASSERT_EQ(asked, (std::array<int, 2> { 2, 2 }));
+
+        fabric.cancel_wiring(emitter->id());
+        step_frames(3);
+        step_samples(3);
+
+        EXPECT_EQ(asked, (std::array<int, 2> { 2, 2 }));
+    }
+
+    TEST_F(NexusWiringTest, AConditionMayRemoveItsOwnEntityAndThenDoesNotFireIt)
+    {
+        int asked {};
+        const auto emitter = make_counting_emitter();
+        fabric.wire(emitter).when([&] {
+            ++asked;
+            fabric.remove(emitter->id());
+            return true;
+        }).finalise();
+
+        step_frames(4);
+
+        EXPECT_EQ(asked, 1);
+        EXPECT_EQ(fired, 0);
+    }
+
+    TEST_F(NexusWiringTest, AnEmptyConditionIsIgnored)
+    {
+        const auto emitter = make_counting_emitter();
+        fabric.wire(emitter).when(nullptr).finalise();
+
+        step_frames(2);
+        EXPECT_EQ(fired, 0);
+        EXPECT_TRUE(fabric.wiring_for(emitter->id())->triggers().empty());
+    }
+
+    TEST_F(NexusWiringTest, AConditionOnAWorkerFiresThereWithNoClockRunning)
+    {
+        std::atomic<bool> holds { false };
+        std::atomic<int> count { 0 };
+        std::atomic<bool> elsewhere { true };
+        const auto here = std::this_thread::get_id();
+        const auto emitter = std::make_shared<Emitter>([&](const InfluenceContext&) {
+            elsewhere = elsewhere && std::this_thread::get_id() != here;
+            ++count;
+        });
+        fabric.wire(emitter).when([&holds] { return holds.load(); }, Vruta::ProcessingToken::CONDITIONAL).finalise();
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        EXPECT_EQ(count.load(), 0);
+        holds = true;
+        EXPECT_TRUE(wiring_within([&] { return count.load() == 1; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        EXPECT_EQ(count.load(), 1);
+        EXPECT_TRUE(elsewhere.load());
+        fabric.remove(emitter->id());
+    }
+
+    TEST_F(NexusWiringTest, AWorkerAndThisThreadShareTimesExactly)
+    {
+        constexpr size_t k_times = 40;
+        for (int round = 0; round < 20; ++round) {
+            const auto window = std::make_shared<ScriptedWindow>(400U, 300U);
+            const auto source = std::make_shared<Vruta::BroadcastSource<int>>();
+            std::atomic<size_t> count { 0 };
+            std::atomic<int> completed { 0 };
+            const auto emitter = std::make_shared<Emitter>([&count](const InfluenceContext&) { ++count; });
+            fabric.wire(emitter)
+                .on(source)
+                .on(window, IO::Keys::A)
+                .times(k_times)
+                .on_complete([&completed] { ++completed; })
+                .finalise();
+
+            std::atomic<bool> go { false };
+            std::thread other([&] {
+                while (!go.load()) { }
+                for (size_t i = 0; i < k_times; ++i) {
+                    source->signal(1);
+                }
+            });
+            go = true;
+            for (size_t i = 0; i < k_times; ++i) {
+                window->key_down(IO::Keys::A);
+            }
+            other.join();
+
+            EXPECT_EQ(count.load(), k_times);
+            EXPECT_EQ(completed.load(), 1);
+            fabric.remove(emitter->id());
+        }
+    }
+
+    TEST_F(NexusWiringTest, AnEntityFiredByAWorkerDuringCommitsIsReleasedOnceRemoved)
+    {
+        for (int round = 0; round < 20; ++round) {
+            const auto emitter = std::make_shared<Emitter>([](const InfluenceContext&) { });
+            emitter->set({ .position = glm::vec3(0.0F) });
+            fabric.wire(emitter).on(std::make_shared<Vruta::BroadcastSource<int>>()).finalise();
+            const uint32_t id = emitter->id();
+
+            std::atomic<bool> go { false };
+            std::thread other([&] {
+                while (!go.load()) { }
+                for (int i = 0; i < 2000; ++i) {
+                    fabric.fire(id);
+                }
+            });
+            go = true;
+            for (int i = 0; i < 2000; ++i) {
+                fabric.commit();
+            }
+            other.join();
+
+            fabric.remove(id);
+            EXPECT_EQ(emitter->id(), 0U) << "a lost count keeps the entity from being let go";
+        }
+    }
+
     TEST_F(NexusWiringTest, UseDoesNotFireTheEntityOnItsOwn)
     {
         int runs {};
