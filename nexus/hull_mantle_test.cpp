@@ -519,9 +519,11 @@ namespace {
 
         std::optional<Mantle> earlier(std::in_place, box({ 10.0F, 0.0F, 0.0F }, { 20.0F, 10.0F, 10.0F }), buffer);
         std::optional<Mantle> later(std::in_place, later_box, buffer);
-        ASSERT_NE(Nexus::read_placement(buffer), expected);
+        expect_near(low(), later_box.min);
+        expect_near(high(), later_box.max);
 
         earlier.reset();
+        later->evaluate(1U, {});
         EXPECT_EQ(Nexus::read_placement(buffer), expected);
 
         later.reset();
@@ -540,6 +542,46 @@ namespace {
 
         earlier.reset();
         EXPECT_FALSE(static_cast<bool>(renderer->get_geometry_transform_source()));
+    }
+
+    TEST_F(NexusMantleTest, FillsItsBoxWhateverTransformTheBufferAlreadyHad)
+    {
+        place(glm::translate(glm::mat4(1.0F), { 50.0F, 0.0F, 0.0F }) * glm::scale(glm::mat4(1.0F), glm::vec3(3.0F)));
+
+        const Mantle mantle(box({ 10.0F, 0.0F, -5.0F }, { 20.0F, 5.0F, 5.0F }), buffer);
+
+        expect_near(low(), { 10.0F, 0.0F, -5.0F });
+        expect_near(high(), { 20.0F, 5.0F, 5.0F });
+    }
+
+    TEST_F(NexusMantleTest, KeepsATurnTheBufferAlreadyHadInsideTheBox)
+    {
+        place(glm::rotate(glm::mat4(1.0F), glm::half_pi<float>(), { 0.0F, 0.0F, 1.0F }));
+
+        const Mantle mantle(box({ 0.0F, 0.0F, 0.0F }, { 8.0F, 8.0F, 8.0F }), buffer);
+
+        expect_near(low(), { 8.0F, 0.0F, 0.0F });
+        expect_near(high(), { 0.0F, 8.0F, 8.0F });
+    }
+
+    TEST_F(NexusMantleTest, HoldsTheBoxWhileWhatIsInsideItMovesOrHides)
+    {
+        glm::mat4 source { 1.0F };
+        renderer->set_geometry_transform_source([&source] { return source; });
+        Mantle mantle(box({ 0.0F, 0.0F, 0.0F }, { 8.0F, 8.0F, 8.0F }), buffer);
+
+        for (int step = 1; step <= 3; ++step) {
+            source = glm::translate(glm::mat4(1.0F), glm::vec3(static_cast<float>(step * 10)));
+            mantle.evaluate(1U, {});
+            expect_near(low(), { 0.0F, 0.0F, 0.0F });
+            expect_near(high(), { 8.0F, 8.0F, 8.0F });
+        }
+
+        const glm::mat4 shown = source;
+        source = glm::mat4(0.0F);
+        mantle.evaluate(1U, {});
+        source = shown;
+        expect_near(high(), { 8.0F, 8.0F, 8.0F });
     }
 
     TEST_F(NexusMantleTest, FitsEveryInstanceTogetherAndKeepsTheirSpacing)
