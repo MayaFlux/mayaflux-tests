@@ -732,5 +732,100 @@ namespace {
         EXPECT_TRUE(hook_pick(trail.selector()).empty());
     }
 
+    TEST(ReflowActionTest, AnActionAddedToARunningReflowCountsFromThen)
+    {
+        HookLog log;
+        std::vector<uint64_t> built;
+        std::vector<uint64_t> added;
+        const auto reflow = ReflowBuilder<int>(hook_numbers(8), log.sink(), k_hook_rate)
+                                .every(0.25, [&built](Reflow<int>& running) { built.push_back(running.cycle()); })
+                                .build();
+        ASSERT_NE(reflow, nullptr);
+
+        hook_run(*reflow, 4);
+        EXPECT_TRUE(reflow->every(0.375, [&added](Reflow<int>& running) { added.push_back(running.cycle()); }));
+        hook_run(*reflow, 7);
+
+        EXPECT_EQ(built, (std::vector<uint64_t> { 3, 5, 7, 9, 11 }));
+        EXPECT_EQ(added, (std::vector<uint64_t> { 8, 11 }));
+    }
+
+    TEST(ReflowActionTest, AnUnusableActionIsRefusedAndLeavesTheOthersRunning)
+    {
+        HookLog log;
+        int calls = 0;
+        const auto reflow = ReflowBuilder<int>(hook_numbers(8), log.sink(), k_hook_rate).build();
+        ASSERT_NE(reflow, nullptr);
+
+        EXPECT_TRUE(reflow->every(-3.0, [&calls](Reflow<int>&) { ++calls; }));
+        EXPECT_FALSE(reflow->every(1.0, {}));
+        EXPECT_FALSE(reflow->every(std::numeric_limits<double>::infinity(), [](Reflow<int>&) { }));
+        EXPECT_FALSE(reflow->every(std::numeric_limits<double>::quiet_NaN(), [](Reflow<int>&) { }));
+        hook_run(*reflow, 4);
+
+        EXPECT_EQ(calls, 3);
+    }
+
+    TEST(ReflowActionTest, AnActionMayAddAnotherAndAThrowingOneStopsNeither)
+    {
+        HookLog log;
+        int inner = 0;
+        const auto reflow = ReflowBuilder<int>(hook_numbers(8), log.sink(), k_hook_rate).build();
+        ASSERT_NE(reflow, nullptr);
+
+        reflow->every(0.125, [](Reflow<int>&) { throw std::runtime_error("action"); });
+        reflow->every(0.25, [&inner, armed = true](Reflow<int>& running) mutable {
+            if (std::exchange(armed, false)) {
+                running.every(0.125, [&inner](Reflow<int>&) { ++inner; });
+            }
+        });
+        hook_run(*reflow, 8);
+
+        EXPECT_EQ(inner, 4);
+        EXPECT_EQ(log.values.size(), 8U);
+    }
+
+    TEST(ReflowActionTest, AnActionKeepsItsOwnStateWhenOthersAreAdded)
+    {
+        HookLog log;
+        std::vector<int> counts;
+        const auto reflow = ReflowBuilder<int>(hook_numbers(8), log.sink(), k_hook_rate).build();
+        ASSERT_NE(reflow, nullptr);
+
+        reflow->every(0.125, [&counts, n = 0](Reflow<int>&) mutable { counts.push_back(++n); });
+        for (int i = 0; i < 5; ++i) {
+            hook_run(*reflow, 1);
+            reflow->every(100.0, [](Reflow<int>&) { });
+        }
+
+        EXPECT_EQ(counts, (std::vector<int> { 1, 2, 3, 4 }));
+    }
+
+    TEST(ReflowActionTest, ActionsAddedFromAnotherThreadWhileItRunsAllTakeEffect)
+    {
+        constexpr int added = 200;
+        HookLog log;
+        std::atomic<int> calls { 0 };
+        std::atomic<bool> done { false };
+        const auto reflow = ReflowBuilder<int>(hook_numbers(8), log.sink(), k_hook_rate).build();
+        ASSERT_NE(reflow, nullptr);
+
+        std::thread adder([&] {
+            for (int i = 0; i < added; ++i) {
+                reflow->every(0.125, [&calls](Reflow<int>&) { ++calls; });
+            }
+            done.store(true);
+        });
+        while (!done.load()) {
+            reflow->advance();
+        }
+        adder.join();
+        reflow->advance();
+        calls.store(0);
+        reflow->advance();
+
+        EXPECT_EQ(calls.load(), added);
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
