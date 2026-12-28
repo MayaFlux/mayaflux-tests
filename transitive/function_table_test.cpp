@@ -117,6 +117,26 @@ TEST(CallTrail, KeepsEachCallInOrderAndMarksOnlyWhatARunAdded)
     EXPECT_FALSE(host.held.made(5));
 }
 
+TEST(CallTrail, ASharedThingARunMadeIsNeitherKeptAliveNorTakenForALaterOne)
+{
+    struct SharedHost {
+        std::vector<std::shared_ptr<int>> parts;
+        Reflect::CallTrail<SharedHost, std::weak_ptr<int>> held;
+    };
+    SharedHost host;
+    host.held.run(host, { "part", {} }, [](SharedHost& h) { h.parts.push_back(std::make_shared<int>(1)); }, [&host] { return host.parts; });
+    const std::weak_ptr<int> made = host.parts.front();
+    ASSERT_TRUE(host.held.made(host.parts.front()));
+
+    host.parts.clear();
+
+    EXPECT_TRUE(made.expired());
+    for (int i = 0; i < 64; ++i) {
+        host.parts.push_back(std::make_shared<int>(1));
+        EXPECT_FALSE(host.held.made(host.parts.back())) << i;
+    }
+}
+
 TEST(CallTrail, FollowedItRunsOnlyTheCallsTheHostLacksAndCanMake)
 {
     ConfiguredHost host;

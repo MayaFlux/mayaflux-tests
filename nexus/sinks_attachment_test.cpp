@@ -112,6 +112,43 @@ namespace {
         EXPECT_EQ(count(1), before);
     }
 
+    TEST_F(NexusAudioSinkTest, OnlyTheSinksARunOfConfigureAddedCountAsMadeByIt)
+    {
+        const auto check = [this](auto& entity) {
+            entity.sink_audio(manager, 0);
+            entity.configure({ "voice", {} }, [this](auto& host) { host.sink_audio(manager, 1); });
+            entity.sink_audio(manager, 0);
+
+            ASSERT_EQ(entity.audio_sinks().size(), 3U);
+            EXPECT_FALSE(entity.made_by_configure(entity.audio_sinks()[0].buf));
+            EXPECT_TRUE(entity.made_by_configure(entity.audio_sinks()[1].buf));
+            EXPECT_FALSE(entity.made_by_configure(entity.audio_sinks()[2].buf));
+            EXPECT_FALSE(entity.made_by_configure(nullptr));
+            entity.release_sinks(manager);
+        };
+        Nexus::Agent agent(1.0F);
+        Nexus::Emitter emitter;
+
+        check(agent);
+        check(emitter);
+    }
+
+    TEST_F(NexusAudioSinkTest, ASinkAddedAfterAConfiguredOneWasRemovedIsNotTakenForIt)
+    {
+        Nexus::Emitter emitter;
+        emitter.configure({ "voice", {} }, [this](Nexus::Emitter& host) { host.sink_audio(manager, 1); });
+        const std::weak_ptr<Buffers::AudioBuffer> made = emitter.audio_sinks().front().buf;
+
+        emitter.remove_audio_sink(manager, 1);
+
+        EXPECT_TRUE(made.expired());
+        for (int i = 0; i < 64; ++i) {
+            emitter.sink_audio(manager, 1);
+            EXPECT_FALSE(emitter.made_by_configure(emitter.audio_sinks().front().buf)) << i;
+            emitter.remove_audio_sink(manager, 1);
+        }
+    }
+
     TEST_F(NexusAudioSinkTest, SinksOnDifferentChannelsAreIndependent)
     {
         Nexus::add_audio_sink(sinks, manager, 0);
