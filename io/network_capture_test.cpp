@@ -115,6 +115,53 @@ namespace {
         EXPECT_EQ(frame->velocities, expected_velocities[0]);
     }
 
+    TEST_F(NetworkCaptureDeviceTest, LiveCopiesFollowTheOperatorsPointsAndEmptySlotsAreLeftOut)
+    {
+        make({ .cell_size = 0.5F, .absorb_radius = 0.001F, .reserve_fraction = 1.0F });
+        const auto count = physics->get_vertex_count();
+        ASSERT_EQ(buffer->get_record_count(), 2 * count);
+        std::vector<uint32_t> alive(2 * count, 0U);
+        std::fill_n(alive.begin(), count, 1U);
+        alive[count + 2] = 1U;
+        alive[count + 7] = 1U;
+        write_state("mutation_alive", alive);
+        std::vector<uint32_t> clusters(2 * count, 9U);
+        clusters[count + 2] = 1U;
+        clusters[count + 7] = 2U;
+        write_state("hash_cluster_id", clusters);
+        std::vector<uint8_t> bytes(buffer->get_size_bytes());
+        Buffers::download_from_gpu(buffer, bytes.data(), bytes.size());
+        const auto place = [&bytes](size_t record, const glm::vec3& position) {
+            Kakshya::Vertex vertex;
+            vertex.position = position;
+            std::memcpy(bytes.data() + record * sizeof(vertex), &vertex, sizeof(vertex));
+        };
+        place(count + 2, { 0.25F, 0.5F, 0.75F });
+        place(count + 7, { -0.25F, -0.5F, -0.75F });
+        Buffers::upload_to_gpu(bytes.data(), bytes.size(), buffer);
+
+        const auto frames = capture("copies.abc", 1);
+
+        ASSERT_NE(frames, nullptr);
+        const auto frame = frames->read(0);
+        ASSERT_NE(frame, nullptr);
+        ASSERT_EQ(frame->ids.size(), count + 2);
+        EXPECT_EQ(frame->ids[count - 1], count - 1);
+        EXPECT_EQ(frame->ids[count], count + 2);
+        EXPECT_EQ(frame->ids[count + 1], count + 7);
+        const auto positions = frame->vertices | std::views::transform(&Kakshya::Vertex::position) | std::ranges::to<std::vector>();
+        ASSERT_EQ(positions.size(), count + 2);
+        EXPECT_EQ(positions[count], glm::vec3(0.25F, 0.5F, 0.75F));
+        EXPECT_EQ(positions[count + 1], glm::vec3(-0.25F, -0.5F, -0.75F));
+        ASSERT_EQ(frame->velocities.size(), count + 2);
+        EXPECT_EQ(frame->velocities[count - 1], expected_velocities[0].back());
+        EXPECT_EQ(frame->velocities[count], glm::vec3(0.0F));
+        const auto ids = clusters_of(*frame);
+        ASSERT_EQ(ids.size(), count + 2);
+        EXPECT_EQ(ids[count], 1U);
+        EXPECT_EQ(ids[count + 1], 2U);
+    }
+
     TEST_F(NetworkCaptureDeviceTest, WithoutAReserveTheClusterIdsAreAsBefore)
     {
         make({ .cell_size = 0.5F, .density_color = true });
