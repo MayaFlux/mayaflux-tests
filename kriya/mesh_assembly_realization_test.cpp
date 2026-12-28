@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
+#include "MayaFlux/API/Rigs.hpp"
 #include "MayaFlux/Buffers/Network/InstanceNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Network/RecordedGeometryBuffer.hpp"
@@ -236,6 +237,35 @@ namespace {
         level_run(*reflow, 5);
         EXPECT_NEAR(cloud.instances->get_slot(0).transform[3].x, 9.0F, 1e-4F);
         EXPECT_NEAR(cloud.instances->get_slot(1).transform[3].x, 7.0F, 1e-4F);
+    }
+
+    TEST(MeshAssemblyRealizationTest, TheMotionRigPlacesEveryPartAndRefusesWhatItCannotPlay)
+    {
+        auto assembly = std::make_shared<MeshAssemblyContainer>();
+        const auto dust = assembly->add_source({ .geometry = level_points(3), .name = "dust" });
+        const auto joint = assembly->add_placement({ .name = "joint", .local = level_shift(10.0F) }).value();
+        std::ignore = assembly->add_placement({ .name = "left", .parent = joint, .source = dust, .local = level_shift(1.0F) });
+        std::ignore = assembly->add_placement({ .name = "right", .parent = joint, .source = dust, .local = level_shift(-1.0F) });
+        const auto times = *Kinesis::TimeSampling::acyclic({ 0.0, 0.5 });
+        auto slide = Kinesis::TimedValues<glm::vec3>::create({ .times = times,
+            .values = { glm::vec3(10.0F, 0.0F, 0.0F), glm::vec3(2.0F, 0.0F, 0.0F) } });
+        std::ignore = assembly->add_motion({ .name = "slide", .channels = { { .row = joint, .translation = slide } } });
+        MeshAssemblyRealizeOptions options;
+        options.partition = Partitions::instanced(2);
+        const auto realized = MeshAssemblyRealization::create(assembly, options);
+        ASSERT_NE(realized, nullptr);
+        const auto frames = Kakshya::MeshAssemblyMotionFrames::create(assembly, 0);
+
+        auto reflow = MayaFlux::create_motion_reflow(frames, realized).build();
+        ASSERT_NE(reflow, nullptr);
+        level_run(*reflow, static_cast<int>(std::ceil(reflow->cycle_rate())) + 2);
+
+        const auto& cloud = realized->parts()[0];
+        EXPECT_NEAR(cloud.instances->get_slot(0).transform[3].x, 3.0F, 1e-4F);
+        EXPECT_NEAR(cloud.instances->get_slot(1).transform[3].x, 1.0F, 1e-4F);
+
+        EXPECT_EQ(MayaFlux::create_motion_reflow(nullptr, realized).build(), nullptr);
+        EXPECT_EQ(MayaFlux::create_motion_reflow(frames, nullptr).build(), nullptr);
     }
 
     TEST(MeshAssemblyRealizationTest, EverySourceCanHaveATargetOfItsOwn)
