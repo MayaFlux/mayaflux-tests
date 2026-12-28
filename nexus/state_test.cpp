@@ -1339,6 +1339,20 @@ namespace {
         EXPECT_FALSE(read_schema(snap_base)->entities[0].attach.has_value());
     }
 
+    TEST_F(NexusStateTest, HowLongAnExpanseLingersIsSaved)
+    {
+        const auto zone = std::make_shared<Expanse>(box(1.0F));
+        zone->set({ .linger = 2.5F });
+        source.add_expanse(zone);
+        ASSERT_TRUE(encoder.encode(source, snap_base)) << encoder.last_error();
+
+        restore(target, snap_base);
+
+        ASSERT_EQ(target.all_expanse_ids().size(), 1U);
+        const auto again = target.get_expanse(target.all_expanse_ids().front());
+        EXPECT_FLOAT_EQ(Nexus::quantity_value<float>(again->get().linger).value_or(0.0F), 2.5F);
+    }
+
     TEST_F(NexusStateTest, ASchemaSevenStateStillLoads)
     {
         add_emitter(source, glm::vec3(1.0F, 2.0F, 3.0F));

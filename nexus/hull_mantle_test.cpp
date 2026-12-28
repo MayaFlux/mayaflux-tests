@@ -12,6 +12,7 @@
 #include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Network/NetworkGeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshSkin.hpp"
 #include "MayaFlux/Nexus/Expanses/Hull.hpp"
 #include "MayaFlux/Nexus/Expanses/Mantle.hpp"
 #include "MayaFlux/Nexus/Pheme/Attachment.hpp"
@@ -145,6 +146,48 @@ namespace {
 
         EXPECT_TRUE(hull.contains({ 22.0F, 2.0F, 2.0F }));
         EXPECT_FALSE(hull.contains({ 2.0F, 2.0F, 2.0F }));
+    }
+
+    TEST_F(NexusHullTest, AnIntervalReadsAgainWhenItIsDueAndNotBefore)
+    {
+        const auto moved_to = [this](float x) {
+            buffer->set_mesh_data(make_mesh({ { x, 0.0F, 0.0F }, { x + 4.0F, 4.0F, 4.0F }, { x, 4.0F, 0.0F } }, { 0, 1, 2 }));
+        };
+        Hull eager(buffer);
+        Hull patient(buffer);
+        eager.refit(0.0);
+        patient.refit(1000.0);
+        patient.evaluate(1U, {});
+
+        for (const float x : { 20.0F, 40.0F }) {
+            moved_to(x);
+            eager.evaluate(1U, {});
+            patient.evaluate(1U, {});
+            EXPECT_TRUE(eager.contains({ x + 2.0F, 2.0F, 2.0F }));
+            EXPECT_FALSE(patient.contains({ x + 2.0F, 2.0F, 2.0F }));
+        }
+
+        patient.refit();
+        EXPECT_TRUE(patient.contains({ 42.0F, 2.0F, 2.0F }));
+    }
+
+    TEST_F(NexusHullTest, KeepsUpWithASkinWithoutTheDevice)
+    {
+        const auto bare = std::make_shared<Buffers::MeshBuffer>(solid_mesh());
+        auto skin = std::make_shared<Kakshya::MeshSkin>();
+        skin->inverse_bind = { glm::mat4(1.0F), glm::mat4(1.0F) };
+        skin->add_vertices(3, { { 0U, 1.0F } });
+        skin->add_vertices(1, { { 0U, 0.5F }, { 1U, 0.5F } });
+        bare->set_skin(skin, { glm::mat4(1.0F), glm::mat4(1.0F) });
+        Hull hull(bare);
+        hull.refit(0.0);
+        ASSERT_FALSE(hull.contains({ 1.0F, 1.0F, 8.0F }));
+
+        bare->set_skin(skin, { glm::mat4(1.0F), glm::translate(glm::mat4(1.0F), { 0.0F, 0.0F, 10.0F }) });
+        hull.evaluate(1U, {});
+
+        EXPECT_TRUE(hull.contains({ 1.0F, 1.0F, 8.9F }));
+        EXPECT_FALSE(hull.contains({ 1.0F, 1.0F, 9.1F }));
     }
 
     TEST_F(NexusHullTest, RefitKeepsThePreviousBoundsWhenNothingCanBeRead)
@@ -452,6 +495,18 @@ namespace {
 
         expect_near(placed(buffer, { 8.0F, 8.0F, 8.0F }), { 8.0F, 8.0F, 8.0F });
         expect_near(placed(buffer, { 0.0F, 0.0F, 0.0F }), { 0.0F, 0.0F, 0.0F });
+    }
+
+    TEST_F(NexusMantleTest, AnIntervalKeepsTheBoxFilledAsTheGeometryChanges)
+    {
+        Mantle mantle(box({ 0.0F, 0.0F, 0.0F }, { 8.0F, 8.0F, 8.0F }), buffer);
+        mantle.refit(0.0);
+
+        for (const float size : { 2.0F, 16.0F }) {
+            buffer->set_mesh_data(make_mesh({ { 0.0F, 0.0F, 0.0F }, { size, size, size }, { 0.0F, size, 0.0F } }, { 0, 1, 2 }));
+            mantle.evaluate(1U, {});
+            expect_near(placed(buffer, glm::vec3(size)), glm::vec3(8.0F));
+        }
     }
 
     TEST_F(NexusMantleTest, ItsRegionIsTheBoxNotTheBuffer)

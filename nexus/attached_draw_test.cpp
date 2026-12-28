@@ -1,6 +1,8 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
+#include <thread>
+
 #include "../buffers/compute/volume_grid_fixture.hpp"
 #include "../support/layer_draw_support.hpp"
 
@@ -401,6 +403,72 @@ namespace {
             buffer->get_processing_chain()->process_complete(buffer);
         }
 
+        /** Try @p done until it holds, for at most two seconds. */
+        static bool until(const std::function<bool()>& done)
+        {
+            for (int i = 0; i < 2000; ++i) {
+                if (done())
+                    return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return false;
+        }
+
+        /** Counts the copies and the waits for them, and until release() lets none be seen to finish. */
+        class Held {
+        public:
+            explicit Held(Registry::Service::BufferService& service)
+                : m_service(service)
+                , m_copy(service.copy_buffer_fenced)
+                , m_wait(service.wait_fenced)
+                , m_complete(service.fenced_complete)
+            {
+                service.copy_buffer_fenced = [counts = m_counts, copy = m_copy](void* from, void* to, size_t size, size_t at, size_t into) {
+                    ++counts->copies;
+                    return copy(from, to, size, at, into);
+                };
+                service.wait_fenced = [counts = m_counts, wait = m_wait, complete = m_complete](const std::shared_ptr<void>& handle) {
+                    if (complete(handle)) {
+                        ++counts->taken;
+                    } else {
+                        ++counts->waits;
+                    }
+                    wait(handle);
+                };
+                service.fenced_complete = [counts = m_counts, complete = m_complete](const std::shared_ptr<void>& handle) {
+                    return !counts->holding && complete(handle);
+                };
+            }
+            ~Held()
+            {
+                m_service.copy_buffer_fenced = m_copy;
+                m_service.wait_fenced = m_wait;
+                m_service.fenced_complete = m_complete;
+            }
+            Held(const Held&) = delete;
+            Held& operator=(const Held&) = delete;
+            Held(Held&&) = delete;
+            Held& operator=(Held&&) = delete;
+
+            void release() const { m_counts->holding = false; }
+            [[nodiscard]] int copies() const { return m_counts->copies; }
+            [[nodiscard]] int waits() const { return m_counts->waits + (m_counts->holding ? m_counts->taken : 0); }
+            [[nodiscard]] int taken() const { return m_counts->taken; }
+
+        private:
+            struct Counts {
+                int copies {};
+                int waits {};
+                int taken {};
+                bool holding { true };
+            };
+            std::shared_ptr<Counts> m_counts = std::make_shared<Counts>();
+            Registry::Service::BufferService& m_service;
+            decltype(Registry::Service::BufferService::copy_buffer_fenced) m_copy;
+            decltype(Registry::Service::BufferService::wait_fenced) m_wait;
+            decltype(Registry::Service::BufferService::fenced_complete) m_complete;
+        };
+
         std::shared_ptr<Nodes::GpuSync::PointCollectionNode> points = std::make_shared<Nodes::GpuSync::PointCollectionNode>();
         std::shared_ptr<Nodes::GpuSync::PathGeneratorNode> path = std::make_shared<Nodes::GpuSync::PathGeneratorNode>(Kinesis::InterpolationMode::LINEAR);
         std::shared_ptr<Buffers::GeometryBuffer> buffer;
@@ -417,11 +485,134 @@ namespace {
 
         show(20.0F);
         cycle();
+        hull.evaluate(1U, {});
         EXPECT_TRUE(hull.contains({ k_shift + 2.0F, 2.0F, 2.0F }));
 
         hull.refit();
-        EXPECT_TRUE(hull.contains({ k_shift + 2.0F, 22.0F, 2.0F }));
+        EXPECT_TRUE(until([&] { hull.evaluate(1U, {}); return hull.contains({ k_shift + 2.0F, 22.0F, 2.0F }); }));
         EXPECT_FALSE(hull.contains({ k_shift + 2.0F, 2.0F, 2.0F }));
+    }
+
+    TEST_P(NexusFieldCloudTest, ARefitNeverWaitsForTheDeviceAndKeepsTheOldBoundsMeanwhile)
+    {
+        cycle();
+        Nexus::Hull hull(buffer);
+        show(20.0F);
+        cycle();
+        const Held held(*service);
+
+        hull.refit();
+        for (int i = 0; i < 20; ++i) {
+            hull.evaluate(1U, {});
+        }
+
+        EXPECT_EQ(held.waits(), 0);
+        EXPECT_EQ(held.copies(), 1);
+        EXPECT_TRUE(hull.contains({ k_shift + 2.0F, 2.0F, 2.0F }));
+        held.release();
+        EXPECT_TRUE(until([&] { hull.evaluate(1U, {}); return hull.contains({ k_shift + 2.0F, 22.0F, 2.0F }); }));
+    }
+
+    TEST_P(NexusFieldCloudTest, ARefitAskedDuringACopyAnswersWithWhatCameAfterIt)
+    {
+        cycle();
+        Nexus::Hull hull(buffer);
+        const Held held(*service);
+        hull.refit();
+        hull.evaluate(1U, {});
+
+        show(20.0F);
+        cycle();
+        hull.refit();
+        hull.evaluate(1U, {});
+        held.release();
+
+        EXPECT_TRUE(until([&] { hull.evaluate(1U, {}); return hull.contains({ k_shift + 2.0F, 22.0F, 2.0F }); }));
+        for (int i = 0; i < 5; ++i) {
+            hull.evaluate(1U, {});
+        }
+        EXPECT_TRUE(hull.contains({ k_shift + 2.0F, 22.0F, 2.0F }));
+    }
+
+    TEST_P(NexusFieldCloudTest, AnIntervalOfZeroKeepsUpUntilItIsUnset)
+    {
+        cycle();
+        Nexus::Hull hull(buffer);
+        hull.refit(0.0);
+        for (const float up : { 20.0F, 40.0F }) {
+            show(up);
+            cycle();
+            EXPECT_TRUE(until([&] { hull.evaluate(1U, {}); return hull.contains({ k_shift + 2.0F, up + 2.0F, 2.0F }); })) << up;
+        }
+
+        hull.set(Nexus::HullControls { .interval = Nexus::Quantity::unset() });
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        hull.evaluate(1U, {});
+        const Held held(*service);
+        for (int i = 0; i < 5; ++i) {
+            hull.evaluate(1U, {});
+        }
+        EXPECT_EQ(held.copies(), 0);
+    }
+
+    TEST_P(NexusFieldCloudTest, ManyHullsOfOneBufferShareItsCopies)
+    {
+        cycle();
+        std::vector<std::unique_ptr<Nexus::Hull>> hulls;
+        for (int i = 0; i < 8; ++i) {
+            hulls.push_back(std::make_unique<Nexus::Hull>(buffer));
+        }
+        show(20.0F);
+        cycle();
+        const Held held(*service);
+        held.release();
+
+        for (const auto& hull : hulls) {
+            hull->refit();
+        }
+        EXPECT_TRUE(until([&] {
+            for (const auto& hull : hulls)
+                hull->evaluate(1U, {});
+            return std::ranges::all_of(hulls, [](const auto& hull) { return hull->contains({ k_shift + 2.0F, 22.0F, 2.0F }); });
+        }));
+        EXPECT_LE(held.copies(), 2);
+    }
+
+    TEST_P(NexusFieldCloudTest, AHullDroppedDuringItsCopyLeavesTheNextOneWorking)
+    {
+        cycle();
+        {
+            Nexus::Hull dropped(buffer);
+            dropped.refit();
+            dropped.evaluate(1U, {});
+        }
+        Nexus::Hull hull(buffer);
+        show(20.0F);
+        cycle();
+        hull.refit();
+
+        EXPECT_TRUE(until([&] { hull.evaluate(1U, {}); return hull.contains({ k_shift + 2.0F, 22.0F, 2.0F }); }));
+    }
+
+    TEST_P(NexusFieldCloudTest, ARiderFollowsAVertexTheFieldMoves)
+    {
+        cycle();
+        Fabric fabric(std::make_shared<Vruta::TaskScheduler>(48000), std::make_shared<Vruta::EventManager>(),
+            std::make_shared<Buffers::BufferManager>(), 1.0F);
+        const auto holder = std::make_shared<Agent>(1.0F);
+        const auto rider = std::make_shared<Agent>(1.0F);
+        fabric.wire(holder).finalise();
+        fabric.wire(rider).finalise();
+        holder->attach(buffer);
+        rider->attach(holder, { .index = 0U });
+        const glm::vec3 began = *rider->position();
+        EXPECT_GE(began.x, k_shift - 1e-3F);
+
+        show(20.0F);
+        cycle();
+
+        EXPECT_TRUE(until([&] { fabric.commit(); return glm::distance(*rider->position(), began + glm::vec3(0.0F, 20.0F, 0.0F)) < 1e-3F; }));
+        fabric.shutdown();
     }
 
     TEST_P(NexusFieldCloudTest, AMantleHoldsTheMovedPointsInItsBoxOnceRefitted)
@@ -432,8 +623,11 @@ namespace {
         for (int round = 0; round < 3; ++round) {
             show(0.0F);
             cycle();
+            const Held held(*service);
+            held.release();
             mantle.refit();
             mantle.evaluate(0, {});
+            EXPECT_TRUE(until([&] { mantle.evaluate(0, {}); return held.taken() > 0; }));
         }
         show(0.0F);
         cycle();

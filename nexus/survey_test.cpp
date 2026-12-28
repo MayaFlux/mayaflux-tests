@@ -783,6 +783,31 @@ namespace {
         EXPECT_FALSE(Nexus::track_anchor(buffer, std::nullopt, 3U)().has_value());
     }
 
+    TEST(NexusSurveyDeformedTest, ASkinnedSlotIsBoundedWhereItsPaletteAndTheSlotPutIt)
+    {
+        const auto network = std::make_shared<MeshNetwork>();
+        network->add_slot("still", quad_node({ 0.0F, 0.0F, 0.0F }));
+        network->add_slot("moved", quad_node({ 0.0F, 0.0F, 0.0F }));
+        auto skin = std::make_shared<Kakshya::MeshSkin>();
+        skin->inverse_bind = { glm::mat4(1.0F) };
+        skin->add_vertices(4, { { 0U, 0.5F } });
+        network->get_slot(1).skin = skin;
+        network->get_slot(1).palette = { glm::translate(glm::mat4(1.0F), { 0.0F, 0.0F, 6.0F }) };
+        network->get_slot(1).local_transform = glm::translate(glm::mat4(1.0F), { 10.0F, 0.0F, 0.0F });
+        network->process_batch(1);
+        const auto buffer = std::make_shared<Buffers::MeshNetworkBuffer>(network);
+
+        const auto whole = Nexus::read_bounds(buffer);
+        const auto slot = Nexus::read_bounds(buffer, 1U);
+
+        ASSERT_TRUE(whole.has_value());
+        ASSERT_TRUE(slot.has_value());
+        const float lift = buffer->get_slot_palette(1).empty() ? 0.0F : 3.0F;
+        expect_near(whole->min, { -0.2F, -0.2F, 0.0F });
+        expect_near(whole->max, { 10.2F, 0.2F, lift });
+        expect_near(slot->min, { -0.2F, -0.2F, lift });
+    }
+
     TEST(NexusSurveyDeformedTest, MorphTargetsMoveTheAnchorByTheirWeightsBeforeTheSkin)
     {
         const auto buffer = std::make_shared<Buffers::MeshBuffer>(triangle_mesh());

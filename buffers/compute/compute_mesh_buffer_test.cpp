@@ -1,6 +1,8 @@
 #include "gtest/gtest.h"
 #include "../../support/test_metadata.hpp"
 
+#include <thread>
+
 
 #include "../../support/native_window_test_support.hpp"
 #include "../../support/scripted_window.hpp"
@@ -17,6 +19,7 @@
 #include "MayaFlux/Kinesis/Tendency/ShaderCompat.hpp"
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
+#include "MayaFlux/Nexus/Expanses/Hull.hpp"
 #include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
@@ -369,6 +372,56 @@ namespace {
         buffer->set_bounds(glm::vec3(-1.0F), glm::vec3(1.0F));
         run_mesh();
         EXPECT_EQ(buffer->get_live_vertex_count(), k_plane_vertices);
+    }
+
+    TEST_F(ComputeMeshBufferDeviceTest, AHullKeepsUpWithTheSurfaceWithoutWaitingForTheDevice)
+    {
+        const auto plane_at = [](float x) {
+            return Kinesis::SpatialField { .fn = [x](const glm::vec3& p) { return p.x - x; } };
+        };
+        attach(plane_at(0.25F));
+        EXPECT_FALSE(buffer->get_extracted_vertex_count().has_value());
+        run_mesh();
+        EXPECT_EQ(buffer->get_extracted_vertex_count(), buffer->get_live_vertex_count());
+
+        Nexus::Hull hull(buffer);
+        const auto center_x = [&hull] { return hull.reach().first.x; };
+        EXPECT_NEAR(center_x(), 0.25F, 1e-4F);
+
+        int waits = 0;
+        const auto wait = service->wait_fenced;
+        const auto complete = service->fenced_complete;
+        service->wait_fenced = [&waits, wait, complete](const std::shared_ptr<void>& handle) {
+            waits += complete(handle) ? 0 : 1;
+            wait(handle);
+        };
+        const auto settles_at = [&](float x) {
+            for (int i = 0; i < 2000 && std::abs(center_x() - x) > 1e-4F; ++i) {
+                hull.evaluate(1U, {});
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return center_x();
+        };
+
+        buffer->set_field(plane_at(-0.25F));
+        run_mesh();
+        waits = 0;
+        hull.refit();
+        EXPECT_NEAR(settles_at(-0.25F), -0.25F, 1e-4F);
+        EXPECT_EQ(waits, 0);
+
+        hull.refit();
+        hull.evaluate(1U, {});
+        buffer->set_field(Kinesis::SpatialField { .fn = [](const glm::vec3&) { return 5.0F; } });
+        run_mesh();
+        EXPECT_EQ(buffer->get_extracted_vertex_count(), 0U);
+        for (int i = 0; i < 50; ++i) {
+            hull.evaluate(1U, {});
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        EXPECT_NEAR(center_x(), -0.25F, 1e-4F);
+
+        service->wait_fenced = wait;
     }
 
     TEST_F(ComputeMeshBufferDeviceTest, CpuFieldUsesTheCurrentIsoLevel)
