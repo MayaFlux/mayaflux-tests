@@ -5,17 +5,28 @@
 #include "../support/layer_draw_support.hpp"
 
 #include "MayaFlux/Buffers/BufferManager.hpp"
+#include "MayaFlux/Buffers/Geometry/GeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/Network/InstanceNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "MayaFlux/Buffers/Shaders/VertexFieldProcessor.hpp"
 #include "MayaFlux/Buffers/State/RaymarchBuffer.hpp"
 #include "MayaFlux/Buffers/State/RaymarchProcessor.hpp"
+#include "MayaFlux/Kinesis/Tendency/ShaderCompat.hpp"
+#include "MayaFlux/Kinesis/Tendency/DualField.hpp"
 #include "MayaFlux/Kinesis/Viewport/ViewTransform.hpp"
+#include "MayaFlux/Nexus/Expanses/Hull.hpp"
+#include "MayaFlux/Nexus/Expanses/Mantle.hpp"
 #include "MayaFlux/Nexus/Fabric.hpp"
+#include "MayaFlux/Nexus/Pheme/Survey.hpp"
+#include "MayaFlux/Nexus/Principals/Locus.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
+#include "MayaFlux/Nodes/Graphics/PathGeneratorNode.hpp"
+#include "MayaFlux/Nodes/Graphics/PointCollectionNode.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 #include "MayaFlux/Nodes/Network/MeshNetwork.hpp"
+#include "MayaFlux/Nodes/Network/Operators/GpuFieldOperator.hpp"
 #include "MayaFlux/Vruta/EventManager.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 
@@ -28,6 +39,16 @@ namespace {
     using Nexus::Agent;
     using Nexus::AttachConfig;
     using Nexus::Fabric;
+
+    namespace cloud_fields {
+
+        using namespace MayaFlux::ShaderCompat;
+
+        const auto nexus_cloud_shift = MF_FIELD(nexus_cloud_shift, [](vec3 p) -> vec3 {
+            return p * 0.0f + vec3(10.0f, 0.0f, 0.0f);
+        });
+
+    }
 
     constexpr float k_side = 0.5F;
     constexpr float k_half = 0.2F;
@@ -111,8 +132,10 @@ namespace {
             const auto view = Kinesis::look_at_perspective(
                 glm::vec3(0.0F, 0.0F, 3.0F), glm::vec3(0.0F), glm::radians(45.0F), 1.0F, 0.05F, 20.0F);
             const bool volume = GetParam() == Look::Volume;
-            buffer->get_render_processor()->set_view_transform(view, !volume,
-                volume ? Portal::Graphics::CullMode::FRONT : Portal::Graphics::CullMode::NONE);
+            if (viewed()) {
+                buffer->get_render_processor()->set_view_transform(view, !volume,
+                    volume ? Portal::Graphics::CullMode::FRONT : Portal::Graphics::CullMode::NONE);
+            }
 
             root = std::make_shared<Buffers::RootGraphicsBuffer>();
             root->initialize();
@@ -220,6 +243,33 @@ namespace {
             return { brightness(LayerDraw::k_extent / 2 - k_shift), brightness(LayerDraw::k_extent / 2 + k_shift) };
         }
 
+        /** Whether the renderer is given a view of the scene. */
+        [[nodiscard]] virtual bool viewed() const { return true; }
+
+        void expect_drawn_where_carried(const std::shared_ptr<Agent>& agent)
+        {
+            const auto [left_at_first, right_at_first] = draw();
+            ASSERT_GT(left_at_first, k_drawn);
+            ASSERT_EQ(right_at_first, 0);
+
+            Fabric fabric(scheduler, events, manager, 1.0F);
+            agent->attach(buffer, { .on_move = AttachConfig::OnMove::Carry });
+            ASSERT_TRUE(agent->position().has_value());
+            EXPECT_NEAR(agent->position()->x, -k_side, 1e-4F);
+            fabric.wire(agent).finalise();
+
+            agent->set({ .position = glm::vec3(k_side, 0.0F, 0.0F) });
+            fabric.commit();
+            const auto [left_when_moved, right_when_moved] = draw();
+            EXPECT_EQ(left_when_moved, 0);
+            EXPECT_GT(right_when_moved, k_drawn);
+
+            fabric.remove(agent->id());
+            const auto [left_at_last, right_at_last] = draw();
+            EXPECT_GT(left_at_last, k_drawn);
+            EXPECT_EQ(right_at_last, 0);
+        }
+
         std::shared_ptr<Buffers::VKBuffer> buffer;
         std::shared_ptr<Portal::Graphics::ImageTarget> target;
         std::shared_ptr<Buffers::RootGraphicsBuffer> root;
@@ -230,33 +280,177 @@ namespace {
 
     TEST_P(NexusAttachedDrawTest, IsDrawnWhereItsAgentGoesAndBackWhereItWasOnceRemoved)
     {
-        const auto [left_at_first, right_at_first] = draw();
-        ASSERT_GT(left_at_first, k_drawn);
-        ASSERT_EQ(right_at_first, 0);
+        expect_drawn_where_carried(std::make_shared<Agent>(1.0F));
+    }
 
-        Fabric fabric(scheduler, events, manager, 1.0F);
-        const auto agent = std::make_shared<Agent>(1.0F);
-        agent->attach(buffer, { .on_move = AttachConfig::OnMove::Carry });
-        ASSERT_TRUE(agent->position().has_value());
-        EXPECT_NEAR(agent->position()->x, -k_side, 1e-4F);
-        fabric.wire(agent).finalise();
+    TEST_P(NexusAttachedDrawTest, IsDrawnWhereALocusCarriesIt)
+    {
+        const auto locus = std::make_shared<Nexus::Locus>(
+            Kinesis::NavigationConfig {}, 1.0F, [](const Nexus::PerceptionContext&) { }, [](const Nexus::InfluenceContext&) { });
+        locus->set({ .position = Nexus::Quantity::unset() });
+        expect_drawn_where_carried(locus);
+    }
 
-        agent->set({ .position = glm::vec3(k_side, 0.0F, 0.0F) });
-        fabric.commit();
-        const auto [left_when_moved, right_when_moved] = draw();
-        EXPECT_EQ(left_when_moved, 0);
-        EXPECT_GT(right_when_moved, k_drawn);
+    /** A render processor given no view draws in the coordinates of the picture itself. */
+    class NexusUnviewedDrawTest : public NexusAttachedDrawTest {
+    protected:
+        [[nodiscard]] bool viewed() const override { return false; }
+    };
 
-        fabric.remove(agent->id());
-        const auto [left_at_last, right_at_last] = draw();
-        EXPECT_GT(left_at_last, k_drawn);
-        EXPECT_EQ(right_at_last, 0);
+    TEST_P(NexusUnviewedDrawTest, IsDrawnWhereItsAgentGoesAndBackWhereItWasOnceRemoved)
+    {
+        expect_drawn_where_carried(std::make_shared<Agent>(1.0F));
     }
 
     INSTANTIATE_TEST_SUITE_P(Looks, NexusAttachedDrawTest,
         ::testing::Values(Look::Mesh, Look::MilledMesh, Look::MeshNetwork, Look::MilledMeshNetwork,
             Look::Instances, Look::MilledInstances, Look::Volume),
         [](const auto& info) { return std::string(name_of(info.param)); });
+
+    INSTANTIATE_TEST_SUITE_P(Looks, NexusUnviewedDrawTest,
+        ::testing::Values(Look::Mesh, Look::MilledMesh, Look::MeshNetwork, Look::MilledMeshNetwork,
+            Look::Instances, Look::MilledInstances),
+        [](const auto& info) { return std::string(name_of(info.param)); });
+
+    // =========================================================================
+    // Hull and Mantle around points and paths a field moves
+    // =========================================================================
+
+    enum class Cloud : uint8_t {
+        Points,
+        Path
+    };
+
+    constexpr float k_shift = 10.0F;
+
+    /** A buffer on a point or path node from 0 to 4 on every axis, that a GPU field moves by k_shift along x as drawn. */
+    class NexusFieldCloudTest
+        : public VolumeGridDeviceFixture,
+          public ::testing::WithParamInterface<Cloud> {
+    protected:
+        void SetUp() override
+        {
+            VolumeGridDeviceFixture::SetUp();
+            if (IsSkipped())
+                return;
+            show(0.0F);
+            buffer = std::make_shared<Buffers::GeometryBuffer>(node());
+            service->initialize_buffer(buffer);
+            ASSERT_TRUE(buffer->is_initialized());
+            buffer->setup_processors(ProcessingToken::GRAPHICS_BACKEND);
+            renderer = std::make_shared<Buffers::RenderProcessor>(Buffers::ShaderConfig { "triangle.vert.spv" });
+            buffer->set_render_processor(renderer);
+
+            op = std::make_shared<Nodes::Network::GpuFieldOperator>(node()->get_vertex_layout().value());
+            op->bind(Kinesis::FieldTarget::POSITION, cloud_fields::nexus_cloud_shift);
+            const auto pass = std::make_shared<Buffers::VertexFieldProcessor>(op);
+            if (GetParam() == Cloud::Points) {
+                buffer->get_processing_chain()->add_postprocessor(pass, buffer);
+            } else {
+                buffer->get_processing_chain()->add_processor(pass, buffer);
+            }
+        }
+
+        void TearDown() override
+        {
+            if (buffer) {
+                const auto chain = buffer->get_processing_chain();
+                for (const auto& processor : std::vector(chain->get_processors(buffer)))
+                    chain->remove_processor_anywhere(processor, buffer);
+                if (const auto processor = chain->get_postprocessor(buffer))
+                    chain->remove_processor_anywhere(processor, buffer);
+                buffer->set_render_processor(nullptr);
+                buffer->set_default_processor(nullptr);
+                buffer->set_processing_chain(nullptr, true);
+                service->destroy_buffer(buffer);
+            }
+            buffer.reset();
+            renderer.reset();
+            op.reset();
+            VolumeGridDeviceFixture::TearDown();
+        }
+
+        [[nodiscard]] std::shared_ptr<Nodes::GpuSync::GeometryWriterNode> node() const
+        {
+            return GetParam() == Cloud::Points ? std::static_pointer_cast<Nodes::GpuSync::GeometryWriterNode>(points)
+                                               : std::static_pointer_cast<Nodes::GpuSync::GeometryWriterNode>(path);
+        }
+
+        /** Put the geometry @p up along y and hand it to the node. */
+        void show(float up)
+        {
+            const std::array corners { glm::vec3(0.0F, up, 0.0F), glm::vec3(4.0F, up, 0.0F), glm::vec3(4.0F, up + 4.0F, 4.0F) };
+            if (GetParam() == Cloud::Points) {
+                std::vector<Nodes::PointVertex> vertices;
+                for (const auto& corner : corners)
+                    vertices.push_back({ .position = corner });
+                points->set_points(vertices);
+            } else {
+                std::vector<Nodes::LineVertex> vertices;
+                for (const auto& corner : corners)
+                    vertices.push_back({ .position = corner });
+                path->set_control_points(vertices);
+            }
+            node()->compute_frame();
+        }
+
+        /** One graphics cycle: the node's records are uploaded and the field moves them. */
+        void cycle()
+        {
+            buffer->process_default();
+            buffer->get_processing_chain()->process_complete(buffer);
+        }
+
+        std::shared_ptr<Nodes::GpuSync::PointCollectionNode> points = std::make_shared<Nodes::GpuSync::PointCollectionNode>();
+        std::shared_ptr<Nodes::GpuSync::PathGeneratorNode> path = std::make_shared<Nodes::GpuSync::PathGeneratorNode>(Kinesis::InterpolationMode::LINEAR);
+        std::shared_ptr<Buffers::GeometryBuffer> buffer;
+        std::shared_ptr<Buffers::RenderProcessor> renderer;
+        std::shared_ptr<Nodes::Network::GpuFieldOperator> op;
+    };
+
+    TEST_P(NexusFieldCloudTest, AHullIsWhereTheFieldPutsThePointsAndMovesOnRefit)
+    {
+        cycle();
+        Nexus::Hull hull(buffer);
+        EXPECT_TRUE(hull.contains({ k_shift + 2.0F, 2.0F, 2.0F }));
+        EXPECT_FALSE(hull.contains({ 2.0F, 2.0F, 2.0F }));
+
+        show(20.0F);
+        cycle();
+        EXPECT_TRUE(hull.contains({ k_shift + 2.0F, 2.0F, 2.0F }));
+
+        hull.refit();
+        EXPECT_TRUE(hull.contains({ k_shift + 2.0F, 22.0F, 2.0F }));
+        EXPECT_FALSE(hull.contains({ k_shift + 2.0F, 2.0F, 2.0F }));
+    }
+
+    TEST_P(NexusFieldCloudTest, AMantleHoldsTheMovedPointsInItsBoxOnceRefitted)
+    {
+        cycle();
+        const Kinesis::AABB3D box { .min = glm::vec3(100.0F), .max = glm::vec3(108.0F) };
+        Nexus::Mantle mantle(box, buffer);
+        for (int round = 0; round < 3; ++round) {
+            show(0.0F);
+            cycle();
+            mantle.refit();
+            mantle.evaluate(0, {});
+        }
+        show(0.0F);
+        cycle();
+
+        const auto local = Nexus::read_bounds(buffer);
+        ASSERT_TRUE(local.has_value());
+        const glm::mat4 drawn = Nexus::read_placement(buffer);
+        const glm::vec3 low = glm::vec3(drawn * glm::vec4(local->min, 1.0F));
+        const glm::vec3 high = glm::vec3(drawn * glm::vec4(local->max, 1.0F));
+        for (int axis = 0; axis < 3; ++axis) {
+            EXPECT_NEAR(low[axis], 100.0F, 1e-2F) << axis;
+            EXPECT_NEAR(high[axis], 108.0F, 1e-2F) << axis;
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Clouds, NexusFieldCloudTest, ::testing::Values(Cloud::Points, Cloud::Path),
+        [](const auto& info) { return std::string(info.param == Cloud::Points ? "Points" : "Path"); });
 
 }
 }

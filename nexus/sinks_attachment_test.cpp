@@ -1565,6 +1565,36 @@ namespace {
         expect_near(rider->attachment()->config.offset, { 0.0F, -2.0F, 0.0F });
     }
 
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, ALocusStaysAtItsAnchorAndTurnsTheBodyAboutIt, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        Nexus::Fabric fabric { scheduler, events, std::make_shared<Buffers::BufferManager>(), 1.0F };
+        const auto locus = std::make_shared<Nexus::Locus>(
+            Kinesis::NavigationConfig {}, 1.0F, [](const PerceptionContext&) { }, [](const InfluenceContext&) { });
+        locus->set(Nexus::LocusControls { .timestep = 0.1 });
+        locus->set({ .position = Nexus::Quantity::unset() });
+        fabric.wire(std::shared_ptr<Nexus::Agent>(locus)).finalise();
+        locus->attach(buffer, { .index = 1U });
+
+        std::vector<glm::vec3> corners;
+        for (int step = 0; step < 4; ++step) {
+            fabric.commit();
+
+            expect_near(*locus->position(), { 4.0F, 0.0F, 0.0F });
+            expect_near(locus->nav().eye, { 4.0F, 0.0F, 0.0F });
+            expect_near(placed(buffer, { 4.0F, 0.0F, 0.0F }), { 4.0F, 0.0F, 0.0F });
+            const glm::vec3 corner = placed(buffer, { 0.0F, 0.0F, 0.0F });
+            EXPECT_NEAR(glm::distance(corner, glm::vec3(4.0F, 0.0F, 0.0F)), 4.0F, k_tolerance);
+            for (const auto& earlier : corners) {
+                EXPECT_GT(glm::distance(corner, earlier), 0.1F);
+            }
+            corners.push_back(corner);
+            locus->nav().yaw += 0.5F;
+        }
+
+        locus->detach();
+        EXPECT_EQ(Nexus::read_placement(buffer), glm::mat4(1.0F));
+    }
+
     MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, ARiderNeverPlacesTheBodyItsHolderDraws, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
     {
         glm::mat4 source { 1.0F };
