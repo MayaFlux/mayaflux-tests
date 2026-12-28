@@ -502,6 +502,64 @@ namespace {
         EXPECT_TRUE(static_cast<bool>(renderer->get_geometry_transform_source()));
     }
 
+    TEST_F(NexusMantleTest, CenterKeepsTheSizeInABoxThatIsNotACube)
+    {
+        const Mantle mantle(box({ 0.0F, 0.0F, 0.0F }, { 10.0F, 5.0F, 20.0F }), buffer, FitMode::CENTER);
+
+        expect_near(low(), { 3.0F, 0.5F, 8.0F });
+        expect_near(high(), { 7.0F, 4.5F, 12.0F });
+    }
+
+    TEST_F(NexusMantleTest, ReleasingTheEarlierOfTwoLeavesWhatTheLaterDoesAlone)
+    {
+        const auto later_box = box({ 0.0F, 20.0F, 0.0F }, { 8.0F, 28.0F, 8.0F });
+        std::optional<Mantle> alone(std::in_place, later_box, buffer);
+        const glm::mat4 expected = Nexus::read_placement(buffer);
+        alone.reset();
+
+        std::optional<Mantle> earlier(std::in_place, box({ 10.0F, 0.0F, 0.0F }, { 20.0F, 10.0F, 10.0F }), buffer);
+        std::optional<Mantle> later(std::in_place, later_box, buffer);
+        ASSERT_NE(Nexus::read_placement(buffer), expected);
+
+        earlier.reset();
+        EXPECT_EQ(Nexus::read_placement(buffer), expected);
+
+        later.reset();
+        EXPECT_FALSE(static_cast<bool>(renderer->get_geometry_transform_source()));
+    }
+
+    TEST_F(NexusMantleTest, ReleasingTheLaterOfTwoGivesTheEarlierItsPlacementBack)
+    {
+        std::optional<Mantle> earlier(std::in_place, box({ 10.0F, 0.0F, 0.0F }, { 20.0F, 10.0F, 10.0F }), buffer);
+        const glm::mat4 expected = Nexus::read_placement(buffer);
+        std::optional<Mantle> later(std::in_place, box({ 0.0F, 20.0F, 0.0F }, { 8.0F, 28.0F, 8.0F }), buffer);
+        ASSERT_NE(Nexus::read_placement(buffer), expected);
+
+        later.reset();
+        EXPECT_EQ(Nexus::read_placement(buffer), expected);
+
+        earlier.reset();
+        EXPECT_FALSE(static_cast<bool>(renderer->get_geometry_transform_source()));
+    }
+
+    TEST_F(NexusMantleTest, FitsEveryInstanceTogetherAndKeepsTheirSpacing)
+    {
+        auto network = std::make_shared<Nodes::Network::InstanceNetwork>();
+        network->add_slot("first", cube_corner_node());
+        network->add_slot("second", cube_corner_node());
+        network->get_slot(1).transform = glm::translate(glm::mat4(1.0F), { 20.0F, 0.0F, 0.0F });
+        const auto instances = std::make_shared<Buffers::InstanceNetworkBuffer>(network);
+        instances->set_render_processor(renderer);
+        {
+            const Mantle mantle(box({ 0.0F, 0.0F, 0.0F }, { 12.0F, 4.0F, 4.0F }), instances);
+
+            expect_near(placed(instances, { 24.0F, 4.0F, 4.0F }), { 12.0F, 4.0F, 4.0F });
+            expect_near(glm::vec3(Nexus::read_placement(instances, 1U)[3]), { 10.0F, 0.0F, 0.0F });
+        }
+        EXPECT_FALSE(static_cast<bool>(renderer->get_geometry_transform_source()));
+        instances->set_render_processor(nullptr);
+    }
+
     TEST_F(NexusMantleTest, ABufferThatCannotBeReadIsLeftWhereItIs)
     {
         const auto unreadable = std::make_shared<Buffers::VKBuffer>(

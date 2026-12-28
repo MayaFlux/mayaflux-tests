@@ -1248,6 +1248,22 @@ namespace {
         EXPECT_FALSE(decoder.last_error().empty());
     }
 
+    TEST_F(NexusStateTest, AStateOlderThanTheMinimumIsRefusedAndChangesNothing)
+    {
+        const auto emitter = add_emitter(source, glm::vec3(1.0F));
+        ASSERT_TRUE(encoder.encode(source, snap_base)) << encoder.last_error();
+        edit_schema(snap_base, [](nlohmann::json& json) { json["version"] = Nexus::State::k_schema_min_version - 1; });
+        emitter->set({ .position = glm::vec3(9.0F) });
+
+        EXPECT_FALSE(decoder.decode(source, snap_base));
+        EXPECT_NE(decoder.last_error().find("Unsupported schema version"), std::string::npos);
+        EXPECT_EQ(emitter->position(), glm::vec3(9.0F));
+
+        const auto result = decoder.reconstruct(target, snap_base);
+        EXPECT_EQ(result.constructed, 0);
+        EXPECT_TRUE(target.all_ids().empty());
+    }
+
     TEST_F(NexusStateTest, AnUnknownKindIsSkippedWithAWarning)
     {
         add_emitter(source);

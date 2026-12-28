@@ -19,6 +19,7 @@
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "MayaFlux/Buffers/Staging/DataWriteProcessor.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/IO/Detail/IOTransitions.hpp"
@@ -670,6 +671,33 @@ namespace {
         Nexus::add_render_sink(sinks, manager, render_config(), {}, {}, glm::vec3(1.0F));
 
         EXPECT_NO_THROW(Nexus::dispatch_render_sinks(sinks, InfluenceContext {}));
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusRenderSinkTest, VerticesReachEveryRenderSinkAndNoSinkIsHarmless, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const std::array<Kakshya::PointVertex, 2> points {};
+        const auto check = [&](auto& entity) {
+            EXPECT_NO_THROW(entity.set_vertices(std::span<const Kakshya::PointVertex>(points)));
+
+            entity.render(manager, render_config());
+            entity.render(manager, render_config());
+            ASSERT_EQ(entity.render_sinks().size(), 2U);
+            for (const auto& sink : entity.render_sinks()) {
+                ASSERT_FALSE(sink.writer->has_pending());
+            }
+
+            entity.set_vertices(std::span<const Kakshya::PointVertex>(points));
+
+            for (const auto& sink : entity.render_sinks()) {
+                EXPECT_TRUE(sink.writer->has_pending());
+            }
+            entity.release_sinks(manager);
+        };
+        Nexus::Agent agent(1.0F);
+        Nexus::Emitter emitter;
+
+        check(agent);
+        check(emitter);
     }
 
     MAYAFLUX_TEST_WITH(TEST_F, NexusRenderSinkTest, AnAgentFindsTheRendererOfItsSinkByWindow, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
