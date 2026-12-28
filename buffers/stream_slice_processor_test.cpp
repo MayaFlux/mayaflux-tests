@@ -665,6 +665,264 @@ namespace {
         EXPECT_EQ(stream->allocate_dynamic_slot(), 2U);
     }
 
+    TEST_P(StreamSliceProcessorTest, AReloadStartsOverAndKeepsReferencesToTheSlice)
+    {
+        processor->load(0, StreamSlice::from_stream(stream));
+        auto& held = processor->slice(0);
+        processor->bind(0);
+        play();
+        held.scale = 0.5;
+
+        processor->reload(0);
+        EXPECT_FALSE(held.active);
+        processor->bind(0);
+
+        EXPECT_EQ(&held, &processor->slice(0));
+        EXPECT_TRUE(held.active);
+        expect_near(play(), stream_slice_processor_ramp(0, 0, k_stream_slice_processor_block, 0.5));
+    }
+
+    TEST_P(StreamSliceProcessorTest, AReferenceToASliceOutlivesTheLoadingOfOtherSlots)
+    {
+        processor->load(0, StreamSlice::from_stream(stream));
+        auto& held = processor->slice(0);
+        processor->bind(0);
+
+        for (size_t i = 1; i < 100; ++i) {
+            processor->load(i, StreamSlice::from_stream(stream));
+        }
+        held.scale = 0.25;
+
+        EXPECT_EQ(&held, &processor->slice(0));
+        expect_near(play(), stream_slice_processor_ramp(0, 0, k_stream_slice_processor_block, 0.25));
+    }
+
+    TEST_P(StreamSliceProcessorTest, AReloadTakesUpAnotherStreamAndLetsTheFirstGo)
+    {
+        const auto other = make_stream(GetParam());
+        processor->load(0, StreamSlice::from_frame_range(stream, 8, 15));
+        processor->bind(0);
+        play();
+
+        processor->slice(0).stream = other;
+        processor->reload(0);
+        processor->bind(0);
+
+        expect_near(play(), stream_slice_processor_ramp(0, 8, k_stream_slice_processor_block));
+        EXPECT_EQ(stream->allocate_dynamic_slot(), 0U);
+        EXPECT_EQ(other->allocate_dynamic_slot(), 1U);
+    }
+
+    TEST_P(StreamSliceProcessorTest, AReloadCutsAReadingStillFading)
+    {
+        processor->set_release(8);
+        processor->load(0, StreamSlice::from_stream(stream).with_looping(true));
+        processor->bind(0);
+        play();
+        processor->start(stream_slice_processor_region(stream, 8, 15));
+        play();
+
+        processor->reload(0);
+        processor->bind(0);
+
+        expect_near(play(), stream_slice_processor_ramp(0, 8, k_stream_slice_processor_block));
+    }
+
+    TEST_P(StreamSliceProcessorTest, ReloadingOverAndOverHoldsOneStreamSlot)
+    {
+        processor->load(0, StreamSlice::from_stream(stream));
+
+        for (int i = 0; i < 50; ++i) {
+            processor->reload(0);
+            processor->bind(0);
+            play();
+            const uint32_t next = stream->allocate_dynamic_slot();
+            EXPECT_EQ(next, 1U) << i;
+            stream->release_dynamic_slot(next);
+        }
+    }
+
+    TEST_P(StreamSliceProcessorTest, ReloadingASlotWithNothingInItDoesNothing)
+    {
+        processor->reload(0);
+        EXPECT_EQ(processor->slot_count(), 0U);
+
+        processor->load(2, StreamSlice::from_stream(stream));
+        processor->reload(0);
+        processor->bind(0);
+
+        EXPECT_FALSE(processor->any_active());
+        EXPECT_EQ(play(), std::vector<double>(k_stream_slice_processor_block, 0.0));
+    }
+
+    TEST_P(StreamSliceProcessorTest, AnEndingVoiceMayBeReplayedAndOthersLoadedFromItsCallback)
+    {
+        processor->load(0, StreamSlice::from_frame_range(stream, 0, 3));
+        processor->load(1, StreamSlice::from_stream(stream).with_looping(true));
+        int ended = 0;
+        processor->set_on_end([&](size_t index) {
+            ++ended;
+            processor->reload(index);
+            processor->bind(index);
+            for (size_t i = 2; i < 40; ++i) {
+                processor->load(i, StreamSlice::from_stream(stream));
+            }
+        });
+        processor->bind(0);
+        processor->bind(1);
+
+        expect_near(play(), sum(stream_slice_processor_ramp(0, 0, k_stream_slice_processor_block), stream_slice_processor_ramp(0, 0, k_stream_slice_processor_block)));
+        expect_near(play(), sum(stream_slice_processor_ramp(0, 0, k_stream_slice_processor_block), stream_slice_processor_ramp(0, 4, k_stream_slice_processor_block)));
+
+        EXPECT_EQ(ended, 2);
+        EXPECT_EQ(processor->slot_count(), 40U);
+    }
+
+    TEST_P(StreamSliceProcessorTest, AProcessorThatGoesAwayLetsItsStreamSlotsGo)
+    {
+        processor->set_release(4);
+        processor->load(0, StreamSlice::from_stream(stream));
+
+        processor.reset();
+
+        EXPECT_EQ(stream->allocate_dynamic_slot(), 0U);
+        EXPECT_EQ(stream->allocate_dynamic_slot(), 1U);
+        EXPECT_EQ(stream->allocate_dynamic_slot(), 2U);
+    }
+
+    TEST_P(StreamSliceProcessorTest, AnotherProcessorLoadingFromTheStreamLeavesAPlayingVoiceAlone)
+    {
+        const auto second_buffer = make_buffer(0);
+        StreamSliceProcessor other;
+        other.on_attach(second_buffer);
+        processor->load(0, StreamSlice::from_stream(stream));
+        processor->bind(0);
+
+        for (uint64_t first = 0; first < k_frames; first += k_stream_slice_processor_block) {
+            for (size_t i = 0; i < 20; ++i) {
+                other.load(first * 20 + i, StreamSlice::from_stream(stream));
+            }
+            expect_near(play(), stream_slice_processor_ramp(0, first, k_stream_slice_processor_block));
+        }
+    }
+
+    /**
+     * @brief Eight looping voices of a constant stream, processed without pause on a thread.
+     *
+     * Every voice adds 1.0 or nothing, and voice 0 is left alone, so each sample of a block is a
+     * whole number from 1 up to the voices there are.
+     */
+    class StreamSliceLiveTest : public ::testing::Test {
+    protected:
+        static constexpr uint32_t k_live_block = 512;
+        static constexpr size_t k_voices = 8;
+
+        void SetUp() override
+        {
+            stream = std::make_shared<DynamicSoundStream>(48000, 2);
+            stream->get_structure().organization = OrganizationStrategy::PLANAR;
+            const std::vector<double> ones(static_cast<size_t>(k_live_block) * 32, 1.0);
+            stream->write_frames(std::vector<std::span<const double>> { ones, ones }, 0);
+            attach(processor, buffer);
+            for (size_t i = 0; i < k_voices; ++i) {
+                processor.load(i, looping());
+                processor.bind(i);
+            }
+        }
+
+        static void attach(StreamSliceProcessor& to, std::shared_ptr<AudioBuffer>& on)
+        {
+            on = std::make_shared<AudioBuffer>(0, k_live_block);
+            on->resize(k_live_block);
+            to.on_attach(on);
+        }
+
+        [[nodiscard]] StreamSlice looping() const
+        {
+            auto slice = StreamSlice::from_stream(stream);
+            slice.looping = true;
+            return slice;
+        }
+
+        /** Make @p changes changes, with blocks processed between and during them. */
+        void run(size_t changes, const std::function<void(size_t)>& change)
+        {
+            std::atomic<bool> stop { false };
+            std::atomic<size_t> blocks { 0 };
+            std::atomic<size_t> wrong { 0 };
+            {
+                std::jthread sound([&] {
+                    while (!stop.load()) {
+                        processor.processing_function(buffer);
+                        const auto most = static_cast<double>(processor.slot_count());
+                        for (const double value : buffer->get_data()) {
+                            if (value < 1.0 || value > most || value != std::floor(value)) {
+                                wrong.fetch_add(1);
+                                break;
+                            }
+                        }
+                        blocks.fetch_add(1);
+                    }
+                });
+                for (size_t i = 0; i < changes; ++i) {
+                    change(i);
+                    if (i % 8 == 0) {
+                        const size_t seen = blocks.load();
+                        while (blocks.load() == seen) {
+                            std::this_thread::yield();
+                        }
+                    }
+                }
+                stop.store(true);
+            }
+            EXPECT_EQ(wrong.load(), 0U);
+            EXPECT_GE(blocks.load(), changes / 8);
+        }
+
+        std::shared_ptr<DynamicSoundStream> stream;
+        std::shared_ptr<AudioBuffer> buffer;
+        StreamSliceProcessor processor;
+    };
+
+    TEST_F(StreamSliceLiveTest, VoicesAreAddedWhileTheOthersSound)
+    {
+        run(400, [this](size_t i) {
+            processor.load(k_voices + i, looping());
+            if (i % 10 == 0) {
+                processor.bind(k_voices + i);
+            }
+        });
+        EXPECT_EQ(processor.slot_count(), k_voices + 400);
+    }
+
+    TEST_F(StreamSliceLiveTest, VoicesAreReplayedWhileTheySound)
+    {
+        run(4000, [this](size_t i) {
+            const size_t voice = 1 + i % (k_voices - 1);
+            processor.reload(voice);
+            processor.bind(voice);
+        });
+        EXPECT_EQ(processor.slot_count(), k_voices);
+    }
+
+    TEST_F(StreamSliceLiveTest, VoicesAreGivenNewSlicesWhileTheySound)
+    {
+        run(4000, [this](size_t i) {
+            const size_t voice = 1 + i % (k_voices - 1);
+            processor.load(voice, looping());
+            processor.bind(voice);
+        });
+    }
+
+    TEST_F(StreamSliceLiveTest, AnotherProcessorLoadsFromTheSameStream)
+    {
+        StreamSliceProcessor other;
+        std::shared_ptr<AudioBuffer> other_buffer;
+        attach(other, other_buffer);
+
+        run(1500, [&](size_t i) { other.load(i, looping()); });
+    }
+
     TEST_P(StreamSliceProcessorTest, NullBuffersAreIgnored)
     {
         EXPECT_NO_THROW(processor->processing_function(nullptr));

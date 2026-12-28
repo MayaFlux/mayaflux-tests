@@ -270,6 +270,74 @@ namespace {
         EXPECT_EQ(rig.blocks[1], sampling_pipeline_ramp_blocks(1, 1, block));
     }
 
+    TEST_F(SamplingPipelineTest, ReplayingOneVoiceLeavesTheOthersWhereTheyAre)
+    {
+        auto& rig = make_rig();
+        rig.sampler->play(0, rig.sampler->slice_from_stream());
+        rig.sampler->play(1, rig.sampler->slice_from_stream());
+        tick();
+
+        rig.sampler->play(1);
+        tick();
+
+        ASSERT_EQ(rig.blocks.size(), 2U);
+        EXPECT_EQ(rig.blocks[1], sum(sampling_pipeline_ramp_blocks(1, 1, block), sampling_pipeline_ramp_blocks(0, 1, block)));
+    }
+
+    TEST_F(SamplingPipelineTest, SamplersOnOneStreamPlayAndReplayApart)
+    {
+        auto& first = make_rig();
+        auto& second = make_rig();
+        first.sampler->play(0, first.sampler->slice_from_stream());
+        second.sampler->play(0, second.sampler->slice_from_stream());
+        tick();
+
+        second.sampler->play(0);
+        second.sampler->load(1, second.sampler->slice_from_stream());
+        tick();
+
+        ASSERT_EQ(first.blocks.size(), 2U);
+        ASSERT_EQ(second.blocks.size(), 2U);
+        EXPECT_EQ(first.blocks[1], sampling_pipeline_ramp_blocks(1, 1, block));
+        EXPECT_EQ(second.blocks[1], sampling_pipeline_ramp_blocks(0, 1, block));
+    }
+
+    TEST_F(SamplingPipelineTest, PlayTakesUpAStreamSetThroughTheSlice)
+    {
+        auto& rig = make_rig();
+        const auto louder = std::make_shared<DynamicSoundStream>(k_sampling_pipeline_rate, 1);
+        louder->get_structure().organization = OrganizationStrategy::PLANAR;
+        const auto values = scaled(sampling_pipeline_ramp_blocks(0, k_stream_blocks, block), 3.0);
+        louder->write_frames(std::vector<std::span<const double>> { values }, 0);
+        rig.sampler->play(0, rig.sampler->slice_from_stream());
+        tick(2);
+
+        rig.sampler->slice(0).stream = louder;
+        rig.sampler->play(0);
+        tick();
+
+        ASSERT_EQ(rig.blocks.size(), 3U);
+        EXPECT_EQ(rig.blocks[2], scaled(sampling_pipeline_ramp_blocks(0, 1, block), 3.0));
+    }
+
+    TEST_F(SamplingPipelineTest, ASliceReferenceSteersTheVoiceThroughEveryReplay)
+    {
+        auto& rig = make_rig();
+        rig.sampler->build();
+        auto& held = rig.sampler->load(0, rig.sampler->slice_from_stream());
+
+        rig.sampler->play(0);
+        tick();
+        held.scale = 0.5;
+        rig.sampler->play_continuous(0);
+        tick();
+
+        ASSERT_EQ(rig.blocks.size(), 2U);
+        EXPECT_EQ(rig.blocks[1], scaled(sampling_pipeline_ramp_blocks(0, 1, block), 0.5));
+        EXPECT_TRUE(held.looping);
+        EXPECT_TRUE(held.active);
+    }
+
     TEST_F(SamplingPipelineTest, ARangeSlicePlaysOnlyItsFrames)
     {
         auto& rig = make_rig();
