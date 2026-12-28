@@ -3,6 +3,8 @@
 
 #include "io_manager_fixture.hpp"
 
+#include "../support/frame_scheduler.hpp"
+
 #include "MayaFlux/IO/Composite/CompositeReader.hpp"
 #include "MayaFlux/IO/Composite/CompositeWriter.hpp"
 #include "MayaFlux/Kakshya/NDData/TensorInsertion.hpp"
@@ -19,7 +21,47 @@ namespace {
     class IOManagerTensorTest : public IOManagerFixture { };
     class IOManagerModelTest : public IOManagerFixture { };
     class IOManagerVolumeTest : public IOManagerFixture { };
-    class IOManagerSpatialTest : public IOManagerFixture { };
+    class IOManagerSpatialTest : public IOManagerFixture {
+    protected:
+        static std::vector<IO::SpatialCaptureSource> dots(const std::string& stream)
+        {
+            std::vector<IO::SpatialCaptureSource> sources(1);
+            sources[0].stream_name = stream;
+            sources[0].capture_frame = [](IO::SpatialCache& cache, const std::string& name) {
+                const std::vector<glm::vec3> positions(3, glm::vec3(0.5F));
+                return cache.write(name, { .topology = Portal::Graphics::PrimitiveTopology::POINT_LIST, .positions = positions });
+            };
+            return sources;
+        }
+
+        void SetUp() override
+        {
+            IOManagerFixture::SetUp();
+            scheduler = frames.scheduler;
+            rebuild();
+        }
+
+        void run_frames(int count)
+        {
+            frames.tick(static_cast<uint64_t>(count));
+        }
+
+        void expect_spacing(const std::string& file, const std::string& stream, double seconds)
+        {
+            const auto opened = manager->open_spatial(path_of(file), stream);
+            ASSERT_NE(opened, nullptr) << file << " " << stream;
+            ASSERT_GE(opened->count(), 3U) << file << " " << stream;
+            EXPECT_NEAR(*opened->time_sampling().time(0), 0.0, 1e-12) << stream;
+            EXPECT_NEAR(*opened->time_sampling().time(2), 2.0 * seconds, 1e-9) << stream;
+        }
+
+        [[nodiscard]] double frame_seconds() const
+        {
+            return 1.0 / scheduler->get_rate(Vruta::ProcessingToken::FRAME_ACCURATE);
+        }
+
+        FrameScheduler frames;
+    };
 
     constexpr const char* k_csv = "name,value\nalpha,1\nbeta,2\ngamma,3\n";
     constexpr const char* k_obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
@@ -719,6 +761,94 @@ TEST_F(IOManagerSpatialTest, TwoCapturesOfOnePathShareTheArchiveAndGetDistinctId
     manager->stop_spatial_capture(second);
     EXPECT_TRUE(manager->get_spatial_capture_ids().empty());
     EXPECT_TRUE(exists("out.abc"));
+}
+
+TEST_F(IOManagerSpatialTest, ACaptureIsTimedAtTheSpacingItWasTaken)
+{
+    const auto every = manager->capture_spatial(path_of("every.abc"), dots("swarm"));
+    const auto fifth = manager->capture_spatial(path_of("fifth.abc"), dots("swarm"), 0, 5);
+    ASSERT_NE(every, 0U);
+    ASSERT_NE(fifth, 0U);
+
+    run_frames(20);
+    manager->stop_spatial_capture(every);
+    manager->stop_spatial_capture(fifth);
+
+    expect_spacing("every.abc", "swarm", frame_seconds());
+    expect_spacing("fifth.abc", "swarm", 5.0 * frame_seconds());
+}
+
+TEST_F(IOManagerSpatialTest, TimesGivenToACaptureAreTheOnesWritten)
+{
+    const auto id = manager->capture_spatial(path_of("seconds.abc"), dots("swarm"), 0, 2,
+        { .times = Kinesis::TimeSampling::uniform(1.0) });
+    ASSERT_NE(id, 0U);
+
+    run_frames(20);
+    manager->stop_spatial_capture(id);
+
+    expect_spacing("seconds.abc", "swarm", 1.0);
+}
+
+TEST_F(IOManagerSpatialTest, CapturesSharingAnArchiveKeepTheirOwnSpacing)
+{
+    const auto first = manager->capture_spatial(path_of("shared.abc"), dots("every"));
+    ASSERT_NE(first, 0U);
+    run_frames(4);
+    const auto second = manager->capture_spatial(path_of("shared.abc"), dots("third"), 0, 3);
+    ASSERT_NE(second, 0U);
+    run_frames(20);
+    manager->stop_spatial_capture(first);
+    manager->stop_spatial_capture(second);
+
+    expect_spacing("shared.abc", "every", frame_seconds());
+    expect_spacing("shared.abc", "third", 3.0 * frame_seconds());
+}
+
+TEST_F(IOManagerSpatialTest, ACaptureEndsWhenItsTimesDoAndKeepsWhatItWrote)
+{
+    const auto id = manager->capture_spatial(path_of("ends.abc"), dots("swarm"), 0, 1,
+        { .times = Kinesis::TimeSampling::acyclic({ 0.0, 0.1, 0.4 }) });
+    ASSERT_NE(id, 0U);
+
+    run_frames(12);
+    manager->stop_spatial_capture(id);
+
+    const auto opened = manager->open_spatial(path_of("ends.abc"));
+    ASSERT_NE(opened, nullptr);
+    ASSERT_EQ(opened->count(), 3U);
+    EXPECT_DOUBLE_EQ(*opened->time_sampling().time(2), 0.4);
+}
+
+TEST_F(IOManagerSpatialTest, AnArchiveOpensOnlyOnceItsLastCaptureStops)
+{
+    const auto first = manager->capture_spatial(path_of("busy.abc"), dots("a"));
+    const auto second = manager->capture_spatial(path_of("busy.abc"), dots("b"));
+    run_frames(4);
+
+    EXPECT_EQ(manager->open_spatial(path_of("busy.abc"), "a"), nullptr);
+    manager->stop_spatial_capture(first);
+    EXPECT_EQ(manager->open_spatial(path_of("busy.abc"), "a"), nullptr);
+    manager->stop_spatial_capture(second);
+
+    EXPECT_NE(manager->open_spatial(path_of("busy.abc"), "a"), nullptr);
+    EXPECT_NE(manager->open_spatial(path_of("busy.abc"), "b"), nullptr);
+}
+
+TEST_F(IOManagerSpatialTest, OpeningTakesTimesOfYourOwnAndRefusesWhatIsNotThere)
+{
+    const auto id = manager->capture_spatial(path_of("own.abc"), dots("swarm"), 3);
+    run_frames(8);
+    manager->stop_spatial_capture(id);
+
+    const auto times = *Kinesis::TimeSampling::uniform(0.5, 1.0);
+    const auto opened = manager->open_spatial(path_of("own.abc"), {}, times);
+    ASSERT_NE(opened, nullptr);
+    EXPECT_EQ(opened->time_sampling(), times);
+
+    EXPECT_EQ(manager->open_spatial(path_of("own.abc"), "missing"), nullptr);
+    EXPECT_EQ(manager->open_spatial(path_of("absent.abc")), nullptr);
+    EXPECT_EQ(manager->open_spatial(path_of("own.abc"), {}, Kinesis::TimeSampling::acyclic({ 0.0 })), nullptr);
 }
 
 TEST_F(IOManagerSpatialTest, AReopenedPathAfterTheLastStopOpensAFreshArchive)

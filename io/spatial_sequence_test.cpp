@@ -13,6 +13,7 @@
 #endif
 
 #include <Alembic/Abc/All.h>
+#include <Alembic/AbcCoreOgawa/All.h>
 #include <Alembic/AbcGeom/All.h>
 #if __has_include(<Alembic/AbcCoreHDF5/All.h>)
 #include <Alembic/AbcCoreHDF5/All.h>
@@ -211,6 +212,165 @@ namespace {
             EXPECT_DOUBLE_EQ(*frames->time_sampling().time(i), static_cast<double>(i)) << i;
         }
         EXPECT_EQ(frames->time_sampling().floor_index(1.5, frames->count()), std::optional<size_t> { 1 });
+    }
+
+    TEST_F(SpatialSequenceTest, TimesSetForAStreamReachItsPositionsAndEveryAttribute)
+    {
+        const std::vector<Kinesis::TimeSampling> shapes {
+            *Kinesis::TimeSampling::uniform(0.25, 2.0),
+            *Kinesis::TimeSampling::uniform_rate({ 30000, 1001 }, 10),
+            *Kinesis::TimeSampling::cyclic({ 0.0, 0.1 }, 1.0),
+            *Kinesis::TimeSampling::acyclic({ -1.0, 0.5, 0.75, 9.0 })
+        };
+
+        for (size_t shape = 0; shape < shapes.size(); ++shape) {
+            const auto& times = shapes[shape];
+            const auto path = path_in_cwd("timed_" + std::to_string(shape) + ".abc");
+            ASSERT_TRUE(write_all(path, [&times](IO::SpatialCache& cache) {
+                bool ok = cache.set_times("points", times) && cache.set_times("lines", times);
+                for (size_t s = 0; s < 4; ++s) {
+                    auto points = cloud(3 + s);
+                    points.attributes.push_back(spatial_sequence_attribute<glm::vec4>("tangent", Scope::Varying,
+                        std::vector<glm::vec4>(3 + s, glm::vec4(1.0F))));
+                    ok = ok && cache.write("points", points.view());
+                    ok = ok && cache.write("lines", spatial_sequence_strips({ 2, 3 }).view());
+                }
+                return ok;
+            }));
+
+            for (const auto* stream : { "points", "lines" }) {
+                const auto frames = IO::SpatialFileFrames::create(path, stream);
+                ASSERT_NE(frames, nullptr) << stream << " shape " << shape;
+                ASSERT_EQ(frames->count(), 4U);
+                for (size_t i = 0; i < 4; ++i) {
+                    EXPECT_NEAR(*frames->time_sampling().time(i), *times.time(i), 1e-9) << stream << " shape " << shape << " sample " << i;
+                }
+            }
+
+            Alembic::Abc::IArchive archive(Alembic::AbcCoreOgawa::ReadArchive(), path);
+            Alembic::AbcGeom::IPoints points(archive.getTop(), "points");
+            auto attributes = points.getSchema().getArbGeomParams();
+            const Alembic::AbcGeom::IFloatGeomParam mass(attributes, "mass");
+            const Alembic::AbcGeom::IFloatGeomParam tangent(attributes, "tangent");
+            const auto velocities = points.getSchema().getVelocitiesProperty();
+            ASSERT_EQ(mass.getNumSamples(), 4U);
+            ASSERT_EQ(tangent.getNumSamples(), 4U);
+            ASSERT_EQ(velocities.getNumSamples(), 4U);
+            for (size_t i = 0; i < 4; ++i) {
+                const auto index = static_cast<Alembic::Abc::index_t>(i);
+                EXPECT_NEAR(mass.getTimeSampling()->getSampleTime(index), *times.time(i), 1e-9) << "mass, shape " << shape << " sample " << i;
+                EXPECT_NEAR(tangent.getTimeSampling()->getSampleTime(index), *times.time(i), 1e-9) << "tangent, shape " << shape << " sample " << i;
+                EXPECT_NEAR(velocities.getTimeSampling()->getSampleTime(index), *times.time(i), 1e-9) << "velocities, shape " << shape << " sample " << i;
+            }
+        }
+    }
+
+    TEST_F(SpatialSequenceTest, TimesOfOneStreamLeaveTheOthersASecondApart)
+    {
+        const auto path = path_in_cwd("mixed.abc");
+        ASSERT_TRUE(write_all(path, [](IO::SpatialCache& cache) {
+            bool ok = cache.set_times("fast", *Kinesis::TimeSampling::uniform(0.1));
+            for (size_t s = 0; s < 3; ++s) {
+                ok = ok && cache.write("fast", cloud(3).view()) && cache.write("plain", cloud(3).view());
+            }
+            return ok;
+        }));
+
+        const auto fast = IO::SpatialFileFrames::create(path, "fast");
+        const auto plain = IO::SpatialFileFrames::create(path, "plain");
+
+        ASSERT_NE(fast, nullptr);
+        ASSERT_NE(plain, nullptr);
+        EXPECT_DOUBLE_EQ(*fast->time_sampling().time(2), 0.2);
+        EXPECT_DOUBLE_EQ(*plain->time_sampling().time(2), 2.0);
+    }
+
+    TEST_F(SpatialSequenceTest, TimesAfterTheFirstSampleAreRefusedAndChangeNothing)
+    {
+        const auto path = path_in_cwd("late.abc");
+        ASSERT_TRUE(write_all(path, [](IO::SpatialCache& cache) {
+            bool ok = cache.write("swarm", cloud(3).view());
+            EXPECT_FALSE(cache.set_times("swarm", *Kinesis::TimeSampling::uniform(0.1)));
+            EXPECT_FALSE(cache.get_last_error().empty());
+            EXPECT_FALSE(cache.times("swarm").has_value());
+            return ok && cache.write("swarm", cloud(3).view());
+        }));
+
+        const auto frames = IO::SpatialFileFrames::create(path);
+        ASSERT_NE(frames, nullptr);
+        EXPECT_DOUBLE_EQ(*frames->time_sampling().time(1), 1.0);
+    }
+
+    TEST_F(SpatialSequenceTest, ASamplePastTheEndOfItsTimesIsRefusedAndTheRestSurvive)
+    {
+        const auto path = path_in_cwd("short.abc");
+        ASSERT_TRUE(write_all(path, [](IO::SpatialCache& cache) {
+            bool ok = cache.set_times("swarm", *Kinesis::TimeSampling::acyclic({ 0.0, 0.5 }));
+            ok = ok && cache.write("swarm", cloud(3).view()) && cache.write("swarm", cloud(4).view());
+            const LogCapture log;
+            EXPECT_FALSE(cache.write("swarm", cloud(5).view()));
+            return ok;
+        }));
+
+        const auto frames = IO::SpatialFileFrames::create(path);
+        ASSERT_NE(frames, nullptr);
+        EXPECT_EQ(frames->count(), 2U);
+        EXPECT_DOUBLE_EQ(*frames->time_sampling().time(1), 0.5);
+        ASSERT_NE(frames->read(1), nullptr);
+    }
+
+    TEST_F(SpatialSequenceTest, TimesDoNotCarryOverToTheNextArchiveOfACache)
+    {
+        const auto first = path_in_cwd("first.abc");
+        const auto second = path_in_cwd("second.abc");
+        IO::SpatialCache cache;
+        ASSERT_TRUE(cache.open(first));
+        ASSERT_TRUE(cache.set_times("swarm", *Kinesis::TimeSampling::uniform(0.1)));
+        ASSERT_TRUE(cache.write("swarm", cloud(3).view()));
+        cache.close();
+        ASSERT_TRUE(cache.open(second));
+        ASSERT_TRUE(cache.write("swarm", cloud(3).view()));
+        ASSERT_TRUE(cache.write("swarm", cloud(3).view()));
+        cache.close();
+
+        const auto frames = IO::SpatialFileFrames::create(second);
+        ASSERT_NE(frames, nullptr);
+        EXPECT_DOUBLE_EQ(*frames->time_sampling().time(1), 1.0);
+    }
+
+    TEST_F(SpatialSequenceTest, GivenTimesReplaceTheFilesAndLeaveTheFramesAlone)
+    {
+        const auto path = write_growing_cloud("swarm.abc");
+        const auto times = *Kinesis::TimeSampling::uniform(1.0 / 30.0, 4.0);
+
+        const auto frames = IO::SpatialFileFrames::create(path, {}, times);
+        const auto container = IO::open_spatial_sequence(path, {}, times);
+        const auto as_recorded = IO::SpatialFileFrames::create(path);
+
+        ASSERT_NE(frames, nullptr);
+        ASSERT_NE(container, nullptr);
+        ASSERT_NE(as_recorded, nullptr);
+        EXPECT_EQ(frames->time_sampling(), times);
+        EXPECT_EQ(frames->count(), k_sizes.size());
+        for (size_t i = 0; i < k_sizes.size(); ++i) {
+            const auto frame = frames->read(i);
+            ASSERT_NE(frame, nullptr) << i;
+            EXPECT_EQ(sequence_positions_of(*frame), spatial_sequence_points(k_sizes[i], static_cast<float>(i))) << i;
+        }
+        EXPECT_DOUBLE_EQ(*as_recorded->time_sampling().time(2), 2.0);
+    }
+
+    TEST_F(SpatialSequenceTest, GivenTimesMustReachTheLastSample)
+    {
+        const auto path = write_growing_cloud("swarm.abc");
+
+        {
+            const LogCapture log;
+            EXPECT_EQ(IO::SpatialFileFrames::create(path, {}, Kinesis::TimeSampling::acyclic({ 0.0, 0.5 })), nullptr);
+            EXPECT_EQ(IO::open_spatial_sequence(path, {}, Kinesis::TimeSampling::acyclic({ 0.0, 0.5 })), nullptr);
+        }
+        EXPECT_NE(IO::SpatialFileFrames::create(path, {}, Kinesis::TimeSampling::acyclic({ 0.0, 0.5, 0.6 })), nullptr);
+        EXPECT_NE(IO::SpatialFileFrames::create(path, {}, Kinesis::TimeSampling::acyclic({ 0.0, 0.5, 0.6, 8.0 })), nullptr);
     }
 
     TEST_F(SpatialSequenceTest, ACurvesStreamKeepsItsCountsAndHasNoIds)

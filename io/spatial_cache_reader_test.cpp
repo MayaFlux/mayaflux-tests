@@ -8,7 +8,9 @@
 #include "MayaFlux/IO/Spatial/SpatialExport.hpp"
 #include "MayaFlux/IO/Spatial/SpatialReader.hpp"
 #include "MayaFlux/IO/Spatial/SpatialTransfer.hpp"
+#include "MayaFlux/Buffers/Network/NetworkGeometryBuffer.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Nodes/Network/ParticleNetwork.hpp"
 #include "MayaFlux/Nodes/Network/Operators/PathOperator.hpp"
 #include "MayaFlux/Nodes/Network/Operators/PhysicsOperator.hpp"
 #include "MayaFlux/Nodes/Network/Operators/TopologyOperator.hpp"
@@ -910,6 +912,33 @@ namespace {
         LogCapture::clear();
         EXPECT_FALSE(IO::write_operator_sample(cache, "empty", &empty));
         EXPECT_TRUE(LogCapture::contains("zero vertices"));
+    }
+
+    TEST_F(SpatialFileTest, EveryStreamOfANetworkTakesTheTimesOfItsSource)
+    {
+        auto particles = std::make_shared<Nodes::Network::ParticleNetwork>(
+            1, glm::vec3(-1.0F), glm::vec3(1.0F), Kinesis::SpatialDistribution::RANDOM_VOLUME);
+        particles->create_operator<Nodes::Network::PhysicsOperator>()->initialize(scatter(4, 0.0F));
+        particles->get_operator_chain()->emplace<Nodes::Network::PathOperator>()->initialize(zigzag(6, 0.0F));
+        const auto buffer = std::make_shared<Buffers::NetworkGeometryBuffer>(particles);
+
+        const auto path = path_in_cwd("network.abc");
+        IO::SpatialCache cache;
+        ASSERT_TRUE(cache.open(path));
+        ASSERT_TRUE(cache.set_times("net", *Kinesis::TimeSampling::uniform(0.25)));
+        ASSERT_TRUE(cache.set_times("net_Path", *Kinesis::TimeSampling::uniform(0.5)));
+        for (int i = 0; i < 3; ++i) {
+            ASSERT_TRUE(IO::write_network_geometry_buffer_sample(cache, "net", buffer)) << i;
+        }
+        cache.close();
+
+        IO::SpatialReader reader;
+        ASSERT_TRUE(reader.open(path));
+        ASSERT_EQ(reader.get_stream_names().size(), 2U);
+        ASSERT_TRUE(reader.sample_time("net_Physics", 2).has_value());
+        ASSERT_TRUE(reader.sample_time("net_Path", 2).has_value());
+        EXPECT_DOUBLE_EQ(*reader.sample_time("net_Physics", 2), 0.5);
+        EXPECT_DOUBLE_EQ(*reader.sample_time("net_Path", 2), 1.0);
     }
 
     TEST_F(SpatialFileTest, SnapshotOfAnOperatorSourceRoundTripsThroughTheCache)
