@@ -709,6 +709,47 @@ namespace {
         expect_near(attachment.anchor, { 0.0F, 3.0F, 0.0F });
     }
 
+    TEST(NexusSurveySlotTest, AnAttachmentStandsWhereItsSlotDrawsAndFollowsIt)
+    {
+        const auto buffer = two_slot_mesh_buffer();
+        const auto network = buffer->get_network();
+        auto attachment = Nexus::make_attachment(buffer, Nexus::AttachConfig { .slot = 1U }, std::nullopt);
+        expect_near(attachment.applied, { 10.0F, 3.0F, 0.0F });
+
+        network->get_slot(1).local_transform = glm::translate(glm::mat4(1.0F), { 0.0F, 0.0F, 7.0F });
+        network->process_batch(1);
+        std::optional<glm::vec3> position = attachment.applied;
+        Nexus::follow_attachment(attachment, position, std::nullopt);
+
+        expect_near(*position, { 0.0F, 3.0F, 7.0F });
+        expect_near(attachment.config.offset, { 0.0F, 0.0F, 0.0F });
+    }
+
+    TEST(NexusSurveySlotTest, AnAttachmentWithoutASlotCountsTheSlotTransformsOnce)
+    {
+        const auto buffer = two_slot_mesh_buffer();
+
+        const auto attachment = Nexus::make_attachment(buffer, {}, std::nullopt);
+
+        expect_near(attachment.applied, { 5.0F, 1.5F, 0.0F });
+    }
+
+    TEST_F(NexusSurveyInstanceBufferTest, AnAttachmentFollowsTheInstanceItNamesAndNoOther)
+    {
+        add(glm::mat4(1.0F));
+        add(glm::translate(glm::mat4(1.0F), { -10.0F, 5.0F, 0.0F }));
+        const auto instances = buffer();
+        auto attachment = Nexus::make_attachment(instances, Nexus::AttachConfig { .index = 2U, .slot = 1U }, std::nullopt);
+        expect_near(attachment.applied, { -9.8F, 5.2F, 0.0F });
+
+        network->get_slot(0).transform = glm::translate(glm::mat4(1.0F), { 50.0F, 0.0F, 0.0F });
+        network->get_slot(1).transform = glm::scale(glm::mat4(1.0F), glm::vec3(10.0F));
+        std::optional<glm::vec3> position = attachment.applied;
+        Nexus::follow_attachment(attachment, position, std::nullopt);
+
+        expect_near(*position, { 2.0F, 2.0F, 0.0F });
+    }
+
     TEST(NexusSurveyDeformedTest, ASkinnedMeshBufferAnchorsUnderItsPalette)
     {
         const auto buffer = std::make_shared<Buffers::MeshBuffer>(triangle_mesh());

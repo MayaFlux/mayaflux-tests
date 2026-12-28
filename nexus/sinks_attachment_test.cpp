@@ -43,6 +43,7 @@
 #include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 #include "MayaFlux/Transitive/IO/JSONSerializer.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 #include "MayaFlux/Vruta/EventManager.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 
@@ -858,6 +859,20 @@ namespace {
             return Nexus::make_attachment(buffer, config, std::nullopt);
         }
 
+        /** @brief Follow, then place the buffer for where that left the Agent, as one firing does. */
+        static void fire(Nexus::Attachment& attachment, std::optional<glm::vec3>& position)
+        {
+            Nexus::follow_attachment(attachment, position, std::nullopt);
+            InfluenceContext ctx;
+            ctx.position = *position;
+            Nexus::apply_attachment(attachment, ctx);
+        }
+
+        [[nodiscard]] static glm::mat4 moved(const glm::vec3& by)
+        {
+            return glm::translate(glm::mat4(1.0F), by);
+        }
+
         std::shared_ptr<Vruta::TaskScheduler> scheduler = std::make_shared<Vruta::TaskScheduler>(48000);
         std::shared_ptr<Vruta::EventManager> events = std::make_shared<Vruta::EventManager>();
         std::shared_ptr<Buffers::MeshBuffer> buffer;
@@ -1076,6 +1091,174 @@ namespace {
         expect_near(attachment.anchor, { 10.0F + 4.0F / 3.0F, 4.0F / 3.0F, 0.0F });
         expect_near(*position, kept);
         expect_near(attachment.config.offset, kept - attachment.anchor);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, AnAttachmentStandsWhereAFixedTransformDrawsItsAnchor, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        renderer->set_geometry_transform(moved({ 0.0F, 5.0F, 0.0F }) * glm::scale(glm::mat4(1.0F), glm::vec3(2.0F)));
+        std::optional<glm::vec3> position;
+
+        auto attachment = attach({ .index = 1U });
+        fire(attachment, position);
+
+        expect_near(*position, { 8.0F, 5.0F, 0.0F });
+        expect_near(placed(buffer, { 4.0F, 0.0F, 0.0F }), { 8.0F, 5.0F, 0.0F });
+        expect_near(placed(buffer, { 0.0F, 0.0F, 0.0F }), { 0.0F, 5.0F, 0.0F });
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, ATurnPivotsAboutTheAnchorAsDrawn, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        renderer->set_geometry_transform(moved({ 10.0F, 0.0F, 0.0F }));
+        auto attachment = attach({ .index = 1U });
+        InfluenceContext ctx;
+        ctx.position = attachment.applied;
+        ctx.orientation = glm::angleAxis(glm::half_pi<float>(), glm::vec3(0.0F, 0.0F, 1.0F));
+
+        Nexus::apply_attachment(attachment, ctx);
+
+        expect_near(placed(buffer, { 4.0F, 0.0F, 0.0F }), { 14.0F, 0.0F, 0.0F });
+        expect_near(placed(buffer, { 0.0F, 0.0F, 0.0F }), { 14.0F, -4.0F, 0.0F });
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, AMovingSourceTakesTheAgentAlongAndIsNotHeldBack, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        glm::vec3 at { 0.0F };
+        renderer->set_geometry_transform_source([&at] { return moved(at); });
+        auto attachment = attach({ .index = 1U, .offset = { 0.0F, 1.0F, 0.0F } });
+        std::optional<glm::vec3> position;
+
+        for (int step = 1; step <= 5; ++step) {
+            at.x = static_cast<float>(step);
+            fire(attachment, position);
+
+            expect_near(*position, { 4.0F + at.x, 1.0F, 0.0F });
+            expect_near(placed(buffer, { 4.0F, 0.0F, 0.0F }), { 4.0F + at.x, 0.0F, 0.0F });
+        }
+        expect_near(attachment.config.offset, { 0.0F, 1.0F, 0.0F });
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, ACarriedBufferLandsWhereItIsPutWhileItsSourceMoves, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        glm::vec3 at { 0.0F };
+        renderer->set_geometry_transform_source([&at] { return moved(at); });
+        auto attachment = attach({ .index = 1U, .on_move = AttachConfig::OnMove::Carry });
+        std::optional<glm::vec3> position;
+
+        for (int step = 1; step <= 5; ++step) {
+            at.x = static_cast<float>(step * step);
+            position = glm::vec3(0.0F, static_cast<float>(step), 0.0F);
+            const glm::vec3 asked = *position;
+            fire(attachment, position);
+
+            expect_near(*position, asked);
+            expect_near(placed(buffer, { 4.0F, 0.0F, 0.0F }), asked);
+        }
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, AMoveWhileTheSourceMovesChangesTheOffsetByTheMoveAlone, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        glm::vec3 at { 0.0F };
+        renderer->set_geometry_transform_source([&at] { return moved(at); });
+        auto attachment = attach({ .index = 1U });
+        std::optional<glm::vec3> position;
+        fire(attachment, position);
+
+        at.x = 3.0F;
+        *position += glm::vec3(0.0F, 2.0F, 0.0F);
+        const glm::vec3 asked = *position;
+        Nexus::follow_attachment(attachment, position, std::nullopt);
+
+        expect_near(*position, asked);
+        expect_near(attachment.config.offset, { -3.0F, 2.0F, 0.0F });
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, AHiddenBufferLeavesTheAgentWhereItWas, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        glm::mat4 source = moved({ 6.0F, 0.0F, 0.0F });
+        renderer->set_geometry_transform_source([&source] { return source; });
+        auto attachment = attach({ .index = 1U });
+        std::optional<glm::vec3> position;
+        fire(attachment, position);
+
+        source = glm::mat4(0.0F);
+        fire(attachment, position);
+        expect_near(*position, { 10.0F, 0.0F, 0.0F });
+
+        source = moved({ 7.0F, 0.0F, 0.0F });
+        fire(attachment, position);
+        expect_near(*position, { 11.0F, 0.0F, 0.0F });
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, ABufferHiddenWhenAttachedIsFoundOnceItShows, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        glm::mat4 source { 0.0F };
+        renderer->set_geometry_transform_source([&source] { return source; });
+        auto attachment = attach({ .index = 1U });
+        std::optional<glm::vec3> position;
+        fire(attachment, position);
+        expect_near(*position, { 4.0F, 0.0F, 0.0F });
+
+        source = moved({ 6.0F, 0.0F, 0.0F });
+        fire(attachment, position);
+
+        expect_near(*position, { 10.0F, 0.0F, 0.0F });
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, AnOuterAttachmentFollowsWhatAnInnerOneCarries, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        auto inner = attach({ .index = 1U, .on_move = AttachConfig::OnMove::Carry });
+        std::optional<glm::vec3> carrying;
+        fire(inner, carrying);
+        auto outer = attach({ .index = 1U });
+        std::optional<glm::vec3> riding;
+        fire(outer, riding);
+
+        *carrying += glm::vec3(0.0F, 0.0F, 3.0F);
+        fire(inner, carrying);
+        fire(outer, riding);
+
+        expect_near(*riding, { 4.0F, 0.0F, 3.0F });
+        expect_near(placed(buffer, { 4.0F, 0.0F, 0.0F }), { 4.0F, 0.0F, 3.0F });
+
+        Nexus::release_attachment(inner);
+        fire(outer, riding);
+        expect_near(*riding, { 4.0F, 0.0F, 0.0F });
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, APlacementLayeredAfterAttachingIsFollowedThroughEveryStack, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        auto inner = attach({ .index = 1U });
+        std::optional<glm::vec3> first;
+        fire(inner, first);
+        const auto cell = std::make_shared<Memory::SnapshotCell<glm::mat4>>(glm::mat4(1.0F));
+        renderer->layer_geometry_transform(cell);
+        auto outer = attach({ .index = 1U });
+        std::optional<glm::vec3> second;
+        fire(outer, second);
+        *outer.transform = glm::scale(glm::mat4(1.0F), glm::vec3(2.0F));
+
+        cell->publish(moved({ 0.0F, 5.0F, 0.0F }));
+        Nexus::follow_attachment(inner, first, std::nullopt);
+        Nexus::follow_attachment(outer, second, std::nullopt);
+
+        expect_near(*first, { 4.0F, 5.0F, 0.0F });
+        expect_near(*second, { 8.0F, 10.0F, 0.0F });
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, RecenteringUnderAFixedTransformKeepsThePosition, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        renderer->set_geometry_transform(glm::scale(glm::mat4(1.0F), glm::vec3(2.0F)));
+        auto attachment = attach({ .index = 1U });
+        std::optional<glm::vec3> position = attachment.applied;
+        buffer->set_mesh_data(make_mesh(
+            { { 0.0F, 0.0F, 0.0F }, { 7.0F, 0.0F, 0.0F }, { 0.0F, 4.0F, 0.0F } }, { 0, 1, 2 }));
+
+        Nexus::recenter_attachment(attachment, position, std::nullopt);
+        fire(attachment, position);
+
+        expect_near(*position, { 8.0F, 0.0F, 0.0F });
+        expect_near(attachment.config.offset, { -6.0F, 0.0F, 0.0F });
+        expect_near(placed(buffer, { 7.0F, 0.0F, 0.0F }), { 14.0F, 0.0F, 0.0F });
     }
 
     MAYAFLUX_TEST_WITH(TEST_F, NexusAttachmentTest, AnAgentAttachesToABufferAndTakesItsPosition, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
