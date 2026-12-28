@@ -375,5 +375,39 @@ namespace {
         EXPECT_TRUE(Kriya::placement_blend(nullptr).valid());
     }
 
+    std::shared_ptr<const MeshData> grouped_triangle(float x, const std::array<uint32_t, 3>& groups)
+    {
+        auto mesh = std::make_shared<MeshData>(*triangle_at(x));
+        auto vertices = vertices_of(*mesh);
+        for (size_t v = 0; v < vertices.size(); ++v) {
+            vertices[v].group = groups[v];
+        }
+        auto& bytes = std::get<std::vector<uint8_t>>(mesh->vertex_variant);
+        std::memcpy(bytes.data(), vertices.data(), bytes.size());
+        return mesh;
+    }
+
+    TEST(FrameBlendTest, AMeshBlendKeepsTheGroupsOfTheHeaviestFrameWhole)
+    {
+        constexpr uint32_t largest = std::numeric_limits<uint32_t>::max();
+        const auto light = grouped_triangle(0.0F, { 1, 40, 0 });
+        const auto heavy = grouped_triangle(4.0F, { 7, largest, 3 });
+
+        for (const bool heavy_first : { true, false }) {
+            SCOPED_TRACE(heavy_first);
+            const auto result = heavy_first
+                ? blend_of(Kriya::mesh_blend(), { weighted(heavy, 0.75), weighted(light, 0.25) })
+                : blend_of(Kriya::mesh_blend(), { weighted(light, 0.25), weighted(heavy, 0.75) });
+
+            ASSERT_NE(result, nullptr);
+            ASSERT_NE(result, heavy);
+            const auto vertices = vertices_of(*result);
+            EXPECT_NEAR(vertices[0].position.x, 3.0F, 1e-5F);
+            EXPECT_EQ(vertices[0].group, 7U);
+            EXPECT_EQ(vertices[1].group, largest);
+            EXPECT_EQ(vertices[2].group, 3U);
+        }
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
