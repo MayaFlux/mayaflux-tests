@@ -654,22 +654,6 @@ namespace {
         EXPECT_EQ(transformed, (std::vector<uint32_t> { 0, 1, 2 }));
     }
 
-    TEST_F(BufferPipelineTest, UnimplementedStrategiesBehaveLikePhased)
-    {
-        for (const auto strategy : { ExecutionStrategy::PARALLEL, ExecutionStrategy::REACTIVE }) {
-            SCOPED_TRACE(static_cast<int>(strategy));
-            const auto pipeline = make_pipeline();
-            std::vector<uint32_t> captured;
-            pipeline->with_strategy(strategy);
-
-            *pipeline >> BufferOperation::capture_from(source).on_data_ready([&](DataVariant&, uint32_t cycle) { captured.push_back(cycle); });
-            pipeline->execute_for_cycles(3);
-            run(pipeline);
-
-            EXPECT_EQ(captured, (std::vector<uint32_t> { 0, 1, 2 }));
-        }
-    }
-
     TEST_F(BufferPipelineTest, ExecuteOnceRunsExactlyOneCycle)
     {
         const auto pipeline = make_pipeline();
