@@ -1411,6 +1411,32 @@ TEST(SchedulerConditionalTermination, CallbackOnWorkerThreadCannotDeadlockTermin
     EXPECT_TRUE(scheduler->get_task_names(SchedToken::CONDITIONAL).empty());
 }
 
+TEST_F(SchedulerTest, AddedTasksHasEachFromTheMomentItIsAddedUntilItEnds)
+{
+    auto clocked = make_counting(SchedToken::SAMPLE_ACCURATE, scheduler_make_count());
+    auto worked = make_counting(SchedToken::CONDITIONAL, scheduler_make_count());
+    EXPECT_TRUE(scheduler->get_added_tasks().empty());
+
+    scheduler->add_task(clocked);
+    scheduler->add_task(worked);
+    const auto listed = [this](const std::shared_ptr<Vruta::Routine>& task) {
+        return std::ranges::contains(scheduler->get_added_tasks(), task);
+    };
+    EXPECT_EQ(scheduler->get_added_tasks().size(), 2U) << "before either thread has taken one up";
+    EXPECT_TRUE(listed(clocked));
+    EXPECT_TRUE(listed(worked));
+
+    worked->set_should_terminate(true);
+    EXPECT_FALSE(listed(worked));
+    scheduler->cancel_task(clocked);
+    scheduler->process_token(SchedToken::SAMPLE_ACCURATE, 1);
+    EXPECT_FALSE(listed(clocked));
+
+    scheduler->add_task(make_counting(SchedToken::SAMPLE_ACCURATE, scheduler_make_count()));
+    scheduler->terminate_all_tasks();
+    EXPECT_TRUE(scheduler->get_added_tasks().empty());
+}
+
 TEST(SchedulerTerminationRace, AcceptedSubmissionsAreTerminatedAndRejectedOnesNeverStart)
 {
     constexpr int ROUTINES = 200;

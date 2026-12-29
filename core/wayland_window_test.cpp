@@ -684,6 +684,34 @@ namespace {
     // Key mapping
     // ------------------------------------------------------------------
 
+    MAYAFLUX_TEST_WITH(TEST, WaylandKeyMappingTest, AKeyIsTheSameWhateverModifiersAreHeld, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+    {
+        constexpr xkb_keycode_t digits = 10; // the key of 1, the others follow
+        constexpr xkb_keycode_t q = 24;
+        constexpr xkb_keycode_t shift = 50;
+        const std::unique_ptr<xkb_context, decltype(&xkb_context_unref)> context(xkb_context_new(XKB_CONTEXT_NO_FLAGS), &xkb_context_unref);
+        ASSERT_NE(context, nullptr);
+
+        for (const auto& [layout, on_q] : { std::pair { "us", IO::Keys::Q }, std::pair { "fr", IO::Keys::A }, std::pair { "de", IO::Keys::Q } }) {
+            const xkb_rule_names names { .rules = nullptr, .model = nullptr, .layout = layout, .variant = nullptr, .options = nullptr };
+            const std::unique_ptr<xkb_keymap, decltype(&xkb_keymap_unref)> keymap(
+                xkb_keymap_new_from_names(context.get(), &names, XKB_KEYMAP_COMPILE_NO_FLAGS), &xkb_keymap_unref);
+            ASSERT_NE(keymap, nullptr) << layout;
+            const std::unique_ptr<xkb_state, decltype(&xkb_state_unref)> state(xkb_state_new(keymap.get()), &xkb_state_unref);
+
+            for (const bool held : { false, true }) {
+                xkb_state_update_key(state.get(), shift, held ? XKB_KEY_DOWN : XKB_KEY_UP);
+                for (int i = 0; i < 9; ++i) {
+                    EXPECT_EQ(Core::from_xkb_key(state.get(), digits + i), static_cast<IO::Keys>(static_cast<int>(IO::Keys::N1) + i))
+                        << layout << (held ? " shift " : " ") << i + 1;
+                }
+                EXPECT_EQ(Core::from_xkb_key(state.get(), q), on_q) << layout << held;
+                EXPECT_EQ(Core::from_xkb_key(state.get(), 65), IO::Keys::Space);
+                EXPECT_EQ(Core::from_xkb_key(state.get(), shift), IO::Keys::LShift);
+            }
+        }
+    }
+
     MAYAFLUX_TEST_WITH(TEST, WaylandKeyMappingTest, PrintableKeysymsMapToUppercaseKeys, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
     {
         EXPECT_EQ(Core::from_xkb_keysym(XKB_KEY_a), IO::Keys::A);

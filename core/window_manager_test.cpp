@@ -243,6 +243,24 @@ namespace {
         EXPECT_EQ(manager.find_window("Alpha"), second);
     }
 
+    TEST(WindowManagerTest, AClosingWindowGivesUpItsTitleAndTakesNoOtherWithIt)
+    {
+        REQUIRE_COMPOSITOR();
+        Core::WindowManager manager { Core::GlobalGraphicsConfig {} };
+        auto first = manager.create_window(window_info("Alpha"));
+        ASSERT_NE(first, nullptr);
+        EXPECT_EQ(manager.create_window(window_info("Alpha")), nullptr);
+
+        first->request_close();
+        auto second = manager.create_window(window_info("Alpha"));
+        ASSERT_NE(second, nullptr);
+        EXPECT_EQ(manager.find_window("Alpha"), second);
+
+        EXPECT_EQ(manager.destroy_closed_windows(), 1U);
+        EXPECT_EQ(manager.find_window("Alpha"), second);
+        EXPECT_EQ(manager.window_count(), 1U);
+    }
+
     TEST(WindowManagerTest, FreshWindowsAreNotClosedAndCloseSweepDestroysNothing)
     {
         REQUIRE_COMPOSITOR();
