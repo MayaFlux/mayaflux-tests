@@ -32,6 +32,8 @@ struct FrameScheduler {
             });
     }
 
+    ~FrameScheduler() { scheduler->terminate_all_tasks(); }
+
     FrameScheduler(const FrameScheduler&) = delete;
     FrameScheduler& operator=(const FrameScheduler&) = delete;
     FrameScheduler(FrameScheduler&&) = delete;

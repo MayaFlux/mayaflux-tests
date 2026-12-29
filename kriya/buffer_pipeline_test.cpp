@@ -11,6 +11,7 @@
 #include "MayaFlux/Kakshya/Source/DynamicVideoStream.hpp"
 #include "MayaFlux/Kriya/Awaiters/DelayAwaiters.hpp"
 #include "MayaFlux/Kriya/BufferPipeline.hpp"
+#include "MayaFlux/Kriya/SamplingPipeline.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -107,6 +108,16 @@ namespace {
         void set_source_block(uint64_t index)
         {
             source->get_data() = ramp_blocks(index, 1, block);
+        }
+
+        /** @brief Whether it is released, by the thread that releases what tasks held. */
+        [[nodiscard]] static bool goes(const std::weak_ptr<BufferPipeline>& pipeline)
+        {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!pipeline.expired() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::yield();
+            }
+            return pipeline.expired();
         }
 
         void tick()
@@ -1103,7 +1114,7 @@ namespace {
         EXPECT_EQ(target->get_data(), ramp_blocks(0, 1, block));
 
         tick(2);
-        EXPECT_TRUE(watched.expired());
+        EXPECT_TRUE(goes(watched));
     }
 
     TEST_F(BufferPipelineTest, AFailedPipelineNobodyHoldsIsReleased)
@@ -1117,10 +1128,10 @@ namespace {
         pipeline.reset();
         tick(6);
 
-        EXPECT_TRUE(watched.expired());
+        EXPECT_TRUE(goes(watched));
     }
 
-    TEST_F(BufferPipelineTest, AnEndedPipelineIsReleasedWithoutAnotherTick)
+    TEST_F(BufferPipelineTest, AnEndedPipelineIsReleasedOnceTheSchedulerLetsItGo)
     {
         auto pipeline = BufferPipeline::create(scheduler, manager);
         const std::weak_ptr<BufferPipeline> watched = pipeline;
@@ -1130,8 +1141,37 @@ namespace {
         pipeline->end();
         pipeline.reset();
 
-        EXPECT_TRUE(watched.expired());
-        tick(2);
+        EXPECT_FALSE(watched.expired());
+        tick(1);
+        EXPECT_TRUE(goes(watched));
+    }
+
+    TEST_F(BufferPipelineTest, DroppingASamplerWhileItPlaysOnAnotherThreadIsSafe)
+    {
+        const auto stream = std::make_shared<Kakshya::DynamicSoundStream>(k_buffer_pipeline_rate, 1);
+        stream->enable_circular_buffer(block * 4);
+        std::atomic<bool> running { true };
+        std::thread audio([&] {
+            while (running.load()) {
+                tick(1);
+            }
+        });
+
+        std::vector<std::weak_ptr<Kriya::SamplingPipeline>> watched;
+        for (int round = 0; round < 300; ++round) {
+            auto sampler = std::make_shared<Kriya::SamplingPipeline>(stream, *manager, scheduler, 0U, static_cast<uint32_t>(block));
+            sampler->build();
+            sampler->load(0, sampler->slice_from_stream());
+            sampler->play_continuous(0);
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+            watched.push_back(sampler);
+        }
+
+        running.store(false);
+        audio.join();
+        for (const auto& sampler : watched) {
+            EXPECT_TRUE(sampler.expired());
+        }
     }
 
     TEST_F(BufferPipelineTest, APipelineCanBeStartedAgainFromItsCompletion)
@@ -1237,8 +1277,8 @@ namespace {
         pipeline.reset();
 
         EXPECT_EQ(completed, 1);
-        EXPECT_TRUE(watched.expired());
         tick(3);
+        EXPECT_TRUE(goes(watched));
         manager->process_token(ProcessingToken::AUDIO_BACKEND, 1);
     }
 
@@ -1268,7 +1308,7 @@ namespace {
 
         EXPECT_EQ(captured, 5);
         EXPECT_EQ(completed, 2);
-        EXPECT_TRUE(watched.expired());
+        EXPECT_TRUE(goes(watched));
     }
 
     TEST_F(BufferPipelineTest, EndingFromAnotherThreadAsARunFinishesReportsOnceAndReleasesOnce)
@@ -1297,6 +1337,8 @@ namespace {
             pipeline.reset();
 
             ASSERT_EQ(completed.load(), 1) << round;
+            clock->process_buffer_cycle_tasks();
+            clock->terminate_all_tasks();
             ASSERT_TRUE(watched.expired()) << round;
         }
     }
