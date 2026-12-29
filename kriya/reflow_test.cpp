@@ -538,7 +538,7 @@ namespace {
         }
     }
 
-    TEST(ReflowTest, TheFrameClockRunsItOncePerFrameAndDroppingItStopsIt)
+    TEST(ReflowTest, ItRunsOncePerFrameUnheldUntilStopped)
     {
         const auto rate = static_cast<double>(Vruta::s_registered_frame_rate);
         if (rate <= 0.0) {
@@ -558,10 +558,18 @@ namespace {
         EXPECT_GE(written.values.size(), 1U);
         EXPECT_LE(written.values.size(), cycles);
 
+        const std::weak_ptr<Reflow<int>> watched = reflow;
         reflow.reset();
-        const auto after = written.values.size();
         clock.tick(10);
-        EXPECT_EQ(written.values.size(), after);
+        ASSERT_FALSE(watched.expired());
+        reflow = watched.lock();
+        EXPECT_GT(reflow->cycle(), cycles);
+
+        reflow->stop();
+        const auto after = reflow->cycle();
+        clock.tick(10);
+        EXPECT_EQ(reflow->cycle(), after);
+        clock.scheduler->terminate_all_tasks();
     }
 
     /** Shares a frame only while something holds it, as the file sources do, and counts what it had to load. */

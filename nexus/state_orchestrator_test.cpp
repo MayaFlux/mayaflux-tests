@@ -631,7 +631,9 @@ namespace {
         EXPECT_NEAR(eye->view()->read().first[3].x, 10.0F, 1e-3F);
         EXPECT_NEAR(eye->view()->read().first[3].y, 7.0F, 1e-3F);
 
+        std::get<0>(reflows)->stop();
         reflows = {};
+        frames.scheduler->terminate_all_tasks();
 
         EXPECT_TRUE(eye->view()->drives(eye->driver()));
     }

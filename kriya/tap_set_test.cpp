@@ -96,6 +96,7 @@ namespace {
                 pipeline->pipeline().end();
             }
             pipelines.clear();
+            scheduler->terminate_all_tasks();
             scheduler.reset();
         }
 
@@ -129,6 +130,16 @@ namespace {
         [[nodiscard]] TapSetBuilder builder() const
         {
             return builder(stream);
+        }
+
+        /** @brief Whether it is released, by the thread that releases what tasks held. */
+        [[nodiscard]] static bool goes(const std::weak_ptr<SamplingPipeline>& sampler)
+        {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!sampler.expired() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::yield();
+            }
+            return sampler.expired();
         }
 
         TapSet start(TapSetBuilder& taps)
@@ -767,11 +778,85 @@ namespace {
         tap_set_expect_near(heard[1], tap_set_ramp_blocks(2, 1, block));
     }
 
+    TEST_F(TapSetTest, ALoopingSetNobodyHoldsPlaysOn)
+    {
+        auto taps = builder().tap();
+        std::optional<TapSet> started = taps.start();
+        const std::weak_ptr<SamplingPipeline> watched = started->sampler(0);
+        const auto heard = started->sampler(0)->get_buffer();
+        started.reset();
+
+        tick(k_tap_set_stream_blocks * 2 + 1);
+
+        ASSERT_FALSE(watched.expired());
+        EXPECT_TRUE(std::ranges::any_of(heard->get_data(), [](double value) { return value != 0.0; }));
+    }
+
+    TEST_F(TapSetTest, AStoppedSetStaysWhileHeldAndGoesWithItsLastCopy)
+    {
+        scheduler->set_cleanup_threshold(1);
+        auto taps = builder().tap().tap().on_channel(1).enters_after(blocks_in_seconds(500));
+        std::optional<TapSet> started = taps.start();
+        const std::weak_ptr<SamplingPipeline> watched = started->sampler(0);
+        tick(2);
+
+        started->stop();
+        tick(12);
+        scheduler->terminate_all_tasks();
+        ASSERT_FALSE(watched.expired());
+        started.reset();
+
+        EXPECT_TRUE(watched.expired());
+    }
+
+    TEST_F(TapSetTest, ASetPlayedOnceGoesAfterItsLastTapAndNotBefore)
+    {
+        scheduler->set_cleanup_threshold(1);
+        constexpr uint32_t entry = 6;
+        auto taps = builder().loop(false).region(0, block * 3).tap().tap().on_channel(1).enters_after(blocks_in_seconds(entry));
+        std::optional<TapSet> started = taps.start();
+        const std::weak_ptr<SamplingPipeline> first = started->sampler(0);
+        const std::weak_ptr<SamplingPipeline> last = started->sampler(1);
+        started.reset();
+
+        tick(entry);
+        EXPECT_FALSE(first.expired());
+        EXPECT_FALSE(last.expired());
+        tick(12);
+
+        EXPECT_TRUE(goes(first));
+        EXPECT_TRUE(goes(last));
+    }
+
+    TEST_F(TapSetTest, ATapCanBePlayedAgainAfterStoppingAndAfterItsEnd)
+    {
+        auto taps = builder().loop(false).region(0, block * 3).tap();
+        TapSet started = taps.start();
+        const auto sampler = started.sampler(0);
+        const auto sounds = [&] {
+            tick(1);
+            return std::ranges::any_of(sampler->get_buffer()->get_data(), [](double value) { return value != 0.0; });
+        };
+        ASSERT_TRUE(sounds());
+
+        started.stop();
+        tick(8);
+        EXPECT_FALSE(sounds());
+        sampler->play(0);
+        EXPECT_TRUE(sounds());
+
+        tick(40);
+        EXPECT_FALSE(sounds());
+        sampler->play(0);
+        EXPECT_TRUE(sounds());
+    }
+
     TEST_F(TapSetTest, TapsStartedAtAnyMomentKeepSoundingOnEveryOutput)
     {
         for (const uint32_t before : { 0U, 600U }) {
             for (const bool in_sample_pass : { false, true }) {
                 SCOPED_TRACE(::testing::Message() << before << " buffers in, in the sample pass " << in_sample_pass);
+                scheduler->terminate_all_tasks();
                 scheduler = std::make_shared<Vruta::TaskScheduler>(k_tap_set_rate);
                 tick(before);
                 auto taps = builder().tap().on_channels({ 0, 1 });

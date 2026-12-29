@@ -696,18 +696,39 @@ namespace {
         expect_frame(array, 0, 38);
     }
 
-    TEST_F(ChimeraTest, TheSetStopsWhenItsLastCopyGoes)
+    TEST_F(ChimeraTest, ASetNobodyHoldsKeepsFeeding)
     {
         const auto array = make_array(1);
-        std::optional<Chimera> original = builder(array).layer().from(make_ring(40)).lag(0.0).start();
-        std::optional<Chimera> copy = original;
+        const auto ring = make_ring(40);
+        static_cast<void>(builder(array).layer().from(ring).lag(0.0).start());
 
         step();
-        original.reset();
-        EXPECT_TRUE(pipeline()->is_running());
-        copy.reset();
+        grow(ring, 5);
+        step();
 
-        EXPECT_FALSE(pipeline()->is_running());
+        EXPECT_TRUE(pipeline()->is_running());
+        expect_frame(array, 0, 43);
+    }
+
+    TEST_F(ChimeraTest, AStoppedSetLetsGoOfItsSources)
+    {
+        const auto array = make_array(1);
+        auto ring = make_ring(40);
+        const std::weak_ptr<Kakshya::DynamicVideoStream> watched = ring;
+        std::optional<Chimera> chimera = builder(array).layer().from(ring).lag(0.0).start();
+        ring.reset();
+        step();
+        ASSERT_FALSE(watched.expired());
+
+        chimera->stop();
+        frames->tick(2);
+        chimera.reset();
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!watched.expired() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        EXPECT_TRUE(watched.expired());
     }
 
     TEST_F(ChimeraTest, ACopyKeepsFeedingAfterTheOriginalIsGone)
@@ -957,9 +978,11 @@ namespace {
             chimera.set(1, last);
             loom().release_image(last);
             EXPECT_TRUE(last->is_initialized());
+            chimera.stop();
         }
 
         pipelines.clear();
+        frames->scheduler->terminate_all_tasks();
         EXPECT_FALSE(last->is_initialized());
     }
 
