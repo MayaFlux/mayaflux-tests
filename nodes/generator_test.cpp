@@ -2,6 +2,10 @@
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Nodes/Conduit/Constant.hpp"
+#include "MayaFlux/Nodes/Conduit/NodeChain.hpp"
+#include "MayaFlux/Nodes/Generators/Logic.hpp"
+#include "MayaFlux/Nodes/Network/ResonatorNetwork.hpp"
+#include "MayaFlux/Nodes/NodeGraphManager.hpp"
 #include "MayaFlux/Nodes/Generators/Counter.hpp"
 #include "MayaFlux/Nodes/Generators/Impulse.hpp"
 #include "MayaFlux/Nodes/Generators/Phasor.hpp"
@@ -935,4 +939,169 @@ namespace {
         [](const ::testing::TestParamInfo<DeterministicCase>& info) { return std::string(info.param.name); });
 
 }
+
+    /** The rates of a manager, and what a generator registered with it has to step by. */
+    struct RegisteredRateCase {
+        const char* name;
+        Nodes::ProcessingToken token;
+        uint32_t sample_rate;
+        uint32_t frame_rate;
+
+        [[nodiscard]] double rate() const
+        {
+            return token == Nodes::ProcessingToken::VISUAL_RATE ? frame_rate : sample_rate;
+        }
+    };
+
+    class GeneratorRegistrationTest : public ::testing::TestWithParam<RegisteredRateCase> {
+    protected:
+        template <typename T>
+        std::shared_ptr<T> registered(std::shared_ptr<T> node)
+        {
+            manager.add_to_root(node, GetParam().token, 0);
+            return node;
+        }
+
+        Nodes::NodeGraphManager manager { GetParam().sample_rate, 512, GetParam().frame_rate };
+    };
+
+    TEST_P(GeneratorRegistrationTest, TheFrequencyOfTheConstructorHoldsAtTheRateItIsRegisteredAt)
+    {
+        const double rate = GetParam().rate();
+        const auto phasor = registered(std::make_shared<Phasor>(3.0F));
+        const auto sine = registered(std::make_shared<Sine>(3.0F));
+        const auto impulse = registered(std::make_shared<Impulse>(3.0F));
+
+        int fired = 0;
+        const int seconds = 2;
+        for (int n = 0; n < static_cast<int>(rate) * seconds; ++n) {
+            const double turns = 3.0 * n / rate;
+            const double at = phasor->process_sample(0.0);
+            EXPECT_NEAR(std::remainder(at - turns, 1.0), 0.0, 1e-6) << n;
+            ASSERT_NEAR(sine->process_sample(0.0), std::sin(2.0 * std::numbers::pi * turns), 1e-6) << n;
+            fired += impulse->process_sample(0.0) != 0.0 ? 1 : 0;
+        }
+        EXPECT_NEAR(fired, 3 * seconds, 1);
+    }
+
+    TEST_P(GeneratorRegistrationTest, AFrequencySetAfterRegisteringStepsAsOneSetBefore)
+    {
+        const auto before = registered(std::make_shared<Phasor>(5.0F));
+        const auto after = registered(std::make_shared<Phasor>(1.0F));
+        after->set_frequency(5.0F);
+
+        expect_near(generator_run(*after, 300), generator_run(*before, 300));
+        EXPECT_NEAR(std::remainder(after->get_phase() - 5.0 * 300 / GetParam().rate(), 1.0), 0.0, 1e-6);
+    }
+
+    TEST_P(GeneratorRegistrationTest, JoiningAnotherChannelWhileItRunsMovesNothing)
+    {
+        const auto node = registered(std::make_shared<Phasor>(2.0F));
+        const auto alone = registered(std::make_shared<Phasor>(2.0F));
+        generator_run(*node, 50);
+        generator_run(*alone, 50);
+
+        manager.add_to_root(node, GetParam().token, 1);
+
+        expect_near(generator_run(*node, 50), generator_run(*alone, 50));
+    }
+
+    TEST_P(GeneratorRegistrationTest, ARegisteredModulatorAndItsCarrierBothKeepTheirFrequency)
+    {
+        const double rate = GetParam().rate();
+        const auto sway = registered(std::make_shared<Sine>(1.0F, 2.0));
+        const auto carrier = registered(std::make_shared<Phasor>(sway, 4.0F));
+
+        double phase = 0.0;
+        for (int n = 0; n < 200; ++n) {
+            EXPECT_NEAR(std::remainder(carrier->process_sample(0.0) - phase, 1.0), 0.0, 1e-6) << n;
+            phase += (4.0 + 2.0 * std::sin(2.0 * std::numbers::pi * n / rate)) / rate;
+            sway->request_reset_from_channel(0);
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Rates, GeneratorRegistrationTest,
+        ::testing::Values(
+            RegisteredRateCase { "Audio48000", Nodes::ProcessingToken::AUDIO_RATE, 48000, 60 },
+            RegisteredRateCase { "Frames60", Nodes::ProcessingToken::VISUAL_RATE, 48000, 60 },
+            RegisteredRateCase { "Frames144", Nodes::ProcessingToken::VISUAL_RATE, 44100, 144 }),
+        [](const auto& info) { return std::string(info.param.name); });
+
+    TEST(GeneratorRegistrationOrderTest, RegisteringForAudioDoesNotTakeANodeOffTheFrameClock)
+    {
+        Nodes::NodeGraphManager manager { 44100, 512, 60 };
+        const auto node = std::make_shared<Phasor>(1.0F);
+        manager.add_to_root(node, Nodes::ProcessingToken::VISUAL_RATE, 0);
+        manager.add_to_root(node, Nodes::ProcessingToken::AUDIO_RATE, 0);
+
+        EXPECT_TRUE(node->is_gpu_compatible());
+        generator_run(*node, 30);
+        EXPECT_NEAR(node->get_phase(), 0.5, 1e-9);
+
+        const auto heard = std::make_shared<Phasor>(1.0F);
+        manager.add_to_root(heard, Nodes::ProcessingToken::AUDIO_RATE, 0);
+        EXPECT_FALSE(heard->is_gpu_compatible());
+    }
+
+    TEST(GeneratorRegistrationOrderTest, AFrequencyAboveTheFrameRateStaysInsideItsRange)
+    {
+        Nodes::NodeGraphManager manager { 48000, 512, 60 };
+        for (const float frequency : { 59.0F, 60.0F, 100.0F, 1000.0F }) {
+            SCOPED_TRACE(frequency);
+            const auto ramp = std::make_shared<Phasor>(frequency);
+            const auto pulse = std::make_shared<Impulse>(frequency);
+            manager.add_to_root(ramp, Nodes::ProcessingToken::VISUAL_RATE, 0);
+            manager.add_to_root(pulse, Nodes::ProcessingToken::VISUAL_RATE, 0);
+
+            for (int n = 0; n < 600; ++n) {
+                const double value = ramp->process_sample(0.0);
+                ASSERT_GE(value, 0.0) << n;
+                ASSERT_LT(value, 1.0) << n;
+                ASSERT_NEAR(std::remainder(value - frequency * n / 60.0, 1.0), 0.0, 1e-6) << n;
+                pulse->process_sample(0.0);
+            }
+
+            pulse->set_frequency(6.0F);
+            int fired = 0;
+            for (int n = 0; n < 60; ++n)
+                fired += pulse->process_sample(0.0) != 0.0 ? 1 : 0;
+            EXPECT_NEAR(fired, 6, 1);
+        }
+    }
+
+    /** The two clocks of a running engine: eight hundred audio samples to every frame. */
+    class GeneratorClocksTest : public ::testing::Test {
+    protected:
+        static constexpr auto k_audio = Nodes::ProcessingToken::AUDIO_RATE;
+        static constexpr auto k_frames = Nodes::ProcessingToken::VISUAL_RATE;
+
+        void run_frames(int frames, const std::function<void(int)>& after_sample = {})
+        {
+            for (int frame = 0; frame < frames; ++frame) {
+                manager.get_root_node(k_frames, 0).process_frame();
+                for (int n = 0; n < 800; ++n) {
+                    manager.get_root_node(k_audio, 0).process_sample();
+                    if (after_sample)
+                        after_sample(frame);
+                }
+            }
+        }
+
+        Nodes::NodeGraphManager manager { 48000, 512, 60 };
+    };
+
+    TEST_F(GeneratorClocksTest, ANodeInTheGraphNowhereIsStillRunByItsReader)
+    {
+        const auto carrier = std::make_shared<Phasor>(100.0F);
+        manager.add_to_root(carrier, k_audio, 0);
+        const auto loose = std::make_shared<Sine>(3.0F, 5.0);
+        carrier->set_frequency_modulator(loose);
+
+        int ticks = 0;
+        loose->on_tick([&ticks](NodeContext&) { ++ticks; });
+        run_frames(3);
+
+        EXPECT_EQ(ticks, 2400);
+    }
+
 }
