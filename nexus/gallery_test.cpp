@@ -75,38 +75,81 @@ namespace {
     };
 
     // =========================================================================
-    // Listing without keeping alive
+    // Keeping what was made
     // =========================================================================
 
-    TEST_F(NexusGalleryTest, ListingATapestryDoesNotKeepItCommitting)
+    TEST_F(NexusGalleryTest, ATapestryNobodyHoldsCommitsUntilItIsRemoved)
     {
         auto tapestry = gallery->create_tapestry();
+        const std::weak_ptr<Tapestry> watched = tapestry;
         wire_emitter(*tapestry->create_fabric());
         tapestry->commit_every();
-        step_frames(2);
-        ASSERT_EQ(fired, 2);
-        ASSERT_EQ(gallery->all_tapestries().size(), 1U);
 
         tapestry.reset();
         step_frames(3);
+        EXPECT_EQ(fired, 3);
 
-        EXPECT_EQ(fired, 2);
+        ASSERT_EQ(gallery->all_tapestries().size(), 1U);
+        gallery->remove_tapestry(gallery->all_tapestries().front());
+        step_frames(3);
+
+        EXPECT_EQ(fired, 3);
+        EXPECT_TRUE(watched.expired());
         EXPECT_TRUE(gallery->all_tapestries().empty());
     }
 
-    TEST_F(NexusGalleryTest, DroppedOnesLeaveGapsThatDoNotDisturbTheOrderOfTheRest)
+    TEST_F(NexusGalleryTest, AFabricNobodyHoldsCommitsUntilItIsRemoved)
     {
-        std::vector<std::shared_ptr<Tapestry>> kept;
-        for (int i = 0; i < 6; ++i) {
-            auto tapestry = gallery->create_tapestry();
-            if (i % 2 == 0) {
-                kept.push_back(std::move(tapestry));
-            }
-        }
-        kept.erase(kept.begin());
-        kept.push_back(gallery->create_tapestry());
+        auto fabric = gallery->create_fabric("loose");
+        const std::weak_ptr<Fabric> watched = fabric;
+        wire_emitter(*fabric);
+        fabric->commit_every();
 
-        EXPECT_EQ(gallery->all_tapestries(), kept);
+        fabric.reset();
+        step_frames(3);
+        EXPECT_EQ(fired, 3);
+
+        ASSERT_EQ(gallery->loose_fabrics().size(), 1U);
+        gallery->remove_fabric(gallery->loose_fabrics().front());
+        step_frames(3);
+
+        EXPECT_EQ(fired, 3);
+        EXPECT_TRUE(watched.expired());
+    }
+
+    TEST_F(NexusGalleryTest, ShutdownReleasesWhatNobodyElseHoldsAndRunsItsExitsOnce)
+    {
+        auto tapestry = gallery->create_tapestry();
+        auto loose = gallery->create_fabric("loose");
+        const std::weak_ptr<Tapestry> watched_tapestry = tapestry;
+        const std::weak_ptr<Fabric> watched_fabric = loose;
+        int exits {};
+        occupy(*tapestry->create_fabric(), [&exits] { ++exits; });
+        occupy(*loose, [&exits] { ++exits; });
+        tapestry.reset();
+        loose.reset();
+        ASSERT_EQ(exits, 0);
+
+        gallery->shutdown();
+        gallery->shutdown();
+
+        EXPECT_EQ(exits, 2);
+        EXPECT_TRUE(watched_tapestry.expired());
+        EXPECT_TRUE(watched_fabric.expired());
+    }
+
+    TEST_F(NexusGalleryTest, RemovingSomeDoesNotDisturbTheOrderOfTheRest)
+    {
+        std::vector<std::shared_ptr<Tapestry>> made;
+        for (int i = 0; i < 6; ++i) {
+            made.push_back(gallery->create_tapestry());
+        }
+        for (const size_t gone : { 0U, 3U, 5U }) {
+            gallery->remove_tapestry(made[gone]);
+        }
+        const auto last = gallery->create_tapestry();
+
+        EXPECT_EQ(gallery->all_tapestries(), (std::vector<std::shared_ptr<Tapestry>> { made[1], made[2], made[4], last }));
     }
 
     TEST_F(NexusGalleryTest, TheListCanBeWalkedWhileEverythingOnItIsRemoved)
@@ -127,18 +170,19 @@ namespace {
     // Removing what is not there
     // =========================================================================
 
-    TEST_F(NexusGalleryTest, RemovingNullDoesNotMatchAnEntryWhoseObjectIsGone)
+    TEST_F(NexusGalleryTest, RemovingNullOrTheSameOneTwiceLeavesTheRest)
     {
-        gallery->create_tapestry().reset();
-        gallery->create_fabric("gone").reset();
         const auto tapestry = gallery->create_tapestry();
-        auto dropped = gallery->create_tapestry();
-        dropped.reset();
+        const auto fabric = gallery->create_fabric("main");
+        const auto removed = gallery->create_tapestry();
+        gallery->remove_tapestry(removed);
 
         EXPECT_NO_THROW(gallery->remove_tapestry(nullptr));
         EXPECT_NO_THROW(gallery->remove_fabric(nullptr));
+        EXPECT_NO_THROW(gallery->remove_tapestry(removed));
 
-        ASSERT_EQ(gallery->all_tapestries().size(), 1U);
+        EXPECT_EQ(gallery->all_tapestries(), (std::vector<std::shared_ptr<Tapestry>> { tapestry }));
+        EXPECT_EQ(gallery->loose_fabrics(), (std::vector<std::shared_ptr<Fabric>> { fabric }));
         EXPECT_NE(tapestry->create_fabric(), nullptr);
     }
 

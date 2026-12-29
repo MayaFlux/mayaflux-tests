@@ -120,6 +120,55 @@ TEST_F(ApiStagecraftTest, WithoutAConfiguredEngineTheCreatorsMakeNothing)
     EXPECT_FALSE(MayaFlux::is_initialized());
 }
 
+TEST_F(ApiStagecraftTest, WhatTheCreatorsMadeRunsUnheldUntilEndReleasesItOnce)
+{
+    std::weak_ptr<Nexus::Tapestry> tapestry;
+    std::weak_ptr<Nexus::Fabric> woven;
+    std::weak_ptr<Nexus::Fabric> loose;
+    int fired {};
+    int detached {};
+    const auto wire = [&](Nexus::Fabric& fabric) {
+        fabric.wire(std::make_shared<Nexus::Emitter>([&fired](const Nexus::InfluenceContext&) { ++fired; }))
+            .on_detach([&detached] { ++detached; })
+            .finalise();
+    };
+    {
+        const auto made = MayaFlux::create_tapestry();
+        const auto inside = made->create_fabric("woven");
+        const auto outside = MayaFlux::create_fabric("loose");
+        wire(*inside);
+        wire(*outside);
+        tapestry = made;
+        woven = inside;
+        loose = outside;
+    }
+
+    ASSERT_FALSE(tapestry.expired());
+    ASSERT_FALSE(loose.expired());
+    tapestry.lock()->commit_all();
+    loose.lock()->commit();
+    EXPECT_EQ(fired, 2);
+    EXPECT_EQ(detached, 0);
+
+    MayaFlux::End();
+
+    EXPECT_EQ(detached, 2);
+    EXPECT_TRUE(tapestry.expired());
+    EXPECT_TRUE(woven.expired());
+    EXPECT_TRUE(loose.expired());
+}
+
+TEST_F(ApiStagecraftTest, RemovingOneThroughTheGalleryLeavesTheOtherRunning)
+{
+    const std::weak_ptr<Nexus::Fabric> first = MayaFlux::create_fabric("main");
+    const std::weak_ptr<Nexus::Fabric> second = MayaFlux::create_fabric("main");
+
+    MayaFlux::get_gallery()->remove_fabric(first.lock());
+
+    EXPECT_TRUE(first.expired());
+    EXPECT_FALSE(second.expired());
+}
+
 TEST_F(ApiStagecraftTest, ARestartedEngineDoesNotListWhatTheLastOneMade)
 {
     const auto before = MayaFlux::create_tapestry();
