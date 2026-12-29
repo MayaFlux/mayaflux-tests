@@ -538,6 +538,20 @@ namespace {
         }
     }
 
+    TEST(ReflowTest, OneStillRunningDoesNotKeepItsScheduler)
+    {
+        auto scheduler = std::make_shared<Vruta::TaskScheduler>(48000);
+        const std::weak_ptr<Vruta::TaskScheduler> watched = scheduler;
+        Written written;
+        const auto reflow = ReflowBuilder<int>(numbers(40, 0.1), written.sink(), 60.0, scheduler).start();
+        ASSERT_NE(reflow, nullptr);
+
+        scheduler.reset();
+
+        EXPECT_TRUE(watched.expired());
+        EXPECT_NO_THROW(reflow->stop());
+    }
+
     TEST(ReflowTest, ItRunsOncePerFrameUnheldUntilStopped)
     {
         const auto rate = static_cast<double>(Vruta::s_registered_frame_rate);

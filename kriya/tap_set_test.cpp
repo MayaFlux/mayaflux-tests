@@ -819,8 +819,9 @@ namespace {
         const std::weak_ptr<SamplingPipeline> last = started->sampler(1);
         started.reset();
 
-        tick(entry);
+        tick(2);
         EXPECT_FALSE(first.expired());
+        tick(entry - 2);
         EXPECT_FALSE(last.expired());
         tick(12);
 

@@ -1146,6 +1146,60 @@ namespace {
         EXPECT_TRUE(goes(watched));
     }
 
+    TEST_F(BufferPipelineTest, ASchedulerNobodyHoldsGoesWithWhatRunsOnItAndWhatEndedWithoutAnotherPass)
+    {
+        const auto stream = std::make_shared<Kakshya::DynamicSoundStream>(k_buffer_pipeline_rate, 1);
+        stream->enable_circular_buffer(block * 4);
+        auto own = std::make_shared<Vruta::TaskScheduler>(k_buffer_pipeline_rate);
+        const std::weak_ptr<Vruta::TaskScheduler> clock = own;
+
+        const auto start = [&] {
+            auto pipeline = BufferPipeline::create(own, manager);
+            *pipeline >> BufferOperation::capture_from(source);
+            pipeline->execute_continuous();
+            return pipeline;
+        };
+        auto running = start();
+        auto ended = start();
+        auto playing = std::make_shared<Kriya::SamplingPipeline>(stream, *manager, own, 0U, static_cast<uint32_t>(block));
+        playing->keep_while_playing();
+        playing->build();
+        playing->load(0, playing->slice_from_stream());
+        playing->play_continuous(0);
+        own->process_buffer_cycle_tasks();
+        own->process_token(Vruta::ProcessingToken::SAMPLE_ACCURATE, block);
+        ended->end();
+
+        const std::weak_ptr<BufferPipeline> watched_running = running;
+        const std::weak_ptr<BufferPipeline> watched_ended = ended;
+        const std::weak_ptr<Kriya::SamplingPipeline> watched_playing = playing;
+        running.reset();
+        ended.reset();
+        playing.reset();
+        ASSERT_FALSE(watched_running.expired());
+        ASSERT_FALSE(watched_playing.expired());
+
+        own.reset();
+
+        EXPECT_TRUE(clock.expired());
+        EXPECT_TRUE(watched_running.expired());
+        EXPECT_TRUE(watched_ended.expired());
+        EXPECT_TRUE(watched_playing.expired());
+    }
+
+    TEST_F(BufferPipelineTest, APipelineWhoseSchedulerIsGoneRefusesToRunAndEndsQuietly)
+    {
+        auto own = std::make_shared<Vruta::TaskScheduler>(k_buffer_pipeline_rate);
+        const auto pipeline = BufferPipeline::create(own, manager);
+        *pipeline >> BufferOperation::capture_from(source);
+        pipeline->execute_continuous();
+        own.reset();
+
+        EXPECT_FALSE(pipeline->is_running());
+        EXPECT_NO_THROW(pipeline->end());
+        EXPECT_THROW(pipeline->execute_continuous(), std::runtime_error);
+    }
+
     TEST_F(BufferPipelineTest, DroppingASamplerWhileItPlaysOnAnotherThreadIsSafe)
     {
         const auto stream = std::make_shared<Kakshya::DynamicSoundStream>(k_buffer_pipeline_rate, 1);
