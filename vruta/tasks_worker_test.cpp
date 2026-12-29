@@ -67,7 +67,7 @@ namespace {
 
     TEST_F(TasksOnWorkerTest, MetroRunsOnOneOtherThreadNoFasterThanItsInterval)
     {
-        scheduler->add_task(Kriya::metro(0.01, note(0), k_worker), "beat");
+        scheduler->add_task(Kriya::metro(0.01, note(0), k_worker), { .name = "beat" });
         ASSERT_TRUE(within([&] { return seen->count() >= 5; }));
         ASSERT_TRUE(scheduler->cancel_task("beat"));
 
@@ -84,8 +84,8 @@ namespace {
     TEST_F(TasksOnWorkerTest, ACancelledMetroFallsSilentWhileAnotherGoesOn)
     {
         const auto other = std::make_shared<Seen>();
-        scheduler->add_task(Kriya::metro(0.002, note(0), k_worker), "stopped");
-        scheduler->add_task(Kriya::metro(0.002, [other] { other->add(0); }, k_worker), "running");
+        scheduler->add_task(Kriya::metro(0.002, note(0), k_worker), { .name = "stopped" });
+        scheduler->add_task(Kriya::metro(0.002, [other] { other->add(0); }, k_worker), { .name = "running" });
         ASSERT_TRUE(within([&] { return seen->count() >= 2 && other->count() >= 2; }));
 
         ASSERT_TRUE(scheduler->cancel_task("stopped"));
@@ -101,7 +101,7 @@ namespace {
     {
         for (const double interval : { 0.0, -1.0, std::numeric_limits<double>::quiet_NaN() }) {
             seen = std::make_shared<Seen>();
-            scheduler->add_task(Kriya::metro(interval, note(0), k_worker), "bare");
+            scheduler->add_task(Kriya::metro(interval, note(0), k_worker), { .name = "bare" });
             EXPECT_TRUE(within([&] { return seen->count() >= 4; })) << interval;
             EXPECT_TRUE(scheduler->cancel_task("bare")) << interval;
             std::this_thread::sleep_for(20ms);
@@ -130,7 +130,7 @@ namespace {
             },
             k_worker);
         *self = routine;
-        scheduler->add_task(routine, "stops_itself");
+        scheduler->add_task(routine, { .name = "stops_itself" });
         ASSERT_TRUE(within([&] { return seen->count() == 1; }));
         std::this_thread::sleep_for(20ms);
 
@@ -155,8 +155,8 @@ namespace {
             },
             k_worker);
         *self = routine;
-        scheduler->add_task(Kriya::metro(0.002, note(0), k_worker), "goes_on");
-        scheduler->add_task(routine, "stops_itself");
+        scheduler->add_task(Kriya::metro(0.002, note(0), k_worker), { .name = "goes_on" });
+        scheduler->add_task(routine, { .name = "stops_itself" });
 
         EXPECT_TRUE(within([&] { return seen->count() >= 20; }));
         ASSERT_TRUE(scheduler->cancel_task("stops_itself"));
@@ -170,8 +170,8 @@ namespace {
     TEST_F(TasksOnWorkerTest, EachCycleLeavesRoomForOthersAndFallsSilentWhenCancelled)
     {
         const auto other = std::make_shared<Seen>();
-        scheduler->add_task(Kriya::each_cycle(note(0), k_worker), "cycle");
-        scheduler->add_task(Kriya::metro(0.005, [other] { other->add(0); }, k_worker), "beat");
+        scheduler->add_task(Kriya::each_cycle(note(0), k_worker), { .name = "cycle" });
+        scheduler->add_task(Kriya::metro(0.005, [other] { other->add(0); }, k_worker), { .name = "beat" });
 
         ASSERT_TRUE(within([&] { return seen->count() >= 10 && other->count() >= 3; }));
         ASSERT_TRUE(scheduler->cancel_task("cycle"));
@@ -186,7 +186,7 @@ namespace {
     TEST_F(TasksOnWorkerTest, EachCycleAloneWaitsThePollIntervalBetweenCalls)
     {
         scheduler->set_conditional_poll_interval(10ms);
-        scheduler->add_task(Kriya::each_cycle(note(0), k_worker), "cycle");
+        scheduler->add_task(Kriya::each_cycle(note(0), k_worker), { .name = "cycle" });
         ASSERT_TRUE(within([&] { return seen->count() >= 10; }));
 
         const std::scoped_lock lock(seen->mutex);
@@ -199,7 +199,7 @@ namespace {
     {
         scheduler->set_conditional_poll_interval(100us);
         const auto start = Clock::now();
-        scheduler->add_task(Kriya::each_cycle(note(0), k_worker), "cycle");
+        scheduler->add_task(Kriya::each_cycle(note(0), k_worker), { .name = "cycle" });
 
         ASSERT_TRUE(within([&] { return seen->count() >= 500; }));
 
@@ -209,7 +209,7 @@ namespace {
     TEST_F(TasksOnWorkerTest, EachCycleRunsWhenTheWorkerIsWoken)
     {
         scheduler->set_conditional_poll_interval(1h);
-        scheduler->add_task(Kriya::each_cycle(note(0), k_worker), "cycle");
+        scheduler->add_task(Kriya::each_cycle(note(0), k_worker), { .name = "cycle" });
         ASSERT_TRUE(within([&] { return seen->count() >= 1; }));
         std::this_thread::sleep_for(50ms);
         const size_t resting = seen->count();
@@ -223,7 +223,7 @@ namespace {
     {
         scheduler->set_conditional_poll_interval(1h);
         const auto routine = Kriya::each_cycle(note(0), k_worker);
-        scheduler->add_task(routine, "cycle");
+        scheduler->add_task(routine, { .name = "cycle" });
         ASSERT_TRUE(within([&] { return seen->count() >= 1; }));
         std::this_thread::sleep_for(50ms);
 
@@ -238,7 +238,7 @@ namespace {
     TEST_F(TasksOnWorkerTest, AnIntervalShorterThanAMillisecondIsKept)
     {
         const auto start = Clock::now();
-        scheduler->add_task(Kriya::metro(0.0001, note(0), k_worker), "fast");
+        scheduler->add_task(Kriya::metro(0.0001, note(0), k_worker), { .name = "fast" });
 
         ASSERT_TRUE(within([&] { return seen->count() >= 200; }));
 
@@ -249,7 +249,7 @@ namespace {
     {
         const auto start = Clock::now();
         const auto routine = Kriya::sequence(Events { { 0.0, note(0) }, { 0.02, note(1) }, { 0.0, note(2) }, { 0.03, note(3) } }, k_worker);
-        scheduler->add_task(routine, "steps");
+        scheduler->add_task(routine, { .name = "steps" });
 
         ASSERT_TRUE(within([&] { return seen->count() == 4; }));
         EXPECT_TRUE(within([&] { return !routine->is_active(); }));
@@ -265,7 +265,7 @@ namespace {
 
     TEST_F(TasksOnWorkerTest, ASequenceCancelledPartWayRunsNothingMore)
     {
-        scheduler->add_task(Kriya::sequence(Events { { 0.0, note(0) }, { 0.05, note(1) }, { 0.0, note(2) } }, k_worker), "cut");
+        scheduler->add_task(Kriya::sequence(Events { { 0.0, note(0) }, { 0.05, note(1) }, { 0.0, note(2) } }, k_worker), { .name = "cut" });
         ASSERT_TRUE(within([&] { return seen->count() == 1; }));
 
         ASSERT_TRUE(scheduler->cancel_task("cut"));
@@ -277,15 +277,15 @@ namespace {
     TEST_F(TasksOnWorkerTest, AnEmptySequenceEnds)
     {
         const auto routine = Kriya::sequence({}, k_worker);
-        scheduler->add_task(routine, "nothing");
+        scheduler->add_task(routine, { .name = "nothing" });
 
         EXPECT_TRUE(within([&] { return !routine->is_active(); }));
     }
 
     TEST_F(TasksOnWorkerTest, ShuttingDownDoesNotWaitForWhatIsFarAway)
     {
-        scheduler->add_task(Kriya::metro(1000.0, note(0), k_worker), "slow");
-        scheduler->add_task(Kriya::sequence(Events { { std::numeric_limits<double>::infinity(), note(1) } }, k_worker), "never");
+        scheduler->add_task(Kriya::metro(1000.0, note(0), k_worker), { .name = "slow" });
+        scheduler->add_task(Kriya::sequence(Events { { std::numeric_limits<double>::infinity(), note(1) } }, k_worker), { .name = "never" });
         ASSERT_TRUE(within([&] { return seen->count() == 1; }));
 
         const auto start = Clock::now();

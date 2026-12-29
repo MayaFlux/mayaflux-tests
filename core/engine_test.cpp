@@ -524,7 +524,7 @@ namespace {
         engine.Init(stream_for({ "Stereo48k", 48000, 512, 2 }));
         auto executions = std::make_shared<int>(0);
         auto routine = Kriya::metro(0.005, [executions] { ++*executions; });
-        engine.get_scheduler()->add_task(routine, "", false);
+        engine.get_scheduler()->add_task(routine);
         auto* service = Registry::BackendRegistry::instance()
                             .get_service<Registry::Service::AudioBackendService>();
         ASSERT_NE(service, nullptr);

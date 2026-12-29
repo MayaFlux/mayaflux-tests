@@ -100,7 +100,7 @@ protected:
 
     void add(const std::shared_ptr<Vruta::FreeRoutine>& routine, const std::string& name)
     {
-        scheduler->add_task(routine, name);
+        scheduler->add_task(routine, { .name = name });
     }
 
     std::shared_ptr<Vruta::TaskScheduler> scheduler;

@@ -333,7 +333,7 @@ TEST_F(SchedulerTest, ProcessAllTokensDrainsWithoutAdvancing)
     auto count = scheduler_make_count();
     auto routine = make_counting(SchedToken::SAMPLE_ACCURATE, count);
 
-    scheduler->add_task(routine, "drained");
+    scheduler->add_task(routine, { .name = "drained" });
     EXPECT_EQ(scheduler->get_task("drained"), nullptr);
 
     scheduler->process_all_tokens();
@@ -357,7 +357,7 @@ TEST_P(RegistrationTest, TaskIsListedOnlyAfterTheQueueDrains)
     }
 
     auto routine = make_counting(token, scheduler_make_count());
-    scheduler->add_task(routine, "reg");
+    scheduler->add_task(routine, { .name = "reg" });
 
     EXPECT_EQ(scheduler->get_task("reg"), nullptr);
     EXPECT_FALSE(listed(token, routine));
@@ -377,8 +377,8 @@ TEST_P(RegistrationTest, InitializeRunsTheFirstStepAtOnce)
     auto eager = scheduler_make_count();
     auto lazy = scheduler_make_count();
 
-    scheduler->add_task(make_counting(token, eager), "eager", true);
-    scheduler->add_task(make_counting(token, lazy), "lazy", false);
+    scheduler->add_task(make_counting(token, eager), { .name = "eager", .initialize = true });
+    scheduler->add_task(make_counting(token, lazy), { .name = "lazy" });
 
     EXPECT_EQ(eager->load(), 1);
     EXPECT_EQ(lazy->load(), 0);
@@ -415,13 +415,13 @@ TEST_F(SchedulerTest, ReplacementByNameTerminatesTheOldRoutine)
     auto first = make_counting(SchedToken::SAMPLE_ACCURATE, first_count);
     auto second = make_counting(SchedToken::SAMPLE_ACCURATE, second_count);
 
-    scheduler->add_task(first, "slot");
+    scheduler->add_task(first, { .name = "slot" });
     scheduler->process_token(SchedToken::SAMPLE_ACCURATE, 5);
 
     const int before = first_count->load();
     EXPECT_GT(before, 0);
 
-    scheduler->add_task(second, "slot");
+    scheduler->add_task(second, { .name = "slot" });
     scheduler->process_token(SchedToken::SAMPLE_ACCURATE, 5);
 
     EXPECT_TRUE(first->get_should_terminate());
@@ -432,7 +432,7 @@ TEST_F(SchedulerTest, ReplacementByNameTerminatesTheOldRoutine)
 
 TEST_F(SchedulerTest, NullAndUnknownLookupsAreHarmless)
 {
-    scheduler->add_task(nullptr, "null_task");
+    scheduler->add_task(nullptr, { .name = "null_task" });
     scheduler->process_token(SchedToken::SAMPLE_ACCURATE, 1);
 
     EXPECT_TRUE(scheduler->get_task_names().empty());
@@ -481,7 +481,7 @@ TEST_P(CancelMatrixTest, RemovesTheRoutineOrIsHarmless)
     auto routine = moment == Moment::Finished ? make_finished(token) : make_counting(token, count);
 
     if (moment != Moment::NeverAdded) {
-        scheduler->add_task(routine, "target");
+        scheduler->add_task(routine, { .name = "target" });
     }
 
     if (moment == Moment::Registered || moment == Moment::Finished) {
@@ -544,7 +544,7 @@ TEST_P(CancelOrderTest, CancelIssuedBeforeTheAddDoesNotRemoveIt)
     } else {
         scheduler->cancel_task(routine);
     }
-    scheduler->add_task(routine, "late");
+    scheduler->add_task(routine, { .name = "late" });
 
     scheduler->process_token(SchedToken::SAMPLE_ACCURATE, 5);
 
@@ -561,8 +561,8 @@ TEST_P(CancelOrderTest, CancelRemovesOnlyItsTarget)
     auto doomed = make_counting(SchedToken::SAMPLE_ACCURATE, doomed_count);
     auto kept = make_counting(SchedToken::SAMPLE_ACCURATE, kept_count);
 
-    scheduler->add_task(doomed, "doomed");
-    scheduler->add_task(kept, "kept");
+    scheduler->add_task(doomed, { .name = "doomed" });
+    scheduler->add_task(kept, { .name = "kept" });
 
     if (route == Route::ByName) {
         scheduler->cancel_task("doomed");
@@ -583,7 +583,7 @@ TEST_P(CancelOrderTest, CancellingTwiceIsHarmless)
     const Route route = GetParam();
     auto routine = make_counting(SchedToken::SAMPLE_ACCURATE, scheduler_make_count());
 
-    scheduler->add_task(routine, "twice");
+    scheduler->add_task(routine, { .name = "twice" });
     scheduler->process_token(SchedToken::SAMPLE_ACCURATE, 2);
 
     for (int i = 0; i < 2; ++i) {
@@ -624,7 +624,7 @@ TEST_F(SchedulerTest, ConcurrentSubmissionsFromManyThreadsAreAllAppliedOnce)
             for (size_t i = 0; i < PER_THREAD; ++i) {
                 scheduler->add_task(
                     make_counting(SchedToken::SAMPLE_ACCURATE, scheduler_make_count()),
-                    "t" + std::to_string(thread) + "_" + std::to_string(i));
+                    { .name = "t" + std::to_string(thread) + "_" + std::to_string(i) });
             }
             finished.fetch_add(1);
         });
@@ -654,15 +654,15 @@ TEST_F(SchedulerTest, ResubmissionFromReplacementCallbackWaitsForTheNextDrain)
 
     original->on_complete([this, rearmed, fired] {
         if (fired->fetch_add(1) == 0) {
-            scheduler->add_task(rearmed, "rearm");
+            scheduler->add_task(rearmed, { .name = "rearm" });
         }
     });
 
-    scheduler->add_task(original, "rearm");
+    scheduler->add_task(original, { .name = "rearm" });
     scheduler->process_token(SchedToken::SAMPLE_ACCURATE, 2);
     ASSERT_EQ(scheduler->get_task("rearm"), original);
 
-    scheduler->add_task(replacement, "rearm");
+    scheduler->add_task(replacement, { .name = "rearm" });
     scheduler->process_token(SchedToken::SAMPLE_ACCURATE, 1);
 
     EXPECT_EQ(fired->load(), 1);
@@ -689,7 +689,7 @@ TEST_P(RoutineCompletionTest, CompletionFiresAtFinalSuspendOnlyOnce)
         use_frame_driver();
 
     EXPECT_EQ(completions->load(), 0);
-    scheduler->add_task(routine, "single_step");
+    scheduler->add_task(routine, { .name = "single_step" });
 
     if (token == SchedToken::CONDITIONAL)
         ASSERT_TRUE(wait_until([&completions] { return completions->load() == 1; }));
@@ -717,7 +717,7 @@ TEST_P(RoutineCompletionTest, CompletionFiresWhenCancellationIsApplied)
     if (token == SchedToken::FRAME_ACCURATE)
         use_frame_driver();
 
-    scheduler->add_task(routine, "cooperative");
+    scheduler->add_task(routine, { .name = "cooperative" });
     routine.reset();
     if (token == SchedToken::CONDITIONAL)
         ASSERT_TRUE(wait_until([&steps] { return steps->load() > 0; }));
@@ -749,7 +749,7 @@ TEST_P(RoutineCompletionTest, CompletionDoesNotWaitForRetainedCancelledRoutine)
     if (token == SchedToken::FRAME_ACCURATE)
         use_frame_driver();
 
-    scheduler->add_task(routine, "retained");
+    scheduler->add_task(routine, { .name = "retained" });
     if (token == SchedToken::CONDITIONAL)
         ASSERT_TRUE(wait_until([&steps] { return steps->load() > 0; }));
 
@@ -892,11 +892,11 @@ TEST_P(RoutineCompletionTest, CallbackMayAddTaskDuringCancellationDrain)
     auto replacement = make_counting(SchedToken::SAMPLE_ACCURATE, scheduler_make_count());
     auto completions = scheduler_make_count();
     original->on_complete([this, replacement, completions] {
-        scheduler->add_task(replacement, "replacement");
+        scheduler->add_task(replacement, { .name = "replacement" });
         completions->fetch_add(1);
     });
 
-    scheduler->add_task(original, "original");
+    scheduler->add_task(original, { .name = "original" });
     if (token != SchedToken::CONDITIONAL)
         step(token, 1);
 
@@ -926,7 +926,7 @@ TEST_F(SchedulerTest, FreeRoutineRunsOnItsOwnThreadUntilCancelled)
     auto count = scheduler_make_count();
     auto routine = make_counting(SchedToken::CONDITIONAL, count);
 
-    scheduler->add_task(routine, "free");
+    scheduler->add_task(routine, { .name = "free" });
 
     ASSERT_TRUE(wait_until([&count] { return count->load() >= 3; }));
 
@@ -940,7 +940,7 @@ TEST_F(SchedulerTest, AFreeRoutineToldToStopIsNeverResumedAndGivesUpItsName)
     auto completions = scheduler_make_count();
     auto routine = make_counting(SchedToken::CONDITIONAL, stopped);
     routine->on_complete([completions] { completions->fetch_add(1); });
-    scheduler->add_task(routine, "same");
+    scheduler->add_task(routine, { .name = "same" });
     ASSERT_TRUE(wait_until([&stopped] { return stopped->load() >= 3; }));
 
     routine->set_should_terminate(true);
@@ -950,7 +950,7 @@ TEST_F(SchedulerTest, AFreeRoutineToldToStopIsNeverResumedAndGivesUpItsName)
     EXPECT_EQ(completions->load(), 1);
 
     auto next = scheduler_make_count();
-    scheduler->add_task(make_counting(SchedToken::CONDITIONAL, next), "same");
+    scheduler->add_task(make_counting(SchedToken::CONDITIONAL, next), { .name = "same" });
     EXPECT_TRUE(wait_until([&next] { return next->load() >= 3; }));
 }
 
@@ -961,9 +961,9 @@ TEST_F(SchedulerTest, AStoppedFreeRoutineNeitherHoldsBackTheOthersNorCompletesTw
     auto completions = scheduler_make_count();
     auto routine = make_counting(SchedToken::CONDITIONAL, stopped);
     routine->on_complete([completions] { completions->fetch_add(1); });
-    scheduler->add_task(routine, "stopped");
-    scheduler->add_task(Kriya::metro(0.002, [running] { running->fetch_add(1); }, SchedToken::CONDITIONAL), "metro");
-    scheduler->add_task(make_counting(SchedToken::CONDITIONAL, running), "polled");
+    scheduler->add_task(routine, { .name = "stopped" });
+    scheduler->add_task(Kriya::metro(0.002, [running] { running->fetch_add(1); }, SchedToken::CONDITIONAL), { .name = "metro" });
+    scheduler->add_task(make_counting(SchedToken::CONDITIONAL, running), { .name = "polled" });
     ASSERT_TRUE(wait_until([&stopped] { return stopped->load() >= 3; }));
 
     routine->set_should_terminate(true);
@@ -981,7 +981,7 @@ TEST_F(SchedulerTest, FreeRoutineCancelledByRoutineBeforeItIsRegistered)
     auto count = scheduler_make_count();
     auto routine = make_counting(SchedToken::CONDITIONAL, count);
 
-    scheduler->add_task(routine, "free");
+    scheduler->add_task(routine, { .name = "free" });
     EXPECT_TRUE(scheduler->cancel_task(routine));
 
     EXPECT_TRUE(settles(count));
@@ -1000,7 +1000,7 @@ TEST_F(SchedulerTest, WorkerRoutinesCancelledRightAfterTheyAreAddedAllEndOnceAnd
         auto completed = completions.emplace_back(scheduler_make_count());
         auto routine = make_counting(SchedToken::CONDITIONAL, steps);
         routine->on_complete([completed] { completed->fetch_add(1); });
-        scheduler->add_task(routine, "churn_" + std::to_string(i % 7));
+        scheduler->add_task(routine, { .name = "churn_" + std::to_string(i % 7) });
         if (i % 3 == 0) {
             std::this_thread::sleep_for(std::chrono::microseconds(50));
         }
@@ -1027,8 +1027,8 @@ TEST_F(SchedulerTest, ShutdownLetsAWaitingWorkerRoutineCleanUpButNotOneThatWasCa
     auto waiting = scheduler_make_count();
     auto cancelled = scheduler_make_count();
     const auto routine = std::make_shared<Vruta::FreeRoutine>(body(ready, cancelled));
-    scheduler->add_task(std::make_shared<Vruta::FreeRoutine>(body(ready, waiting)), "waiting");
-    scheduler->add_task(routine, "cancelled");
+    scheduler->add_task(std::make_shared<Vruta::FreeRoutine>(body(ready, waiting)), { .name = "waiting" });
+    scheduler->add_task(routine, { .name = "cancelled" });
     ASSERT_TRUE(wait_until([&ready] { return ready->load() == 2; }));
 
     EXPECT_TRUE(scheduler->cancel_task(routine));
@@ -1046,11 +1046,11 @@ TEST_F(SchedulerTest, CancellingAWorkerRoutineThatWasNeverAddedOrAlreadyEndedIsH
     EXPECT_EQ(count->load(), 0);
 
     auto other = scheduler_make_count();
-    scheduler->add_task(make_counting(SchedToken::CONDITIONAL, other), "other");
+    scheduler->add_task(make_counting(SchedToken::CONDITIONAL, other), { .name = "other" });
     auto completions = scheduler_make_count();
     const auto brief = Kriya::sequence({ { 0.0, [count] { count->fetch_add(1); } } }, SchedToken::CONDITIONAL);
     brief->on_complete([completions] { completions->fetch_add(1); });
-    scheduler->add_task(brief, "brief");
+    scheduler->add_task(brief, { .name = "brief" });
     ASSERT_TRUE(wait_until([&completions] { return completions->load() == 1; }));
 
     EXPECT_TRUE(scheduler->cancel_task(brief));
@@ -1068,8 +1068,8 @@ TEST_F(SchedulerTest, CancellingOneOfTwoRoutinesNeverTouchesTheOtherOfTheSameNam
     auto gone = scheduler_make_count();
     auto keep = Kriya::metro(0.001, [kept] { kept->fetch_add(1); }, SchedToken::CONDITIONAL, other);
     auto cancel = Kriya::metro(0.001, [gone] { gone->fetch_add(1); }, SchedToken::CONDITIONAL);
-    scheduler->add_task(keep, "same");
-    scheduler->add_task(cancel, "same");
+    scheduler->add_task(keep, { .name = "same" });
+    scheduler->add_task(cancel, { .name = "same" });
     ASSERT_TRUE(wait_until([&] { return kept->load() > 0 && gone->load() > 0; }));
 
     EXPECT_TRUE(scheduler->cancel_task(cancel));
@@ -1089,7 +1089,7 @@ TEST_P(PauseTest, PauseStopsResumingAndResumeContinues)
     }
 
     auto count = scheduler_make_count();
-    scheduler->add_task(make_counting(token, count), "paused");
+    scheduler->add_task(make_counting(token, count), { .name = "paused" });
     step(token, 3);
 
     const int running = count->load();
@@ -1116,8 +1116,8 @@ TEST_F(SchedulerTest, ResumeRestoresEachRoutinesOwnFlag)
     auto held = make_counting(SchedToken::SAMPLE_ACCURATE, scheduler_make_count());
     held->set_auto_resume(false);
 
-    scheduler->add_task(resumable, "resumable");
-    scheduler->add_task(held, "held");
+    scheduler->add_task(resumable, { .name = "resumable" });
+    scheduler->add_task(held, { .name = "held" });
     scheduler->process_token(SchedToken::SAMPLE_ACCURATE, 1);
 
     scheduler->pause_all_tasks();
@@ -1150,8 +1150,8 @@ TEST_P(TerminateAllTest, EndsEveryRoutineAndClearsTheList)
     auto first = make_counting(token, first_count);
     auto second = make_counting(token, second_count);
 
-    scheduler->add_task(first, "first");
-    scheduler->add_task(second, "second");
+    scheduler->add_task(first, { .name = "first" });
+    scheduler->add_task(second, { .name = "second" });
 
     if (registered) {
         step(token, 3);
@@ -1175,8 +1175,8 @@ TEST_P(TerminateAllTest, ShutdownNotifiesEachCompletionOnce)
     first->on_complete([completions] { completions->fetch_add(1); });
     second->on_complete([completions] { completions->fetch_add(1); });
 
-    scheduler->add_task(first, "first");
-    scheduler->add_task(second, "second");
+    scheduler->add_task(first, { .name = "first" });
+    scheduler->add_task(second, { .name = "second" });
     if (registered)
         step(token, 1);
 
@@ -1206,7 +1206,7 @@ protected:
         if (token == SchedToken::FRAME_ACCURATE) {
             use_frame_driver();
         }
-        scheduler->add_task(routine, name);
+        scheduler->add_task(routine, { .name = name });
         if (token == SchedToken::CONDITIONAL) {
             ASSERT_TRUE(wait_until([this, &name] { return scheduler->get_task(name) != nullptr; }));
         } else {
@@ -1229,7 +1229,7 @@ TEST_P(TerminationBarrierTest, SubmissionsFromCompletionCallbacksAreRejected)
     auto saw_terminating = scheduler_make_count();
 
     trigger->on_complete([&, this] {
-        scheduler->add_task(intruder, "intruder", true);
+        scheduler->add_task(intruder, { .name = "intruder", .initialize = true });
         cancel_accepted->store(scheduler->cancel_task("victim") ? 1 : 0);
         cancel_routine_accepted->store(scheduler->cancel_task(victim) ? 1 : 0);
         restart_accepted->store(scheduler->restart_task("victim") ? 1 : 0);
@@ -1358,7 +1358,7 @@ TEST_P(TerminationBarrierTest, QueuedCancelAndReplacementAreResolvedBeforeCleari
 
     seat(original, "same");
     seat(cancelled, "cancelled");
-    scheduler->add_task(replacement, "same");
+    scheduler->add_task(replacement, { .name = "same" });
     ASSERT_TRUE(scheduler->cancel_task("cancelled"));
 
     scheduler->terminate_all_tasks();
@@ -1380,7 +1380,7 @@ TEST(SchedulerConditionalTermination, WorkerIsQuiescentOnceTerminationReturns)
     auto routine = make_counting(SchedToken::CONDITIONAL, steps);
     routine->on_complete([completions] { completions->fetch_add(1); });
 
-    scheduler->add_task(routine, "free");
+    scheduler->add_task(routine, { .name = "free" });
     ASSERT_TRUE(wait_until([&steps] { return steps->load() > 0; }));
 
     scheduler->terminate_all_tasks();
@@ -1402,7 +1402,7 @@ TEST(SchedulerConditionalTermination, CallbackOnWorkerThreadCannotDeadlockTermin
         reentered->fetch_add(1);
     });
 
-    scheduler->add_task(routine, "free");
+    scheduler->add_task(routine, { .name = "free" });
     ASSERT_TRUE(wait_until([&] { return scheduler->get_task("free") != nullptr; }));
     ASSERT_TRUE(scheduler->cancel_task("free"));
 
@@ -1432,7 +1432,7 @@ TEST(SchedulerTerminationRace, AcceptedSubmissionsAreTerminatedAndRejectedOnesNe
             std::this_thread::yield();
         }
         for (int i = 0; i < ROUTINES; ++i) {
-            scheduler->add_task(routines[i], "r" + std::to_string(i));
+            scheduler->add_task(routines[i], { .name = "r" + std::to_string(i) });
         }
     });
 
@@ -1462,7 +1462,7 @@ INSTANTIATE_TEST_SUITE_P(
 TEST_F(SchedulerTest, RestartTaskReturnsALineToItsStart)
 {
     auto line = std::make_shared<Vruta::SoundRoutine>(Kriya::line(0.0F, 1.0F, 0.1F, 10, true));
-    scheduler->add_task(line, "ramp", true);
+    scheduler->add_task(line, { .name = "ramp", .initialize = true });
 
     scheduler->process_token(SchedToken::SAMPLE_ACCURATE, scheduler->seconds_to_samples(0.1) + 1);
 
@@ -1497,7 +1497,7 @@ TEST_P(ActivityTest, ActiveTasksFollowRegistrationAndCancel)
     EXPECT_FALSE(scheduler->has_active_tasks(token));
 
     auto routine = make_counting(token, scheduler_make_count());
-    scheduler->add_task(routine, "activity");
+    scheduler->add_task(routine, { .name = "activity" });
     EXPECT_FALSE(scheduler->has_active_tasks(token));
 
     step(token, 1);
@@ -1513,7 +1513,7 @@ TEST_P(ActivityTest, FinishedRoutinesAreNotActive)
     const SchedToken token = GetParam();
 
     auto routine = make_finished(token);
-    scheduler->add_task(routine, "done");
+    scheduler->add_task(routine, { .name = "done" });
     step(token, 2);
 
     EXPECT_FALSE(routine->is_active());
@@ -1529,7 +1529,7 @@ INSTANTIATE_TEST_SUITE_P(
 TEST_F(SchedulerTest, TaskStateIsReadableByName)
 {
     auto line = std::make_shared<Vruta::SoundRoutine>(Kriya::line(0.0F, 10.0F, 0.1F, 5, false));
-    scheduler->add_task(line, "state_test", true);
+    scheduler->add_task(line, { .name = "state_test", .initialize = true });
     EXPECT_EQ(scheduler->get_task_state<float>("state_test", "current_value"), nullptr);
 
     scheduler->process_token(SchedToken::SAMPLE_ACCURATE, 1);
@@ -1568,8 +1568,8 @@ TEST_F(SchedulerTest, CustomProcessorReceivesOnlyItsTokenTasks)
     auto graphics = make_counting(SchedToken::FRAME_ACCURATE, graphics_count);
     auto sound = make_counting(SchedToken::SAMPLE_ACCURATE, sound_count);
 
-    scheduler->add_task(graphics, "graphics");
-    scheduler->add_task(sound, "sound");
+    scheduler->add_task(graphics, { .name = "graphics" });
+    scheduler->add_task(sound, { .name = "sound" });
 
     scheduler->process_token(SchedToken::FRAME_ACCURATE, 3);
 
@@ -1587,7 +1587,7 @@ TEST_F(SchedulerTest, CustomProcessorReplacesDefaultProcessing)
     auto count = scheduler_make_count();
     use_frame_driver();
 
-    scheduler->add_task(make_counting(SchedToken::FRAME_ACCURATE, count), "driven");
+    scheduler->add_task(make_counting(SchedToken::FRAME_ACCURATE, count), { .name = "driven" });
     scheduler->process_token(SchedToken::FRAME_ACCURATE, 4);
 
     EXPECT_EQ(count->load(), 4);

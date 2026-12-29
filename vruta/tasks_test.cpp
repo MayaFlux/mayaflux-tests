@@ -338,7 +338,7 @@ TEST_P(MetroTest, RunsOnTheSampleToken)
 
     EXPECT_EQ(routine->get_processing_token(), SchedToken::SAMPLE_ACCURATE);
 
-    scheduler->add_task(routine, "test_metro");
+    scheduler->add_task(routine, { .name = "test_metro" });
     EXPECT_TRUE(scheduler->cancel_task("test_metro"));
 }
 
@@ -413,7 +413,7 @@ TEST_P(LineTest, StartsAtTheStartAndEndsAtTheEnd)
 
     auto routine = std::make_shared<Vruta::SoundRoutine>(
         Kriya::line(param.start, param.end, param.duration, param.step, param.restartable));
-    scheduler->add_task(routine, "", true);
+    scheduler->add_task(routine, { .initialize = true });
 
     auto value = routine->get_state<float>("current_value");
     ASSERT_NE(value, nullptr);
@@ -434,7 +434,7 @@ TEST_P(LineTest, StateSurvivesBetweenSteps)
 
     auto routine = std::make_shared<Vruta::SoundRoutine>(
         Kriya::line(param.start, param.end, param.duration, param.step, param.restartable));
-    scheduler->add_task(routine, "persistent_line", true);
+    scheduler->add_task(routine, { .name = "persistent_line", .initialize = true });
 
     run_seconds(param.duration / 2);
 
@@ -459,7 +459,7 @@ TEST_P(LineTest, RestartReturnsToTheStart)
 
     auto routine = std::make_shared<Vruta::SoundRoutine>(
         Kriya::line(param.start, param.end, param.duration, param.step, true));
-    scheduler->add_task(routine, "", true);
+    scheduler->add_task(routine, { .initialize = true });
 
     run_seconds(param.duration);
 
@@ -798,7 +798,7 @@ MAYAFLUX_TEST_WITH(TEST_F, TasksTest, TimeOperatorRemovesTheNodeAfterItsDuration
 
 TEST_F(TasksTest, NullAndUnknownTasksAreHarmless)
 {
-    scheduler->add_task(nullptr, "null_test");
+    scheduler->add_task(nullptr, { .name = "null_test" });
     scheduler->cancel_task("non_existent");
 
     run_samples(1);

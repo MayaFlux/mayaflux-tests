@@ -144,7 +144,7 @@ protected:
     {
         for (size_t i = 0; i < count; ++i) {
             frames.scheduler->add_task(
-                std::make_shared<Vruta::GraphicsRoutine>(idle_graphics()), "idle_" + std::to_string(i), false);
+                std::make_shared<Vruta::GraphicsRoutine>(idle_graphics()), { .name = "idle_" + std::to_string(i) });
         }
         frames.tick();
     }

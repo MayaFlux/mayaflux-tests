@@ -107,7 +107,7 @@ TEST_F(ConditionalWaitTest, APolledConditionResumesOnceItIsTrue)
 
     auto routine = std::make_shared<Vruta::FreeRoutine>(
         resume_on_flag(flag, resumed, polled));
-    scheduler->add_task(routine, "polled");
+    scheduler->add_task(routine, { .name = "polled" });
 
     std::this_thread::sleep_for(20ms);
     EXPECT_EQ(resumed->load(), 0);
@@ -125,7 +125,7 @@ TEST_F(ConditionalWaitTest, APolledConditionWaitsForTheIntervalUnlessWoken)
 
     auto routine = std::make_shared<Vruta::FreeRoutine>(
         resume_on_flag(flag, resumed, polled));
-    scheduler->add_task(routine, "slow_poll");
+    scheduler->add_task(routine, { .name = "slow_poll" });
     std::this_thread::sleep_for(20ms);
 
     flag->store(true);
@@ -144,7 +144,7 @@ TEST_F(ConditionalWaitTest, AWakeConditionResumesAfterTheWakeNotAfterTheInterval
 
     auto routine = std::make_shared<Vruta::FreeRoutine>(
         resume_on_flag(flag, resumed, wake_only));
-    scheduler->add_task(routine, "on_wake");
+    scheduler->add_task(routine, { .name = "on_wake" });
     std::this_thread::sleep_for(20ms);
 
     flag->store(true);
@@ -160,7 +160,7 @@ TEST_F(ConditionalWaitTest, AWakeConditionIsNotPolled)
 
     auto routine = std::make_shared<Vruta::FreeRoutine>(
         resume_on_flag(flag, resumed, wake_only));
-    scheduler->add_task(routine, "unpolled");
+    scheduler->add_task(routine, { .name = "unpolled" });
     std::this_thread::sleep_for(20ms);
 
     flag->store(true);
@@ -175,7 +175,7 @@ TEST_F(ConditionalWaitTest, ASteadyDelayResumesAfterItsDeadline)
     const auto start = std::chrono::steady_clock::now();
 
     auto routine = std::make_shared<Vruta::FreeRoutine>(resume_after_delay(0.05, resumed));
-    scheduler->add_task(routine, "delay");
+    scheduler->add_task(routine, { .name = "delay" });
 
     EXPECT_TRUE(conditional_wait_eventually([&] { return resumed->load() == 1; }));
     EXPECT_GE(std::chrono::steady_clock::now() - start, 50ms);
@@ -187,7 +187,7 @@ TEST_F(ConditionalWaitTest, ASteadyDelayDoesNotDependOnThePollInterval)
     auto resumed = make_count();
 
     auto routine = std::make_shared<Vruta::FreeRoutine>(resume_after_delay(0.05, resumed));
-    scheduler->add_task(routine, "delay_slow_poll");
+    scheduler->add_task(routine, { .name = "delay_slow_poll" });
 
     EXPECT_TRUE(conditional_wait_eventually([&] { return resumed->load() == 1; }, 1000ms));
 }
@@ -197,7 +197,7 @@ TEST_F(ConditionalWaitTest, AZeroSteadyDelaySuspendsOnceAndThenResumes)
     auto resumed = make_count();
 
     auto routine = std::make_shared<Vruta::FreeRoutine>(resume_after_delay(0.0, resumed));
-    scheduler->add_task(routine, "zero_delay");
+    scheduler->add_task(routine, { .name = "zero_delay" });
 
     EXPECT_TRUE(conditional_wait_eventually([&] { return resumed->load() == 1; }));
 }
@@ -208,7 +208,7 @@ TEST_F(ConditionalWaitTest, ATaskThatKeepsMakingProgressDoesNotWaitBetweenSteps)
     const auto start = std::chrono::steady_clock::now();
 
     auto routine = std::make_shared<Vruta::FreeRoutine>(step_through(1000, done));
-    scheduler->add_task(routine, "progress");
+    scheduler->add_task(routine, { .name = "progress" });
 
     EXPECT_TRUE(conditional_wait_eventually([&] { return done->load() == 1; }, 5000ms));
     EXPECT_LT(std::chrono::steady_clock::now() - start, 500ms);
@@ -223,7 +223,7 @@ TEST_F(ConditionalWaitTest, CancellingATaskReachesAThreadThatIsAsleep)
     auto routine = std::make_shared<Vruta::FreeRoutine>(
         resume_on_flag(flag, resumed, wake_only));
     routine->on_complete([completed]() { completed->store(true); });
-    scheduler->add_task(routine, "cancel_me");
+    scheduler->add_task(routine, { .name = "cancel_me" });
     std::this_thread::sleep_for(20ms);
 
     EXPECT_TRUE(scheduler->cancel_task("cancel_me"));
@@ -239,11 +239,11 @@ TEST_F(ConditionalWaitTest, AddingATaskReachesAThreadThatIsAsleep)
 
     auto idle = std::make_shared<Vruta::FreeRoutine>(
         resume_on_flag(first_flag, first, wake_only));
-    scheduler->add_task(idle, "idle");
+    scheduler->add_task(idle, { .name = "idle" });
     std::this_thread::sleep_for(20ms);
 
     auto added = std::make_shared<Vruta::FreeRoutine>(resume_after_delay(0.01, second));
-    scheduler->add_task(added, "added_later");
+    scheduler->add_task(added, { .name = "added_later" });
 
     EXPECT_TRUE(conditional_wait_eventually([&] { return second->load() == 1; }, 1000ms));
 }
@@ -255,7 +255,7 @@ TEST_F(ConditionalWaitTest, ShutdownReleasesAThreadThatIsAsleep)
 
     auto routine = std::make_shared<Vruta::FreeRoutine>(
         resume_on_flag(flag, resumed, wake_only));
-    scheduler->add_task(routine, "asleep");
+    scheduler->add_task(routine, { .name = "asleep" });
     std::this_thread::sleep_for(20ms);
 
     auto terminated = std::async(std::launch::async, [this]() { scheduler->terminate_all_tasks(); });
