@@ -478,6 +478,134 @@ TEST_P(EventManagerTest, UnheldCancelledHandlerStaysSilent)
     EXPECT_EQ(count->load(), 1);
 }
 
+TEST(EventManagerListTest, EventsAndNamesComeBackInTheOrderTheyWereAdded)
+{
+    Vruta::EventManager manager;
+    std::vector<std::shared_ptr<Vruta::Event>> added;
+    std::vector<std::string> names;
+    for (int i = 0; i < 300; ++i) {
+        const auto event = Rig(SourceKind::Broadcast).make(make_event_count());
+        const std::string name = i % 3 == 0 ? "" : "name_" + std::to_string(1000 - i);
+        manager.add_event(event, name);
+        added.push_back(event);
+        if (!name.empty()) {
+            names.push_back(name);
+        }
+    }
+    EXPECT_EQ(manager.get_all_events(), added);
+    EXPECT_EQ(manager.get_event_names(), names);
+}
+
+TEST(EventManagerListTest, AnUnnamedEventHasNoNameAndIsCancelledByPointer)
+{
+    Vruta::EventManager manager;
+    const auto count = make_event_count();
+    const Rig first(SourceKind::Broadcast);
+    const Rig second(SourceKind::Broadcast);
+    const auto event = first.make(count);
+    manager.add_event(event);
+    manager.add_event(second.make(count));
+
+    EXPECT_EQ(manager.get_event(""), nullptr);
+    EXPECT_EQ(manager.get_event("0"), nullptr);
+    EXPECT_FALSE(manager.cancel_event(""));
+    EXPECT_FALSE(manager.remove_event(""));
+    EXPECT_TRUE(manager.get_event_names().empty());
+
+    EXPECT_TRUE(manager.cancel_event(event));
+    EXPECT_FALSE(manager.cancel_event(event));
+    EXPECT_EQ(manager.get_all_events().size(), 1U);
+    second.fire();
+    EXPECT_EQ(count->load(), 1);
+}
+
+TEST(EventManagerListTest, AnEventAddedUnderTwoNamesLeavesBothWhenCancelledByPointer)
+{
+    Vruta::EventManager manager;
+    const auto event = Rig(SourceKind::Broadcast).make(make_event_count());
+    manager.add_event(event, "one");
+    manager.add_event(event, "two");
+
+    EXPECT_TRUE(manager.cancel_event(event));
+    EXPECT_EQ(manager.get_event("one"), nullptr);
+    EXPECT_EQ(manager.get_event("two"), nullptr);
+    EXPECT_TRUE(manager.get_all_events().empty());
+}
+
+TEST(EventManagerThreadsTest, EveryThreadAddsFindsAndRemovesItsOwn)
+{
+    constexpr int THREADS = 6;
+    constexpr int ROUNDS = 400;
+    Vruta::EventManager manager;
+    std::atomic<int> wrong { 0 };
+    {
+        std::vector<std::jthread> threads;
+        for (int t = 0; t < THREADS; ++t) {
+            threads.emplace_back([&, t] {
+                const Rig rig(SourceKind::Broadcast);
+                const auto count = make_event_count();
+                for (int i = 0; i < ROUNDS; ++i) {
+                    const auto name = std::to_string(t) + "_" + std::to_string(i);
+                    const auto event = rig.make(count);
+                    manager.add_event(event, name);
+                    wrong += manager.get_event(name) != event;
+                    (void)manager.get_all_events();
+                    (void)manager.get_event_names();
+                    rig.fire();
+                    wrong += !(i % 2 ? manager.cancel_event(name) : manager.cancel_event(event));
+                    wrong += manager.get_event(name) != nullptr;
+                }
+                wrong += count->load() != ROUNDS;
+            });
+        }
+    }
+    EXPECT_EQ(wrong.load(), 0);
+    EXPECT_TRUE(manager.get_all_events().empty());
+}
+
+TEST(EventManagerThreadsTest, OneNameFoughtOverKeepsOneEventAndEndsTheRest)
+{
+    constexpr int THREADS = 4;
+    constexpr int ROUNDS = 500;
+    Vruta::EventManager manager;
+    auto ended = make_event_count();
+    {
+        std::vector<std::jthread> threads;
+        for (int t = 0; t < THREADS; ++t) {
+            threads.emplace_back([&] {
+                for (int i = 0; i < ROUNDS; ++i) {
+                    const auto event = Rig(SourceKind::Broadcast).make(make_event_count());
+                    event->on_complete([ended] { ended->fetch_add(1); });
+                    manager.add_event(event, TARGET);
+                }
+            });
+        }
+    }
+    EXPECT_EQ(manager.get_all_events().size(), 1U);
+    EXPECT_EQ(ended->load(), THREADS * ROUNDS - 1);
+}
+
+TEST(EventManagerThreadsTest, CancellingReleasesTheEventThenAndThereWhateverIsReadingTheList)
+{
+    Vruta::EventManager manager;
+    std::atomic<bool> done { false };
+    std::jthread reader([&] {
+        while (!done.load()) {
+            (void)manager.get_event_names();
+        }
+    });
+    const Rig rig(SourceKind::Broadcast);
+    const auto count = make_event_count();
+    int late = 0;
+    for (int i = 0; i < 2000; ++i) {
+        manager.add_event(rig.make(count), TARGET);
+        manager.cancel_event(TARGET);
+        late += count.use_count() != 1;
+    }
+    done.store(true);
+    EXPECT_EQ(late, 0);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     Sources,
     EventManagerTest,
