@@ -1066,6 +1066,27 @@ namespace {
         EXPECT_TRUE(in_root(other.get_root_node(token, 0), node));
     }
 
+    TEST_P(ConduitCompositeManagerTest, AnInputUnderAnotherTokenStaysWhereItIs)
+    {
+        manager.add_to_root(inputs[2], ProcessingToken::VISUAL_RATE, 0);
+        auto& frames = manager.get_root_node(ProcessingToken::VISUAL_RATE, 0);
+        frames.process_frame();
+        auto node = std::make_shared<CompositeOpNode<>>(inputs, sum_of, manager, token);
+        node->initialize();
+
+        for (int i = 0; i < 4; ++i) {
+            root(0).process_sample();
+            root(1).process_sample();
+            frames.process_frame();
+        }
+
+        EXPECT_TRUE(in_root(frames, inputs[2]));
+        EXPECT_TRUE(has(*inputs[2], NodeState::ACTIVE));
+        EXPECT_EQ(inputs[2]->m_registered_token.load(), ProcessingToken::VISUAL_RATE);
+        EXPECT_DOUBLE_EQ(node->get_last_output(), 6.0);
+        EXPECT_EQ(in_root(root(0), inputs[0]), GetParam().keeps_inputs);
+    }
+
     INSTANTIATE_TEST_SUITE_P(
         Semantics,
         ConduitCompositeManagerTest,
