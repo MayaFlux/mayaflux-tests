@@ -1023,9 +1023,74 @@ namespace {
     INSTANTIATE_TEST_SUITE_P(Rates, GeneratorRegistrationTest,
         ::testing::Values(
             RegisteredRateCase { "Audio48000", Nodes::ProcessingToken::AUDIO_RATE, 48000, 60 },
+            RegisteredRateCase { "Audio44100", Nodes::ProcessingToken::AUDIO_RATE, 44100, 60 },
+            RegisteredRateCase { "Audio96000", Nodes::ProcessingToken::AUDIO_RATE, 96000, 144 },
             RegisteredRateCase { "Frames60", Nodes::ProcessingToken::VISUAL_RATE, 48000, 60 },
             RegisteredRateCase { "Frames144", Nodes::ProcessingToken::VISUAL_RATE, 44100, 144 }),
         [](const auto& info) { return std::string(info.param.name); });
+
+    /** Whole turns a phasor makes in one second of samples. */
+    double turns_a_second(Phasor& node, uint32_t rate)
+    {
+        double turns = 0.0;
+        double last = node.get_phase();
+        for (uint32_t n = 0; n < rate; ++n) {
+            node.process_sample(0.0);
+            turns += std::remainder(node.get_phase() - last, 1.0);
+            last = node.get_phase();
+        }
+        return turns;
+    }
+
+    TEST(GeneratorByHandRateTest, AGeneratorFollowsTheSampleRateItIsGiven)
+    {
+        for (const uint32_t rate : { 8000U, 44100U, 48000U, 96000U, 192000U }) {
+            SCOPED_TRACE(rate);
+            Phasor before(440.0F);
+            before.set_sample_rate(rate);
+            EXPECT_NEAR(turns_a_second(before, rate), 440.0, 1e-3);
+
+            Phasor after(1.0F);
+            after.set_sample_rate(rate);
+            after.set_frequency(440.0F);
+            EXPECT_NEAR(turns_a_second(after, rate), 440.0, 1e-3);
+        }
+    }
+
+    TEST(GeneratorByHandRateTest, NodesOfDifferentRatesRunSideBySide)
+    {
+        Phasor slow(100.0F);
+        Phasor fast(100.0F);
+        slow.set_sample_rate(44100);
+        fast.set_sample_rate(96000);
+        EXPECT_NEAR(turns_a_second(slow, 44100), 100.0, 1e-3);
+        EXPECT_NEAR(turns_a_second(fast, 96000), 100.0, 1e-3);
+
+        slow.set_sample_rate(96000);
+        slow.set_sample_rate(8000);
+        EXPECT_NEAR(turns_a_second(slow, 8000), 100.0, 1e-3);
+    }
+
+    TEST(GeneratorByHandRateTest, ANodeWithATimingOfItsOwnKeepsIt)
+    {
+        Phasor node(6.0F);
+        node.set_frame_rate(60);
+        node.set_gpu_compatible(true);
+        node.refresh_timing();
+        node.set_sample_rate(96000);
+
+        EXPECT_EQ(node.get_sample_rate(), 96000U);
+        EXPECT_NEAR(turns_a_second(node, 60), 6.0, 1e-6);
+    }
+
+    TEST(GeneratorByHandRateTest, FeedingTheGpuDoesNotChangeThePitch)
+    {
+        Phasor node(440.0F);
+        node.set_sample_rate(44100);
+        node.set_gpu_compatible(true);
+        node.set_sample_rate(44100);
+        EXPECT_NEAR(turns_a_second(node, 44100), 440.0, 1e-3);
+    }
 
     TEST(GeneratorRegistrationOrderTest, RegisteringForAudioDoesNotTakeANodeOffTheFrameClock)
     {
