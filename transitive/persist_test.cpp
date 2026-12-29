@@ -102,6 +102,86 @@ TEST_F(PersistentStoreTest, AnExposedObjectOutlivesTheStore)
     EXPECT_EQ(MayaFlux::live_cast<int>("persist_test/outlives").get(), watched.lock().get());
 }
 
+TEST_F(PersistentStoreTest, HeldObjectsAreListedInOrderOnceForEachTimeAndListingChangesNothing)
+{
+    std::vector<std::shared_ptr<void>> stored;
+    for (int i = 0; i < 20; ++i) {
+        stored.push_back(MayaFlux::store(std::make_shared<int>(i)));
+    }
+    stored.push_back(stored.front());
+    MayaFlux::internal::retain_persistent(stored.front());
+
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(MayaFlux::internal::held_objects(), stored);
+    }
+    EXPECT_EQ(stored.back().use_count(), 4);
+}
+
+TEST_F(PersistentStoreTest, OnlyTheGivenObjectsAreReleasedAndTheRestKeepTheirOrder)
+{
+    std::vector<std::weak_ptr<int>> watched;
+    for (int i = 0; i < 6; ++i) {
+        watched.push_back(MayaFlux::store(std::make_shared<int>(i)));
+    }
+
+    std::vector<std::shared_ptr<void>> leaving { watched[4].lock(), watched[1].lock(), std::make_shared<int>(9), nullptr };
+    MayaFlux::internal::release_held(leaving);
+    leaving.clear();
+
+    EXPECT_TRUE(watched[1].expired());
+    EXPECT_TRUE(watched[4].expired());
+    const std::vector<std::shared_ptr<void>> rest { watched[0].lock(), watched[2].lock(), watched[3].lock(), watched[5].lock() };
+    EXPECT_EQ(MayaFlux::internal::held_objects(), rest);
+}
+
+TEST_F(PersistentStoreTest, AnObjectStoredTwiceAndGivenOnceKeepsItsEarlierReference)
+{
+    const auto twice = std::make_shared<int>(1);
+    const auto between = std::make_shared<int>(2);
+    MayaFlux::store(twice);
+    MayaFlux::store(between);
+    MayaFlux::store(twice);
+
+    MayaFlux::internal::release_held(std::vector<std::shared_ptr<void>> { twice });
+    EXPECT_EQ(MayaFlux::internal::held_objects(), (std::vector<std::shared_ptr<void>> { twice, between }));
+
+    MayaFlux::internal::release_held(std::vector<std::shared_ptr<void>> { twice, twice });
+    EXPECT_EQ(MayaFlux::internal::held_objects(), (std::vector<std::shared_ptr<void>> { between }));
+}
+
+TEST_F(PersistentStoreTest, TheNewestGoesFirstHoweverItIsReleasedOrListedBefore)
+{
+    for (const bool everything : { false, true }) {
+        std::vector<int> gone;
+        std::vector<std::shared_ptr<void>> given;
+        for (int i = 0; i < 4; ++i) {
+            const std::shared_ptr<int> object(new int(i), [&gone](int* value) { gone.push_back(*value); delete value; });
+            MayaFlux::store(object);
+        }
+        (void)MayaFlux::internal::held_objects();
+        if (everything) {
+            MayaFlux::internal::cleanup_persistent_store();
+            EXPECT_EQ(gone, (std::vector<int> { 3, 2, 1, 0 }));
+            continue;
+        }
+        given = MayaFlux::internal::held_objects();
+        MayaFlux::internal::release_held(given);
+        EXPECT_TRUE(gone.empty()) << "whoever asked still holds them";
+        given.clear();
+        EXPECT_EQ(gone.size(), 4U);
+    }
+}
+
+TEST_F(PersistentStoreTest, WhatADestructorStoresWhileItIsReleasedStays)
+{
+    const auto late = std::make_shared<int>(5);
+    MayaFlux::store(std::make_shared<StoresWhenDestroyed>(late));
+
+    MayaFlux::internal::release_held(MayaFlux::internal::held_objects());
+
+    EXPECT_EQ(MayaFlux::internal::held_objects(), (std::vector<std::shared_ptr<void>> { late }));
+}
+
 TEST(LiveArenaTest, ATakenKeyKeepsItsFirstObject)
 {
     auto first = std::make_shared<int>(1);

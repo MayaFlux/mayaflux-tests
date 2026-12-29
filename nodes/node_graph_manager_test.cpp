@@ -160,6 +160,30 @@ namespace {
         EXPECT_FALSE(manager.is_node_registered(node));
     }
 
+    TEST_P(NodeGraphManagerTokenTest, RegisteredNodesHasANodeAtOnceAndOnceUntilItLeavesItsLastChannel)
+    {
+        NodeGraphManager manager;
+        const auto token = GetParam().token;
+        const auto wide = node_graph_manager_constant(1.0);
+        const auto single = node_graph_manager_constant(2.0);
+        EXPECT_TRUE(manager.get_registered_nodes().empty());
+
+        manager.add_to_root(wide, token, 0);
+        manager.add_to_root(wide, token, 1);
+        manager.add_to_root(single, token, 0);
+
+        const auto registered = [&manager] {
+            const auto nodes = manager.get_registered_nodes();
+            return std::multiset<std::shared_ptr<Node>>(nodes.begin(), nodes.end());
+        };
+        EXPECT_EQ(registered(), (std::multiset<std::shared_ptr<Node>> { wide, single }));
+
+        manager.remove_from_root(wide, token, 0);
+        EXPECT_EQ(registered(), (std::multiset<std::shared_ptr<Node>> { wide, single }));
+        manager.remove_from_root(wide, token, 1);
+        EXPECT_EQ(registered(), (std::multiset<std::shared_ptr<Node>> { single }));
+    }
+
     TEST_P(NodeGraphManagerTokenTest, ProcessTokenRunsRootsOnlyForAudioAndVisual)
     {
         int ticks = 0;

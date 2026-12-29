@@ -190,6 +190,22 @@ TEST_F(StateTest, AfterACleanupItStartsOver)
     EXPECT_EQ(MayaFlux::state<StateLate>().value, 1);
 }
 
+TEST_F(StateTest, OneStateIsReleasedAndMadeAgainWhileTheOthersStay)
+{
+    MayaFlux::state<StateLate>().value = 50;
+    auto& stays = MayaFlux::state<StateAligned>();
+    const auto stored = MayaFlux::store(std::make_shared<int>(3));
+
+    std::vector<std::shared_ptr<void>> leaving { MayaFlux::internal::held_states().front().object };
+    MayaFlux::internal::release_held(leaving);
+    leaving.clear();
+
+    EXPECT_EQ(MayaFlux::internal::held_states().size(), 1U);
+    EXPECT_EQ(&MayaFlux::state<StateAligned>(), &stays);
+    EXPECT_EQ(MayaFlux::internal::held_objects().size(), 1U);
+    EXPECT_EQ(MayaFlux::state<StateLate>().value, 1);
+}
+
 TEST_F(StateTest, OneAskedForWhileLeavingIsReleasedToo)
 {
     (void)MayaFlux::state<StateAsksWhenLeaving>();
