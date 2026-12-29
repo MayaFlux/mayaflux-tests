@@ -1,4 +1,5 @@
 #include "gtest/gtest.h"
+#include "../support/registered_rates.hpp"
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Nodes/Conduit/Constant.hpp"
@@ -962,6 +963,7 @@ namespace {
             return node;
         }
 
+        RegisteredRates back;
         Nodes::NodeGraphManager manager { GetParam().sample_rate, 512, GetParam().frame_rate };
     };
 
@@ -1092,6 +1094,77 @@ namespace {
         EXPECT_NEAR(turns_a_second(node, 44100), 440.0, 1e-3);
     }
 
+    TEST(GeneratorStartingRateTest, ANodeStartsAtTheRegisteredRateAndKeepsItsOwnAfterwards)
+    {
+        Phasor early(100.0F);
+        const uint32_t was = early.get_sample_rate();
+        for (const uint32_t rate : { 44100U, 96000U }) {
+            SCOPED_TRACE(rate);
+            const RegisteredRates registered(rate);
+            Phasor node(100.0F);
+            EXPECT_EQ(node.get_sample_rate(), rate);
+            EXPECT_NEAR(turns_a_second(node, rate), 100.0, 1e-3);
+
+            node.set_sample_rate(8000);
+            EXPECT_NEAR(turns_a_second(node, 8000), 100.0, 1e-3);
+            EXPECT_EQ(early.get_sample_rate(), was);
+        }
+        EXPECT_NEAR(turns_a_second(early, was), 100.0, 1e-3);
+    }
+
+    TEST(GeneratorStartingRateTest, AModulatorNobodyRegistersRunsAtTheFrequencyItIsGiven)
+    {
+        for (const bool registered : { true, false }) {
+            SCOPED_TRACE(registered);
+            const RegisteredRates rate(44100);
+            Nodes::NodeGraphManager manager { 44100, 512, 60 };
+            const auto inner = std::make_shared<Phasor>(5.0F);
+            const auto carrier = std::make_shared<Phasor>(inner, 100.0F);
+            if (registered)
+                manager.add_to_root(carrier, Nodes::ProcessingToken::AUDIO_RATE, 0);
+            for (int n = 0; n < 4410 * 3; ++n) {
+                if (registered)
+                    manager.get_root_node(Nodes::ProcessingToken::AUDIO_RATE, 0).process_sample();
+                else
+                    carrier->process_sample(0.0);
+            }
+            EXPECT_NEAR(std::remainder(inner->get_phase() - 0.5, 1.0), 0.0, 1e-6);
+        }
+    }
+
+    TEST(GeneratorStartingRateTest, AManagerSetsTheRatesNewNodesStartAt)
+    {
+        const RegisteredRates back;
+        const Nodes::NodeGraphManager manager { 44100, 512, 144 };
+        const Phasor node(100.0F);
+        EXPECT_EQ(node.get_sample_rate(), 44100U);
+        EXPECT_EQ(node.get_frame_rate(), 144U);
+    }
+
+    TEST(GeneratorStartingRateTest, ANodeMadeBeforeItsManagerTakesTheRateWhenRegistered)
+    {
+        const RegisteredRates back(48000);
+        const auto node = std::make_shared<Phasor>(100.0F);
+        const auto late = std::make_shared<Phasor>(1.0F);
+        Nodes::NodeGraphManager manager { 44100, 512, 60 };
+        manager.add_to_root(node, Nodes::ProcessingToken::AUDIO_RATE, 0);
+        manager.add_to_root(late, Nodes::ProcessingToken::AUDIO_RATE, 0);
+        late->set_frequency(100.0F);
+
+        EXPECT_NEAR(turns_a_second(*node, 44100), 100.0, 1e-3);
+        EXPECT_NEAR(turns_a_second(*late, 44100), 100.0, 1e-3);
+    }
+
+    TEST(GeneratorStartingRateTest, ACarrierLeavesTheRateOfItsModulatorAlone)
+    {
+        const auto inner = std::make_shared<Phasor>(5.0F);
+        inner->set_sample_rate(8000);
+        Phasor carrier(inner, 100.0F);
+        carrier.set_sample_rate(96000);
+        EXPECT_EQ(inner->get_sample_rate(), 8000U);
+        EXPECT_NEAR(turns_a_second(*inner, 8000), 5.0, 1e-6);
+    }
+
     TEST(PhasorDirectionTest, ANegativeFrequencyFallsAndWrapsInsideTheRange)
     {
         for (const float frequency : { -1.0F, -440.0F, -30000.0F, -100000.0F }) {
@@ -1132,6 +1205,7 @@ namespace {
 
     TEST(GeneratorRegistrationOrderTest, RegisteringForAudioDoesNotTakeANodeOffTheFrameClock)
     {
+        const RegisteredRates back;
         Nodes::NodeGraphManager manager { 44100, 512, 60 };
         const auto node = std::make_shared<Phasor>(1.0F);
         manager.add_to_root(node, Nodes::ProcessingToken::VISUAL_RATE, 0);

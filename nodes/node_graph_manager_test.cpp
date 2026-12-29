@@ -1,4 +1,5 @@
 #include "gtest/gtest.h"
+#include "../support/registered_rates.hpp"
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Nodes/Conduit/Constant.hpp"
@@ -113,6 +114,7 @@ namespace {
 
     TEST_P(NodeGraphManagerTokenTest, AddingTakesTheManagersRates)
     {
+        const RegisteredRates back;
         NodeGraphManager custom(44100, 256, 90);
         auto node = node_graph_manager_constant(1.0);
 
@@ -528,6 +530,7 @@ namespace {
 
     TEST_P(NodeGraphManagerNetworkTest, AddingGivesTheNetworkTheManagersRates)
     {
+        const RegisteredRates back;
         NodeGraphManager custom(44100, 256, 90);
         auto network = std::make_shared<RecordingNetwork>(GetParam().mode);
 
@@ -665,6 +668,7 @@ namespace {
 
     TEST_F(NodeGraphManagerTest, GlobalRegistrationSetsRatesOnlyTheFirstTime)
     {
+        const RegisteredRates back;
         NodeGraphManager custom(44100, 256, 90);
         auto network = std::make_shared<RecordingNetwork>();
         custom.register_network_global(network);

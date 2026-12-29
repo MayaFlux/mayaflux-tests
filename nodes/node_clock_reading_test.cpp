@@ -1,4 +1,5 @@
 #include "gtest/gtest.h"
+#include "../support/registered_rates.hpp"
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Buffers/BufferUtils.hpp"
@@ -364,6 +365,7 @@ namespace {
             void refresh_timing() override { heard = m_timing_rate; }
             uint32_t heard {};
         };
+        const RegisteredRates back;
         Nodes::NodeGraphManager manager { 48000, 512, 90 };
         const auto node = std::make_shared<Own>([](double x) { return x; });
         manager.add_to_root(node, k_frames, 0);

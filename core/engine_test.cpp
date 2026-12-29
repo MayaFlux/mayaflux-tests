@@ -1,6 +1,7 @@
 #include <chrono>
 #include <future>
 
+#include "../support/registered_rates.hpp"
 #include "../support/test_metadata.hpp"
 #include "gtest/gtest.h"
 
@@ -343,6 +344,17 @@ namespace {
         EXPECT_TRUE(engine.is_running());
         engine.End();
         EXPECT_FALSE(engine.is_running());
+    }
+
+    TEST(EngineFrameRateTest, ANodeMadeInARunningEngineStartsAtItsSampleRate)
+    {
+        const RegisteredRates back;
+        Core::Engine engine;
+        engine.Init(stream_for({ "Stereo44k1", 44100, 512, 2 }));
+        const auto node = std::make_shared<Nodes::Generator::Sine>(440.0F);
+        EXPECT_EQ(node->get_sample_rate(), engine.get_stream_info().sample_rate);
+        engine.Start();
+        engine.End();
     }
 
     TEST(EngineLifecycleTest, ShutsDownPortalsBeforeStoppingSubsystems)

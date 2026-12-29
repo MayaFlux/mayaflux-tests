@@ -1,4 +1,5 @@
 #include "gtest/gtest.h"
+#include "../support/registered_rates.hpp"
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Nodes/Generators/Impulse.hpp"
@@ -896,6 +897,7 @@ namespace {
 
     TEST(ParticleNetworkTest, ARegisteredNetworkTakesTheManagersFrameRate)
     {
+        const RegisteredRates back;
         Nodes::NodeGraphManager manager(48000, 512, 144);
         auto net = std::make_shared<ParticleNetwork>(4);
 
