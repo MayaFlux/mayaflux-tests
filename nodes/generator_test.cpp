@@ -1092,6 +1092,44 @@ namespace {
         EXPECT_NEAR(turns_a_second(node, 44100), 440.0, 1e-3);
     }
 
+    TEST(PhasorDirectionTest, ANegativeFrequencyFallsAndWrapsInsideTheRange)
+    {
+        for (const float frequency : { -1.0F, -440.0F, -30000.0F, -100000.0F }) {
+            SCOPED_TRACE(frequency);
+            Phasor node(frequency);
+            int wraps = 0;
+            node.on_phase_wrap([&wraps](const auto&) { ++wraps; });
+            for (int n = 0; n < 48000; ++n) {
+                const double value = node.process_sample(0.0);
+                ASSERT_GE(value, 0.0) << n;
+                ASSERT_LT(value, 1.0) << n;
+                ASSERT_NEAR(std::remainder(value - static_cast<double>(frequency) * n / 48000.0, 1.0), 0.0, 1e-6) << n;
+            }
+            EXPECT_NEAR(wraps, std::min(48000.0, std::abs(static_cast<double>(frequency))), 2.0);
+        }
+    }
+
+    TEST(PhasorDirectionTest, AFrequencySwungThroughZeroStaysInsideTheRange)
+    {
+        const auto sway = std::make_shared<Sine>(3.0F, 200.0);
+        Phasor node(sway, 20.0F);
+        for (int n = 0; n < 96000; ++n) {
+            const double value = node.process_sample(0.0);
+            ASSERT_GE(value, 0.0) << n;
+            ASSERT_LT(value, 1.0) << n;
+        }
+    }
+
+    TEST(PhasorDirectionTest, AStepTooSmallToHoldBelowZeroStillStaysBelowOne)
+    {
+        Phasor node(-1e-20F);
+        for (int n = 0; n < 10; ++n) {
+            const double value = node.process_sample(0.0);
+            ASSERT_GE(value, 0.0);
+            ASSERT_LT(value, 1.0);
+        }
+    }
+
     TEST(GeneratorRegistrationOrderTest, RegisteringForAudioDoesNotTakeANodeOffTheFrameClock)
     {
         Nodes::NodeGraphManager manager { 44100, 512, 60 };
