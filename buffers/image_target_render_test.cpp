@@ -39,6 +39,14 @@ void main() {
 }
 )";
 
+    /** As k_full_vertex, wound the other way. */
+    constexpr const char* k_turned_vertex = R"(#version 460
+void main() {
+    vec2 p[3] = vec2[3](vec2(-1.0, -1.0), vec2(-1.0, 3.0), vec2(3.0, -1.0));
+    gl_Position = vec4(p[gl_VertexIndex], 0.0, 1.0);
+}
+)";
+
     constexpr const char* k_red_fragment = R"(#version 460
 layout(location = 0) out vec4 color;
 void main() { color = vec4(1.0, 0.0, 0.0, 1.0); }
@@ -1990,6 +1998,84 @@ void main() { color = texture(tex, vec2(0.5)); }
     // =========================================================================
     // A view for each destination
     // =========================================================================
+
+    struct ViewSetter {
+        const char* name;
+        std::function<void(RenderProcessor&, const std::shared_ptr<ImageTarget>&, std::optional<Portal::Graphics::CullMode>)> apply;
+    };
+
+    const std::vector<ViewSetter> k_view_setters {
+        { "Fixed", [](auto& render, const auto&, auto cull) { render.set_view_transform(view_showing(0.5F), false, cull); } },
+        { "Source", [](auto& render, const auto&, auto cull) { render.set_view_transform_source([] { return view_showing(0.5F); }, false, cull); } },
+        { "Cell", [](auto& render, const auto&, auto cull) { render.set_view_cell(std::make_shared<Memory::OwnedCell<Kinesis::Viewpoint>>(Kinesis::Viewpoint {}), false, cull); } },
+        { "Destination", [](auto& render, const auto& target, auto cull) {
+             ASSERT_TRUE(render.set_destination_view({ .target = target, .transform = view_showing(0.5F), .enable_depth = false, .cull = cull }));
+         } },
+    };
+
+    class ViewCullTest : public ImageTargetRenderTest,
+                         public ::testing::WithParamInterface<ViewSetter> {
+    protected:
+        using CullMode = Portal::Graphics::CullMode;
+
+        /** Whether a triangle over the whole target reaches it after @p set has been called. */
+        template <typename Set>
+        bool draws(const char* vertex, const Set& set)
+        {
+            const auto target = make_target();
+            const Drawable drawable = add_drawable(target, vertex);
+            set(*drawable.render, target);
+            cycle();
+            return pixel(target, 16, 16).r == 255;
+        }
+
+        static void view(RenderProcessor& render, const std::shared_ptr<ImageTarget>& target, std::optional<CullMode> cull = std::nullopt)
+        {
+            GetParam().apply(render, target, cull);
+        }
+    };
+
+    TEST_P(ViewCullTest, AViewLeavesTheModeThatWasSet)
+    {
+        for (const char* vertex : { k_full_vertex, k_turned_vertex }) {
+            for (const auto mode : { CullMode::NONE, CullMode::FRONT, CullMode::BACK, CullMode::FRONT_AND_BACK }) {
+                SCOPED_TRACE(static_cast<int>(mode));
+                const bool plain = draws(vertex, [&](auto& render, const auto&) { render.set_cull_mode(mode); });
+                EXPECT_EQ(plain, draws(vertex, [&](auto& render, const auto& target) {
+                    render.set_cull_mode(mode);
+                    view(render, target);
+                }));
+                EXPECT_EQ(plain, draws(vertex, [&](auto& render, const auto& target) {
+                    view(render, target);
+                    render.set_cull_mode(mode);
+                }));
+            }
+        }
+    }
+
+    TEST_P(ViewCullTest, AViewOverNoModeDrawsBothSides)
+    {
+        for (const char* vertex : { k_full_vertex, k_turned_vertex }) {
+            EXPECT_TRUE(draws(vertex, [](auto& render, const auto& target) { view(render, target); }));
+        }
+    }
+
+    TEST_P(ViewCullTest, AModeGivenWithTheViewReplacesTheOneThatWasSetAndLasts)
+    {
+        EXPECT_FALSE(draws(k_full_vertex, [](auto& render, const auto& target) {
+            render.set_cull_mode(CullMode::NONE);
+            view(render, target, CullMode::FRONT_AND_BACK);
+            view(render, target);
+        }));
+        EXPECT_TRUE(draws(k_full_vertex, [](auto& render, const auto& target) {
+            render.set_cull_mode(CullMode::FRONT_AND_BACK);
+            view(render, target, CullMode::NONE);
+            view(render, target);
+        }));
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Setters, ViewCullTest, ::testing::ValuesIn(k_view_setters),
+        [](const auto& info) { return std::string(info.param.name); });
 
     TEST_F(ImageTargetRenderTest, TwoDestinationsOfOneProcessorDrawWithTheirOwnViews)
     {

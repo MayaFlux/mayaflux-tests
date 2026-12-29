@@ -354,8 +354,9 @@ namespace {
          * The red at the middle of the picture, seen from @p eye along Z.
          * @param wall_at Where the square stands, or nullopt for none.
          * @param depth Whether the target keeps depth.
+         * @param name_cull Whether the view of the volume is given a cull mode.
          */
-        int red(std::optional<float> wall_at, float eye = 3.0F, bool depth = true)
+        int red(std::optional<float> wall_at, float eye = 3.0F, bool depth = true, bool name_cull = true)
         {
             clear_scene();
             const Kinesis::Lattice3D lattice {
@@ -396,7 +397,11 @@ namespace {
             service->initialize_buffer(marcher);
             marcher->setup_processors(Buffers::ProcessingToken::GRAPHICS_BACKEND);
             marcher->setup_rendering({ .target_images = { target } });
-            marcher->get_render_processor()->set_view_transform(view, false, Portal::Graphics::CullMode::FRONT);
+            if (name_cull) {
+                marcher->get_render_processor()->set_view_transform(view, false, Portal::Graphics::CullMode::FRONT);
+            } else {
+                marcher->get_render_processor()->set_view_transform(view, false);
+            }
             marcher->march_processor()->configure({ .absorption = 0.5F, .emission = 1.0F,
                 .cool = glm::vec3(1.0F, 0.0F, 0.0F), .hot = glm::vec3(1.0F, 0.0F, 0.0F) });
             root->add_child_buffer(marcher);
@@ -433,6 +438,15 @@ namespace {
 
         EXPECT_GT(near_wall, 5);
         EXPECT_LT(near_wall, far_wall - 5);
+    }
+
+    TEST_F(VolumeDepthDeviceTest, AViewGivenNoCullModeShowsTheVolumeFromInsideAndOutside)
+    {
+        for (const float eye : { 3.0F, 0.5F }) {
+            const int named = red(std::nullopt, eye);
+            EXPECT_GT(named, 5);
+            EXPECT_EQ(red(std::nullopt, eye, true, false), named);
+        }
     }
 
     TEST_F(VolumeDepthDeviceTest, ATargetWithoutDepthDrawsTheWholeVolume)
