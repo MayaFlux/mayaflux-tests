@@ -98,6 +98,8 @@ inline const Case k_read_host[] = {
     { "h_glm", "ok = glm::length(*live_cast<glm::vec3>(\"h_glm\")) == 3.0F;" },
     { "h_eigen", "ok = live_cast<Eigen::Matrix2f>(\"h_eigen\")->trace() == 2.0F;" },
     { "h_node", "auto p = live_cast<Nodes::Generator::Sine>(\"h_node\"); ok = p->get_frequency() == 330.0F; p->set_frequency(660.0F);" },
+    { "h_state", "auto& s = state<hc::HostState>(); ok = s.hits == 30; s.hits = 31; s.seen.push_back(9);" },
+    { "h_state_from_the_left", "hc::HostState& s = state(); ok = &s == &state<hc::HostState>();" },
     { "h_host_only_function", "ok = hc::host_only_function(1) == 2;" },
 };
 
@@ -113,6 +115,8 @@ inline const Case k_make_live[] = {
     { "j_node", "store(\"j_node\", std::make_shared<Nodes::Generator::Sine>(550.0F)); ok = true;" },
     { "j_persistent_shared", "auto p = make_persistent_shared<double>(2.75); ok = *p == 2.75;" },
     { "j_make_live", "ok = make_live<hc::Pod>(\"j_in_arena\", hc::Pod { 6, 7.0F }) != nullptr;" },
+    { "j_state", "state<hc::LiveState>().text = std::string(64, 'x'); ok = true;" },
+    { "j_state_described", "state<Kakshya::TensorQuantization>().axis = 2; ok = std::ranges::any_of(described_states(), [](const auto& tree) { return tree.name == \"TensorQuantization\"; });" },
     { "j_format", "ok = std::format(\"{}-{:.1f}\", 1, 2.0) == \"1-2.0\";" },
     { "j_static_local", "struct S { static int next() { static int n = [] { return 40; }(); return ++n; } }; S::next(); ok = S::next() == 42;" },
 };
@@ -152,6 +156,7 @@ inline void check_host_saw_changes()
     check("wrote_shared_ptr", [] { return **live_cast<std::shared_ptr<int>>("h_sptr") == 210; });
     check("wrote_unique_ptr", [] { return **live_cast<std::unique_ptr<int>>("h_uptr") == 220; });
     check("wrote_atomic", [] { return live_cast<Counter>("h_counter")->n.load() == 5; });
+    check("wrote_state", [] { const auto& s = MayaFlux::state<HostState>(); return s.hits == 31 && s.seen == std::vector<int> { 9 }; });
     check("wrote_node", [] { return live_cast<MayaFlux::Nodes::Generator::Sine>("h_node")->get_frequency() == 660.0F; });
 
     check("j_pod", [] { auto p = live_cast<Pod>("j_pod"); return p && p->a == 4; });
@@ -174,12 +179,20 @@ inline void check_host_saw_changes()
         return false;
     });
     check("j_node", [] { auto p = live_cast<MayaFlux::Nodes::Generator::Sine>("j_node"); return p && p->get_frequency() == 550.0F; });
+    check("j_state", [] { return MayaFlux::state<LiveState>().text.size() == 64; });
+    check("j_state_described", [] {
+        const auto trees = MayaFlux::described_states();
+        const auto at = std::ranges::find(trees, "TensorQuantization", &MayaFlux::AccessorTree::name);
+        return at != trees.end() && MayaFlux::state<MayaFlux::Kakshya::TensorQuantization>().axis == 2
+            && std::ranges::any_of(at->values, [](const auto& value) { return value.name == "axis" && value.text() == "2"; });
+    });
     check("j_make_live", [] { auto p = live_cast<Pod>("j_in_arena"); return p && p->a == 6; });
 }
 
 inline void run_live_matrix()
 {
     expose_from_host();
+    MayaFlux::state<HostState>().hits = 30;
 
     std::string types = std::string(MayaFlux::Config::project_root()) + "/src/live_types.hpp";
     std::ranges::replace(types, '\\', '/');
@@ -253,13 +266,19 @@ inline void run_stop_check()
         "auto stop_probe = MayaFlux::make_live<StopProbe>(\"stop_probe\", "
         "MayaFlux::live_cast<std::atomic<int>>(\"stop_destroyed\").get());")
                           .has_value();
+    auto state_destroyed = std::make_shared<std::atomic<int>>(0);
+    MayaFlux::expose_live("stop_state_destroyed", state_destroyed);
+    const bool kept = Host::eval(
+        "struct StateProbe { std::atomic<int>* n = nullptr; ~StateProbe() { if (n) n->fetch_add(1); } }; "
+        "MayaFlux::state<StateProbe>().n = MayaFlux::live_cast<std::atomic<int>>(\"stop_state_destroyed\").get();")
+                          .has_value();
     const bool reused = Host::eval("MayaFlux::store(\"h_pod\", std::make_shared<int>(1));").has_value();
     const bool static_defined = Host::eval(
         "struct StaticProbe { std::atomic<int>* n; explicit StaticProbe(std::atomic<int>* c) : n(c) {} "
         "~StaticProbe() { n->fetch_add(1); } }; "
         "StaticProbe static_probe(MayaFlux::live_cast<std::atomic<int>>(\"stop_static_destroyed\").get());")
                                      .has_value();
-    report("HOST", "stop_session_exposes", declared && exposed && made && reused && static_defined);
+    report("HOST", "stop_session_exposes", declared && exposed && made && kept && reused && static_defined);
     report("HOST", "stop_key_of_the_last_session_is_free", arena_entries_named("h_pod") == 1);
     report("HOST", "stop_entries_listed_while_running",
         arena_entries_named("stop_shared") == 1 && arena_entries_named("stop_probe") == 1);
@@ -267,6 +286,8 @@ inline void run_stop_check()
     Host::stop_session(true);
     report("HOST", "stop_runs_the_live_destructor", destroyed->load() == 1);
     report("HOST", "stop_runs_static_destructors", static_destroyed->load() == 1);
+    report("HOST", "stop_runs_the_destructor_of_a_live_state", state_destroyed->load() == 1);
+    report("HOST", "stop_starts_the_states_over", MayaFlux::state<HostState>().hits == 3);
     report("HOST", "stop_removes_the_entries",
         arena_entries_named("stop_shared") == 0 && arena_entries_named("stop_probe") == 0
             && arena_entries_named("h_pod") == 0);

@@ -52,6 +52,15 @@ struct Box {
     T twice() const { return value + value; }
 };
 
+struct HostState {
+    int hits = 3;
+    std::vector<int> seen;
+};
+
+struct LiveState {
+    std::string text;
+};
+
 struct Thrower {
     void fire() const { throw std::runtime_error("host threw"); }
 };

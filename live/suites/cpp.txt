@@ -58,3 +58,11 @@ setup_view_inc|#include "MayaFlux/Yantra/Workflows/Common/View/View.hpp"
 @mac inline_static_shared|T("inline_static_shared", dlsym(RTLD_DEFAULT, "_ZZN8MayaFlux6Yantra6Common7paletteEvE4made") == &MayaFlux::Yantra::Common::palette());
 @mac host_tls_shared|hc::host_thread_local = 23; T("host_tls_shared", hc::host_thread_local_value() == 23); hc::host_thread_local = 17;
 @mac host_tls_per_thread|void ht_worker(int* out) { *out = hc::host_thread_local; hc::host_thread_local = 5; } int ht_seen = 0; std::thread ht_t(ht_worker, &ht_seen); ht_t.join(); T("host_tls_per_thread", ht_seen == 17 && hc::host_thread_local == 17);
+setup_state_type|struct LvStage { int hits = 0; };
+state_kept|MayaFlux::state<LvStage>().hits = 4; T("state_kept", MayaFlux::state<LvStage>().hits == 4);
+state_in_function|int lv_hit() { return ++MayaFlux::state<LvStage>().hits; } int lv_before = MayaFlux::state<LvStage>().hits; lv_hit(); T("state_in_function", MayaFlux::state<LvStage>().hits == lv_before + 1);
+state_one_line|struct LvLine { int a = 1; }& lv_line = MayaFlux::state<LvLine>(); lv_line.a = 5; T("state_one_line", MayaFlux::state<LvLine>().a == 5);
+state_unnamed|int lv_next() { struct { int n = 0; }& here = MayaFlux::state(); return ++here.n; } lv_next(); T("state_unnamed", lv_next() == 2);
+state_unnamed_apart|int lv_other() { struct { int n = 10; }& here = MayaFlux::state(); return ++here.n; } T("state_unnamed_apart", lv_other() == 11);
+state_thread|struct LvThread { std::atomic<int> n { 0 }; }; void lv_work() { for (int i = 0; i < 100; ++i) ++MayaFlux::state<LvThread>().n; } { std::vector<std::jthread> lv_ts; for (int i = 0; i < 8; ++i) lv_ts.emplace_back(lv_work); } T("state_thread", MayaFlux::state<LvThread>().n == 800);
+state_control|struct { MayaFlux::Nodes::Network::Control gain = 0.5; }& lv_ctl = MayaFlux::state(); auto lv_src = std::make_shared<MayaFlux::Nodes::Constant>(0.25); lv_src->process_sample(0.0); bool lv_plain = lv_ctl.gain.read() == 0.5; lv_ctl.gain = lv_src; bool lv_fed = lv_ctl.gain.read() == 0.25; lv_src->set_constant(0.75); lv_src->process_sample(0.0); T("state_control", lv_plain && lv_fed && lv_ctl.gain.read() == 0.75);
