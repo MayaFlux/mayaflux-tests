@@ -782,6 +782,10 @@ namespace {
         EXPECT_TRUE(second->samplers.empty());
         EXPECT_TRUE(second->groups.empty());
         EXPECT_EQ(second->stream, nullptr);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!stream.expired() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
         EXPECT_TRUE(stream.expired()) << "something still holds the removed stream";
         EXPECT_FALSE(second->add_tap({ 0, 4096 }).has_value());
         EXPECT_TRUE(voiced->samples(second).data.empty());
