@@ -29,7 +29,6 @@ endif()
 list(REMOVE_ITEM MAYAFLUX_TEST_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/test_main.cpp")
 set_source_files_properties(
     "${CMAKE_CURRENT_SOURCE_DIR}/test_main.cpp"
-    "${CMAKE_SOURCE_DIR}/src/MayaFlux/IO/Image/TinyExrImpl.cpp"
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
 )
 foreach(test_source IN LISTS MAYAFLUX_TEST_SOURCES)
@@ -87,12 +86,6 @@ foreach(test_group IN LISTS MAYAFLUX_TEST_GROUPS)
     if(APPLE AND test_group STREQUAL "core")
         target_sources(${test_target} PRIVATE "${MAYAFLUX_COCOA_PANEL_SOURCE}")
     endif()
-    if(WIN32 AND test_group STREQUAL "io")
-        target_sources(${test_target} PRIVATE
-            "${CMAKE_SOURCE_DIR}/src/MayaFlux/IO/Image/TinyExrImpl.cpp"
-        )
-    endif()
-
     set_target_properties(${test_target} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     )
