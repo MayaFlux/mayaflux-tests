@@ -1,6 +1,8 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
+#include "MayaFlux/Core/SessionManager.hpp"
+#include "MayaFlux/Core/Windowing/WindowManager.hpp"
 #include "MayaFlux/Nodes/Generators/Sine.hpp"
 #include "MayaFlux/Nodes/NodeGraphManager.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
@@ -336,6 +338,51 @@ MAYAFLUX_TEST_WITH(TEST_P, ApiCoreEngineTest, GlobalGettersOnEveryDomainThreadDo
     run_or_abort([] { MayaFlux::End(); }, "End with several global getters on the audio thread");
 
     EXPECT_FALSE(MayaFlux::is_initialized());
+}
+
+struct SessionTestState {
+    std::atomic<int> beats { 0 };
+};
+
+MAYAFLUX_TEST_WITH(TEST_P, ApiCoreEngineTest, ASessionTakesWhatItsCodeMadeAndLeavesTheRest, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::audio_output, ::MayaFlux::Test::Meta::Capability::display, ::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_present>() }))
+{
+    auto outside = std::make_shared<std::atomic<int>>(0);
+    MayaFlux::schedule_metro(0.005, [outside] { ++*outside; }, "outside");
+    const auto windows = MayaFlux::get_window_manager().window_count();
+    const auto nodes = MayaFlux::get_node_graph_manager()->get_registered_nodes().size();
+
+    const auto session = MayaFlux::create_session("inside");
+    ASSERT_NE(session, nullptr);
+    EXPECT_EQ(MayaFlux::get_session_manager()->all_sessions(), std::vector { session });
+
+    for (int round = 0; round < 3; ++round) {
+        MayaFlux::open_session(session);
+        auto& state = MayaFlux::state<SessionTestState>();
+        EXPECT_EQ(state.beats.load(), 0) << "a fresh state each time";
+        auto tone = vega.Sine(220.0F, 0.0F) | Audio;
+        auto buffer = vega.AudioBuffer() | Audio[0];
+        const auto window = MayaFlux::create_window({ .title = "session window", .width = 64, .height = 64 });
+        ASSERT_NE(window, nullptr) << "the title is free again after a release";
+        window->show();
+        MayaFlux::schedule_metro(0.005, [&state] { ++state.beats; });
+        MayaFlux::close_session(session);
+
+        EXPECT_TRUE(eventually([&] { return state.beats.load() > 2; })) << "closing leaves it running";
+        MayaFlux::release_session(session);
+
+        EXPECT_TRUE(window->should_close());
+        EXPECT_EQ(MayaFlux::get_node_graph_manager()->get_registered_nodes().size(), nodes);
+        EXPECT_TRUE(MayaFlux::internal::held_states().empty());
+    }
+
+    EXPECT_TRUE(eventually([&] { return MayaFlux::get_window_manager().window_count() == windows; }));
+    const int heard = outside->load();
+    EXPECT_TRUE(eventually([&] { return outside->load() > heard; }));
+
+    run_or_abort([] { MayaFlux::End(); }, "End after sessions");
+    EXPECT_EQ(MayaFlux::get_session_manager(), nullptr);
+    EXPECT_EQ(MayaFlux::create_session("late"), nullptr);
+    MayaFlux::release_session(session);
 }
 
 INSTANTIATE_TEST_SUITE_P(ThreadCounts, ApiCoreThreadsTest,

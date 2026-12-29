@@ -7,9 +7,11 @@
 
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Core/Engine.hpp"
+#include "MayaFlux/Core/SessionManager.hpp"
 #include "MayaFlux/Core/SubsystemManager.hpp"
 #include "MayaFlux/Core/Subsystems/AudioSubsystem.hpp"
 #include "MayaFlux/Core/Subsystems/GraphicsSubsystem.hpp"
+#include "MayaFlux/Core/Windowing/WindowManager.hpp"
 #include "MayaFlux/Kriya/Tasks.hpp"
 #include "MayaFlux/Nexus/Gallery.hpp"
 #include "MayaFlux/Nexus/Tapestry.hpp"
@@ -969,6 +971,42 @@ namespace {
         EXPECT_TRUE(engine.is_running());
         engine.End();
         EXPECT_EQ(action_of(SIGTERM).sa_handler, SIG_IGN);
+    }
+
+    TEST(EngineSessionTest, SessionsComeAndGoWhileTheEngineRuns)
+    {
+        Core::Engine engine;
+        engine.Init(stream_for({ "Stereo48k", 48000, 512, 2 }));
+        engine.Start();
+        const auto graph = engine.get_node_graph_manager();
+        const auto buffers = engine.get_buffer_manager();
+        const auto audio = Buffers::ProcessingToken::AUDIO_BACKEND;
+        const auto registered = [&] {
+            return std::array { graph->get_registered_nodes().size(), buffers->get_buffers(audio, 0).size(),
+                engine.get_scheduler()->get_added_tasks().size(), engine.get_window_manager()->window_count() };
+        };
+        const auto before = registered();
+
+        Core::SessionManager sessions { engine.get_scheduler(), engine.get_event_manager(), graph, buffers, engine.get_gallery(),
+            engine.get_window_manager(), engine.get_input_manager(), engine.get_io_manager() };
+        const auto session = sessions.create_session();
+        for (int round = 0; round < 40; ++round) {
+            sessions.open(session);
+            for (int i = 0; i < 5; ++i) {
+                graph->add_to_root(std::make_shared<Nodes::Generator::Sine>(220.0F, 0.0F), Nodes::ProcessingToken::AUDIO_RATE, 0);
+                buffers->add_buffer(std::make_shared<Buffers::AudioBuffer>(0, 512), audio, 0);
+                engine.get_scheduler()->add_task(Kriya::metro(0.005, [] { }, Vruta::ProcessingToken::SAMPLE_ACCURATE));
+            }
+            engine.get_scheduler()->add_task(Kriya::metro(0.005, [] { }, Vruta::ProcessingToken::CONDITIONAL));
+            sessions.close(session);
+            ASSERT_EQ(session->size(), 16U) << round;
+            std::this_thread::sleep_for(5ms);
+            sessions.release(session);
+        }
+
+        std::this_thread::sleep_for(100ms);
+        EXPECT_EQ(registered(), before);
+        engine.End();
     }
 
     TEST_F(EngineStartedQuitTest, EndCalledByManyThreadsAtOnceTearsDownAndCanStartAgain)
