@@ -299,6 +299,34 @@ namespace {
         EXPECT_DOUBLE_EQ(node.get_phase(), 0.5);
     }
 
+    TEST_F(GeneratorPhasorBehaviourTest, FrequencyModulatorAddsToTheFrequency)
+    {
+        Phasor modulated { std::make_shared<Constant>(500.0), 700.0F };
+        Phasor reference { 1200.0F };
+
+        expect_near(generator_run(modulated, 200), generator_run(reference, 200));
+    }
+
+    TEST_F(GeneratorPhasorBehaviourTest, EveryCarrierOfOneModulatorKeepsItsOwnBase)
+    {
+        const auto shared = std::make_shared<Sine>(3.0F, 100.0);
+        shared->add_channel_usage(0);
+        Phasor low { shared, 1000.0F };
+        Phasor high { shared, 3000.0F };
+        Sine same { 3.0F, 100.0 };
+
+        double low_phase = 0.0;
+        double high_phase = 0.0;
+        for (int n = 0; n < 400; ++n) {
+            const double shift = same.process_sample(0.0);
+            EXPECT_NEAR(low.process_sample(0.0), low_phase, 1e-9) << n;
+            EXPECT_NEAR(high.process_sample(0.0), high_phase, 1e-9) << n;
+            low_phase = std::fmod(low_phase + (1000.0 + shift) / k_rate, 1.0);
+            high_phase = std::fmod(high_phase + (3000.0 + shift) / k_rate, 1.0);
+            shared->request_reset_from_channel(0);
+        }
+    }
+
     TEST_F(GeneratorPhasorBehaviourTest, AmplitudeModulatorMultipliesTheRamp)
     {
         Phasor modulated { 12000.0F, std::make_shared<Constant>(2.0), 1.0 };
@@ -419,9 +447,17 @@ namespace {
         EXPECT_DOUBLE_EQ(modulated.get_amplitude(), 1.0);
     }
 
+    TEST_F(GeneratorImpulseBehaviourTest, FrequencyModulatorAddsToTheFrequency)
+    {
+        Impulse modulated { std::make_shared<Constant>(2000.0), 4000.0F, 1.0 };
+        Impulse reference { 6000.0F, 1.0 };
+
+        expect_near(generator_run(modulated, 200), generator_run(reference, 200));
+    }
+
     TEST_F(GeneratorImpulseBehaviourTest, NonPositiveFrequencyModulationStaysFinite)
     {
-        Impulse modulated { std::make_shared<Constant>(-5.0), 12000.0F, 1.0 };
+        Impulse modulated { std::make_shared<Constant>(-12005.0), 12000.0F, 1.0 };
 
         const auto samples = generator_run(modulated, 200);
 

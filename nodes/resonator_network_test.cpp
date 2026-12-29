@@ -388,4 +388,56 @@ TEST(ResonatorBatchTest, PerResonatorBuffersAreReusedNotAccumulated)
     EXPECT_EQ(net->get_node_audio_buffer(0)->size(), 64U);
 }
 
+TEST(ResonatorExcitationTest, ASharedExciterGivesEveryResonatorTheSameSamples)
+{
+    const std::vector<double> frequencies { 300.0, 900.0, 2700.0 };
+    const std::vector<double> sharpness { 20.0, 30.0, 40.0 };
+    int calls = 0;
+    const auto counted = [&calls] {
+        return std::make_shared<Polynomial>([&calls](double) {
+            ++calls;
+            return std::sin(0.05 * calls) + (calls % 37 == 0 ? 1.0 : 0.0);
+        });
+    };
+
+    ResonatorNetwork together(frequencies, sharpness);
+    together.set_exciter(counted());
+    together.process_batch(256);
+    together.process_batch(256);
+    EXPECT_EQ(calls, 512);
+
+    for (size_t i = 0; i < frequencies.size(); ++i) {
+        calls = 0;
+        ResonatorNetwork alone(std::vector<double> { frequencies[i] }, std::vector<double> { sharpness[i] });
+        alone.set_exciter(counted());
+        alone.process_batch(256);
+        alone.process_batch(256);
+
+        const auto shared = together.get_node_audio_buffer(i);
+        const auto own = alone.get_node_audio_buffer(0);
+        ASSERT_TRUE(shared && own);
+        EXPECT_TRUE(std::ranges::equal(*shared, *own)) << "resonator " << i;
+    }
+}
+
+TEST(ResonatorExcitationTest, ASharedExciterServesOnlyTheResonatorsWithoutOneOfTheirOwn)
+{
+    int shared_calls = 0;
+    int own_calls = 0;
+    const auto shared = std::make_shared<Polynomial>([&shared_calls](double) { ++shared_calls; return 1.0; });
+    const auto own = std::make_shared<Polynomial>([&own_calls](double) { ++own_calls; return 1.0; });
+
+    ResonatorNetwork net(std::vector<double> { 300.0, 900.0, 2700.0 }, std::vector<double> { 20.0, 20.0, 20.0 });
+    net.set_exciter(shared);
+    net.set_resonator_exciter(1, own);
+    net.process_batch(64);
+    EXPECT_EQ(shared_calls, 64);
+    EXPECT_EQ(own_calls, 64);
+
+    net.set_resonator_exciter(0, own);
+    net.set_resonator_exciter(2, own);
+    net.process_batch(64);
+    EXPECT_EQ(shared_calls, 64);
+}
+
 }
