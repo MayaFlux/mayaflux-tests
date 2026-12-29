@@ -3,6 +3,10 @@
 #include <gtest/gtest.h>
 #include "../support/test_metadata.hpp"
 
+#ifdef MAYAFLUX_PLATFORM_WINDOWS
+#include <semaphore>
+#endif
+
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
 namespace MayaFlux::Test {
@@ -89,6 +93,25 @@ namespace {
         notifier.notify();
         EXPECT_TRUE(notifier.wait_for(0ms));
     }
+
+#ifdef MAYAFLUX_PLATFORM_WINDOWS
+    /** Notifier carries its own Windows gate only while this holds. */
+    TEST(NotifierWaitTest, TheStandardSemaphoreStillOverrunsAShortTimedWaitOnWindows)
+    {
+        std::binary_semaphore gate { 0 };
+        std::array<std::chrono::steady_clock::duration, 9> took {};
+
+        for (auto& one : took) {
+            const auto start = std::chrono::steady_clock::now();
+            static_cast<void>(gate.try_acquire_for(1ms));
+            one = std::chrono::steady_clock::now() - start;
+        }
+        std::ranges::sort(took);
+
+        EXPECT_GT(took[4], 5ms) << "std::binary_semaphore keeps a short deadline now: delete Detail::Gate and "
+                                   "Notifier.cpp, and return Notifier to Transitive_Free";
+    }
+#endif
 
     TEST(NotifierStopTest, AStopCallbackReleasesAWaitingThread)
     {
