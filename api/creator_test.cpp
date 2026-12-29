@@ -1,4 +1,5 @@
 #include "gtest/gtest.h"
+#include "../support/registered_rates.hpp"
 #include "../support/test_metadata.hpp"
 
 #include "../support/audio_container.hpp"
@@ -79,6 +80,17 @@ namespace {
         PerChannel parallel_before {};
     };
 
+}
+
+// Networks
+
+TEST_F(ApiCreatorTest, ANetworkIsMadeAtTheRegisteredSampleRate)
+{
+    const RegisteredRates registered(44100);
+
+    EXPECT_EQ(vega.WaveguideNetwork(Nodes::Network::WaveguideNetwork::WaveguideType::STRING, 110.0)->get_sample_rate(), 44100U);
+    EXPECT_EQ(vega.DuctNetwork(0.6, 0.0075)->get_sample_rate(), 44100U);
+    EXPECT_EQ(vega.DuctNetwork(0.6, 0.0075, 32000.0)->get_sample_rate(), 32000U);
 }
 
 // Audio buffers
