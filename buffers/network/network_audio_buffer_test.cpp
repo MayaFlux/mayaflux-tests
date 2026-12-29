@@ -13,7 +13,6 @@ namespace {
     using Buffers::AudioBuffer;
     using Buffers::NetworkAudioBuffer;
     using Nodes::NodeGraphManager;
-    using Nodes::ProcessingToken;
     using Nodes::Network::NodeNetwork;
     using Nodes::Network::OutputMode;
 
@@ -58,7 +57,7 @@ namespace {
         std::shared_ptr<RampNetwork> registered(std::initializer_list<uint32_t> channels)
         {
             auto network = std::make_shared<RampNetwork>(GetParam(), channels);
-            manager.add_network(network, ProcessingToken::AUDIO_RATE);
+            manager.add_network(network, Nodes::ProcessingToken::AUDIO_RATE);
             return network;
         }
 
@@ -75,7 +74,7 @@ namespace {
             for (uint32_t channel = 0; channel < channels.size(); ++channel) {
                 for (const auto& buffer : channels[channel])
                     buffer->process_default();
-                manager.process_audio_networks(ProcessingToken::AUDIO_RATE, k_block, channel);
+                manager.process_audio_networks(Nodes::ProcessingToken::AUDIO_RATE, k_block, channel);
             }
         }
 
