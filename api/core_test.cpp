@@ -182,6 +182,24 @@ TEST_F(ApiCoreTest, AGetterAfterEndCreatesAFreshEngine)
     EXPECT_TRUE(MayaFlux::is_initialized());
 }
 
+TEST_F(ApiCoreTest, EndReleasesTheStatesAndTheNextEngineStartsWithNone)
+{
+    struct Tracked {
+        std::shared_ptr<int> held = std::make_shared<int>(1);
+        int value = 0;
+    };
+    MayaFlux::Init(48000, 512, 2, 0);
+    std::weak_ptr<int> watched = MayaFlux::state<Tracked>().held;
+    MayaFlux::state<Tracked>().value = 5;
+
+    MayaFlux::End();
+    EXPECT_TRUE(watched.expired());
+
+    MayaFlux::Init(48000, 512, 2, 0);
+    EXPECT_EQ(MayaFlux::state<Tracked>().value, 0);
+    MayaFlux::End();
+}
+
 TEST_F(ApiCoreTest, EndReleasesWhatTheExecutableStored)
 {
     (void)MayaFlux::get_context();
