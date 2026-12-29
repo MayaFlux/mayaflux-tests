@@ -30,11 +30,13 @@ namespace {
 
     using PerChannel = std::array<size_t, k_channels>;
 
+    /** A channel the unit does not have yet holds nothing: a device may open fewer than k_channels. */
     PerChannel held(ProcessingToken token)
     {
+        const auto manager = MayaFlux::get_buffer_manager();
         PerChannel out {};
-        for (uint32_t ch = 0; ch < k_channels; ++ch) {
-            out[ch] = MayaFlux::get_buffer_manager()->get_buffers(token, ch).size();
+        for (uint32_t ch = 0; ch < std::min(k_channels, manager->get_num_channels(token)); ++ch) {
+            out[ch] = manager->get_buffers(token, ch).size();
         }
         return out;
     }

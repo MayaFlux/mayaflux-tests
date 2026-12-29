@@ -64,6 +64,7 @@ namespace {
         std::shared_ptr<MeshAssemblyContainer> round_trip(const std::shared_ptr<MeshAssemblyContainer>& assembly)
         {
             const auto path = path_in_cwd("assembly.abc");
+            m_reader.close();
             if (!m_writer.write(path, std::shared_ptr<const MeshAssemblyContainer>(assembly))) {
                 ADD_FAILURE() << m_writer.get_last_error();
                 return nullptr;
