@@ -460,6 +460,25 @@ namespace {
         expect_near(generator_run(modulated, 200), generator_run(reference, 200));
     }
 
+    TEST_F(GeneratorImpulseBehaviourTest, ANegativeFrequencyIsSilentLikeZeroAndCarriesOnAfterwards)
+    {
+        for (const float frequency : { 0.0F, -1.0F, -12000.0F }) {
+            SCOPED_TRACE(frequency);
+            Impulse still(frequency);
+            for (const double value : generator_run(still, 1000)) {
+                ASSERT_EQ(value, 0.0);
+            }
+
+            Impulse stopped(12000.0F);
+            generator_run(stopped, 6);
+            stopped.set_frequency(frequency);
+            generator_run(stopped, 100);
+            stopped.set_frequency(12000.0F);
+            const auto again = generator_run(stopped, 400);
+            EXPECT_EQ(std::ranges::count(again, 1.0), 100);
+        }
+    }
+
     TEST_F(GeneratorImpulseBehaviourTest, NonPositiveFrequencyModulationStaysFinite)
     {
         Impulse modulated { std::make_shared<Constant>(-12005.0), 12000.0F, 1.0 };
