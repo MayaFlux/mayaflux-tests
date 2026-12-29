@@ -20,6 +20,7 @@
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/AudioBackendService.hpp"
 #include "MayaFlux/Transitive/Memory/Persist.hpp"
+#include "MayaFlux/Vruta/ChronUtils.hpp"
 #include "MayaFlux/Vruta/Clock.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 
@@ -344,6 +345,26 @@ namespace {
         EXPECT_TRUE(engine.is_running());
         engine.End();
         EXPECT_FALSE(engine.is_running());
+    }
+
+    TEST(EngineFrameRateTest, TheSchedulerIsGivenTheTargetFrameRate)
+    {
+        const RegisteredRates back;
+        for (const uint32_t target : { 144U, 30U, 0U, 60U }) {
+            SCOPED_TRACE(target);
+            const uint32_t expected = target > 0 ? target : 60U;
+            Core::GlobalGraphicsConfig graphics;
+            graphics.target_frame_rate = target;
+            Core::Engine engine;
+            engine.Init(stream_for({ "Stereo48k", 48000, 512, 2 }), graphics, {}, {});
+
+            EXPECT_EQ(Vruta::s_registered_frame_rate, expected);
+            EXPECT_EQ(Vruta::s_registered_sample_rate, 48000U);
+            EXPECT_EQ(Vruta::seconds_to_frames(2.0), 2U * expected);
+            EXPECT_EQ(engine.get_scheduler()->get_rate(Vruta::ProcessingToken::FRAME_ACCURATE), expected);
+            engine.Start();
+            engine.End();
+        }
     }
 
     TEST(EngineFrameRateTest, ANodeMadeInARunningEngineStartsAtItsSampleRate)
