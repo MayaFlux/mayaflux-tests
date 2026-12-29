@@ -1,7 +1,9 @@
 #include "gtest/gtest.h"
+#include "../support/registered_rates.hpp"
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Nodes/Generators/Logic.hpp"
+#include "MayaFlux/Nodes/NodeGraphManager.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -463,6 +465,73 @@ TEST(LogicTemporalTest, TimeAdvancesByOnePeriodPerSample)
     for (size_t i = 0; i < times.size(); ++i) {
         EXPECT_NEAR(times.at(i), static_cast<double>(i + 1) * step, 1e-9) << "i=" << i;
     }
+}
+
+struct TemporalRateCase {
+    const char* name;
+    Nodes::ProcessingToken token;
+    uint32_t sample_rate;
+    uint32_t frame_rate;
+
+    [[nodiscard]] double rate() const { return token == Nodes::ProcessingToken::AUDIO_RATE ? sample_rate : frame_rate; }
+};
+
+class LogicTemporalRateTest : public ::testing::TestWithParam<TemporalRateCase> {
+protected:
+    static double seconds_after(Logic& node, const double& time, int runs)
+    {
+        for (int n = 0; n < runs; ++n) {
+            node.process_sample(0.0);
+        }
+        return time;
+    }
+};
+
+TEST_P(LogicTemporalRateTest, ARegisteredNodeCountsTheSecondsOfItsClock)
+{
+    const auto& at = GetParam();
+    const RegisteredRates back;
+    Nodes::NodeGraphManager manager { at.sample_rate, 512, at.frame_rate };
+    double time {};
+    const auto node = std::make_shared<Logic>([&time](double, double now) { time = now; return true; });
+    manager.add_to_root(node, at.token, 0);
+
+    EXPECT_NEAR(seconds_after(*node, time, static_cast<int>(at.rate()) * 2), 2.0, 1e-6);
+}
+
+TEST_P(LogicTemporalRateTest, ANodeRunByHandCountsTheSecondsOfTheRateItIsGiven)
+{
+    const auto& at = GetParam();
+    double time {};
+    Logic node([&time](double, double now) { time = now; return true; });
+    if (at.token == Nodes::ProcessingToken::AUDIO_RATE) {
+        node.set_sample_rate(at.sample_rate);
+    } else {
+        node.set_frame_rate(at.frame_rate);
+        node.set_gpu_compatible(true);
+        node.refresh_timing();
+    }
+
+    EXPECT_NEAR(seconds_after(node, time, static_cast<int>(at.rate()) * 2), 2.0, 1e-6);
+}
+
+INSTANTIATE_TEST_SUITE_P(Rates, LogicTemporalRateTest,
+    ::testing::Values(
+        TemporalRateCase { "Audio48000", Nodes::ProcessingToken::AUDIO_RATE, 48000, 60 },
+        TemporalRateCase { "Audio44100", Nodes::ProcessingToken::AUDIO_RATE, 44100, 60 },
+        TemporalRateCase { "Frames60", Nodes::ProcessingToken::VISUAL_RATE, 48000, 60 },
+        TemporalRateCase { "Frames144", Nodes::ProcessingToken::VISUAL_RATE, 44100, 144 }),
+    [](const auto& info) { return std::string(info.param.name); });
+
+TEST(LogicTemporalTest, FeedingTheGpuFromAudioDoesNotChangeItsTime)
+{
+    double time {};
+    Logic node([&time](double, double now) { time = now; return true; });
+    node.set_gpu_compatible(true);
+    for (int n = 0; n < 48000; ++n) {
+        node.process_sample(0.0);
+    }
+    EXPECT_NEAR(time, 1.0, 1e-6);
 }
 
 class TemporalWindowTest : public ::testing::TestWithParam<size_t> { };
