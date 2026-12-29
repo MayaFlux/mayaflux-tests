@@ -7,6 +7,7 @@
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "MayaFlux/Buffers/Textures/TextureBuffer.hpp"
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
@@ -669,6 +670,63 @@ void main() { color = texture(tex, vec2(0.5)); }
         tick();
         EXPECT_TRUE(root->get_renderable_buffers().empty());
         present();
+    }
+
+    TEST_F(ImageTargetRenderTest, WritingRangesAsksTheTargetToRedrawAndWritingNoneDoesNot)
+    {
+        auto* service = Registry::BackendRegistry::instance()
+                            .get_service<Registry::Service::BufferService>();
+        const auto mapped = std::make_shared<VKBuffer>(64, VKBuffer::Usage::STAGING, Kakshya::DataModality::UNKNOWN);
+        service->initialize_buffer(mapped);
+        ASSERT_TRUE(mapped->is_host_visible());
+        auto target = make_target();
+        auto& drawable = add_drawable(target);
+        ASSERT_FALSE(drawable.buffer->is_host_visible());
+        const std::array<uint8_t, 64> bytes {};
+        const std::array<std::pair<size_t, size_t>, 1> some { { { 0, 16 } } };
+        const std::array<std::pair<size_t, size_t>, 1> none { { { 8, 8 } } };
+        std::shared_ptr<VKBuffer> staging;
+
+        for (const auto& buffer : { drawable.buffer, mapped }) {
+            std::ignore = buffer->take_content_dirty();
+            Buffers::upload_intervals(bytes.data(), none, buffer, staging);
+            EXPECT_FALSE(buffer->take_content_dirty());
+            Buffers::upload_intervals(bytes.data(), some, buffer, staging);
+            EXPECT_TRUE(buffer->take_content_dirty());
+        }
+        service->destroy_buffer(mapped);
+
+        cycle();
+        tick();
+        ASSERT_TRUE(root->get_renderable_buffers().empty());
+        present();
+        Buffers::upload_intervals(bytes.data(), some, drawable.buffer, staging);
+        tick();
+        EXPECT_EQ(root->get_renderable_buffers().size(), 1U);
+        present();
+    }
+
+    TEST_F(ImageTargetRenderTest, ANewSamplerOnATextureIsNewContentAndARefusedOneIsNot)
+    {
+        const auto target = make_target();
+        const auto texture = std::make_shared<Buffers::TextureBuffer>(4, 4, Portal::Graphics::ImageFormat::RGBA8);
+        auto* service = Registry::BackendRegistry::instance()
+                            .get_service<Registry::Service::BufferService>();
+        service->initialize_buffer(texture);
+        texture->setup_processors(ProcessingToken::GRAPHICS_BACKEND);
+        const Portal::Graphics::SamplerConfig nearest { .mag_filter = Portal::Graphics::FilterMode::NEAREST };
+
+        std::ignore = texture->take_content_dirty();
+        texture->set_sampler(nearest);
+        EXPECT_FALSE(texture->take_content_dirty());
+
+        texture->setup_rendering({ .target_images = { target } });
+        drawables.push_back({ texture, texture->get_render_processor() });
+        std::ignore = texture->take_content_dirty();
+        texture->set_sampler("no such binding", nearest);
+        EXPECT_FALSE(texture->take_content_dirty());
+        texture->set_sampler(nearest);
+        EXPECT_TRUE(texture->take_content_dirty());
     }
 
     TEST_F(ImageTargetRenderTest, TakingTheDirtyFlagClearsIt)
