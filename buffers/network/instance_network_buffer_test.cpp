@@ -527,6 +527,26 @@ TEST_F(InstanceNetworkBufferDeviceTest, NonIndexedTemplateUploadsNoIndexStream)
     EXPECT_EQ(buffer->get_index_buffer_size(), 0U);
 }
 
+TEST_F(InstanceNetworkBufferDeviceTest, ATemplateWithoutIndicesIsDrawnWithTheCountItHasNow)
+{
+    const auto shape = point_template();
+    auto net = std::make_shared<InstanceNetwork>();
+    net->add_slot("only", shape);
+    attach(net);
+    ASSERT_TRUE(buffer->get_vertex_layout().has_value());
+    const auto stride = buffer->get_vertex_layout()->stride_bytes;
+
+    for (const uint32_t count : { 5U, 2U, 300U, 1U }) {
+        shape->set_geometry(std::vector<Nodes::Vertex>(count));
+        shape->compute_frame();
+        buffer->process_default();
+
+        EXPECT_EQ(buffer->get_vertex_layout()->vertex_count, count);
+        EXPECT_EQ(buffer->get_vertex_layout()->stride_bytes, stride);
+        EXPECT_FALSE(buffer->has_index_buffer());
+    }
+}
+
 TEST_F(InstanceNetworkBufferDeviceTest, ATemplateThatHasNotComputedIsNotReadAsItsPreallocatedBlock)
 {
     const auto shape = uncomputed_quad_template();
