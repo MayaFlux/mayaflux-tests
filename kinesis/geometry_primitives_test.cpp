@@ -125,4 +125,82 @@ TEST(KinesisPrimitivesTest, GridTriangulatesBothFacesAndSurfacesOne)
     EXPECT_FALSE(Kinesis::generate_explicit_surface(heights, 5, 5, glm::vec2(1.F)).is_valid());
 }
 
+namespace {
+
+    struct RevolutionCase {
+        const char* name;
+        std::function<glm::vec2(float)> profile;
+        /** Which way the surface should face at a point, or zero where any way will do. */
+        std::function<glm::vec3(glm::vec3)> outward;
+        float sweep { glm::two_pi<float>() };
+    };
+
+    glm::vec3 from_axis(glm::vec3 at) { return { at.x, 0.F, at.z }; }
+
+    const std::vector<RevolutionCase> k_revolutions {
+        { .name = "SphereDown", .profile = [](float t) { return glm::vec2(std::sin(glm::pi<float>() * t), std::cos(glm::pi<float>() * t)); }, .outward = [](glm::vec3 at) { return at; } },
+        { .name = "SphereUp", .profile = [](float t) { return glm::vec2(std::sin(glm::pi<float>() * t), -std::cos(glm::pi<float>() * t)); }, .outward = [](glm::vec3 at) { return at; } },
+        { .name = "CylinderUp", .profile = [](float t) { return glm::vec2(0.5F, 2.F * t); }, .outward = from_axis },
+        { .name = "CylinderDown", .profile = [](float t) { return glm::vec2(0.5F, 2.F - 2.F * t); }, .outward = from_axis },
+        { .name = "CylinderPastTheAxis", .profile = [](float t) { return glm::vec2(-0.5F, 2.F * t); }, .outward = from_axis },
+        { .name = "VaseUp", .profile = [](float t) { return glm::vec2(0.5F + 0.3F * std::sin(t * 9.F), t * 2.F - 1.F); }, .outward = from_axis },
+        { .name = "ConeDown", .profile = [](float t) { return glm::vec2(0.3F * t, 0.3F - 0.6F * t); }, .outward = from_axis },
+        { .name = "Ring", .profile = [](float t) { const float a = glm::two_pi<float>() * t; return glm::vec2(1.F + 0.25F * std::cos(a), 0.25F * std::sin(a)); }, .outward = [](glm::vec3 at) { return at - glm::normalize(from_axis(at)); } },
+        { .name = "RingTheOtherWay", .profile = [](float t) { const float a = -glm::two_pi<float>() * t; return glm::vec2(1.F + 0.25F * std::cos(a), 0.25F * std::sin(a)); }, .outward = [](glm::vec3 at) { return at - glm::normalize(from_axis(at)); } },
+        { .name = "FlatDisc", .profile = [](float t) { return glm::vec2(t, 0.25F); }, .outward = [](glm::vec3) { return glm::vec3(0.F, 1.F, 0.F); } },
+        { .name = "HalfTurn", .profile = [](float t) { return glm::vec2(0.5F, t); }, .outward = from_axis, .sweep = glm::pi<float>() },
+        { .name = "TurnedBackwards", .profile = [](float t) { return glm::vec2(0.5F, t); }, .outward = from_axis, .sweep = -glm::two_pi<float>() },
+        { .name = "Steps", .profile = [](float t) { return glm::vec2(0.5F, std::floor(t * 4.F)); }, .outward = from_axis },
+    };
+
+    class RevolutionTest : public ::testing::TestWithParam<RevolutionCase> {
+    protected:
+        void SetUp() override
+        {
+            const auto& bytes = std::get<std::vector<uint8_t>>(mesh.vertex_variant);
+            vertices.resize(mesh.vertex_count());
+            ASSERT_EQ(bytes.size(), vertices.size() * sizeof(Kakshya::MeshVertex));
+            std::memcpy(vertices.data(), bytes.data(), bytes.size());
+        }
+
+        Kakshya::MeshData mesh = Kinesis::generate_revolution(GetParam().profile, 24, 32, GetParam().sweep);
+        std::vector<Kakshya::MeshVertex> vertices;
+    };
+
+}
+
+TEST_P(RevolutionTest, EveryNormalIsOfUnitLengthAndFacesOutward)
+{
+    for (const auto& vertex : vertices) {
+        ASSERT_NEAR(glm::length(vertex.normal), 1.F, 1e-3F);
+        const glm::vec3 outward = GetParam().outward(vertex.position);
+        if (glm::length(outward) > 1e-3F) {
+            ASSERT_GT(glm::dot(vertex.normal, outward), 0.F)
+                << vertex.position.x << ", " << vertex.position.y << ", " << vertex.position.z;
+        }
+    }
+}
+
+TEST_P(RevolutionTest, TheWindingAgreesWithTheNormals)
+{
+    const auto& indices = std::get<std::vector<uint32_t>>(mesh.index_variant);
+    ASSERT_EQ(indices.size(), 24U * 32U * 6U);
+    size_t faces = 0;
+    for (size_t i = 0; i < indices.size(); i += 3) {
+        const auto& a = vertices.at(indices[i]);
+        const auto& b = vertices.at(indices[i + 1]);
+        const auto& c = vertices.at(indices[i + 2]);
+        const glm::vec3 face = glm::cross(b.position - a.position, c.position - a.position);
+        if (glm::length(face) < 1e-6F) {
+            continue;
+        }
+        ++faces;
+        ASSERT_GT(glm::dot(face, a.normal + b.normal + c.normal), 0.F) << "triangle " << i / 3;
+    }
+    EXPECT_GT(faces, 0U);
+}
+
+INSTANTIATE_TEST_SUITE_P(Profiles, RevolutionTest, ::testing::ValuesIn(k_revolutions),
+    [](const auto& info) { return std::string(info.param.name); });
+
 }
