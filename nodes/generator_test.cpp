@@ -1197,7 +1197,7 @@ namespace {
                 ASSERT_LT(value, 1.0) << n;
                 ASSERT_NEAR(std::remainder(value - static_cast<double>(frequency) * n / 48000.0, 1.0), 0.0, 1e-6) << n;
             }
-            EXPECT_NEAR(wraps, std::min(48000.0, std::abs(static_cast<double>(frequency))), 2.0);
+            EXPECT_NEAR(wraps, std::min<double>(48000.0, std::abs(static_cast<double>(frequency))), 2.0);
         }
     }
 

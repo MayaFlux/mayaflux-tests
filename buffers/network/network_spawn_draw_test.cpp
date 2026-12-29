@@ -133,7 +133,7 @@ namespace {
                 }
                 float nearest = std::numeric_limits<float>::max();
                 for (size_t i = 0; i < simulated; ++i) {
-                    nearest = std::min(nearest, glm::distance(position(copy), position(i)));
+                    nearest = std::min<float>(nearest, glm::distance(position(copy), position(i)));
                 }
                 distances.push_back(nearest);
             }
