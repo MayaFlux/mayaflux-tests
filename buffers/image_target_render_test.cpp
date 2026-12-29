@@ -7,6 +7,7 @@
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexLayout.hpp"
@@ -631,6 +632,34 @@ void main() { color = texture(tex, vec2(0.5)); }
         drawable.buffer->mark_dirty_range(0, 16);
         tick();
         EXPECT_EQ(root->get_renderable_buffers().size(), 1U);
+        present();
+    }
+
+    TEST_F(ImageTargetRenderTest, AnUploadIntoDeviceMemoryAsksTheTargetToRedrawAndARefusedOneDoesNot)
+    {
+        auto target = make_target();
+        auto& drawable = add_drawable(target);
+        ASSERT_FALSE(drawable.buffer->is_host_visible());
+        cycle();
+        tick();
+        ASSERT_TRUE(root->get_renderable_buffers().empty());
+        present();
+
+        const auto staging = Buffers::create_staging_buffer(drawable.buffer->get_size_bytes());
+        const std::array<uint8_t, 16> bytes {};
+        EXPECT_ANY_THROW(Buffers::upload_to_gpu(bytes.data(), bytes.size(), drawable.buffer, staging,
+            drawable.buffer->get_size_bytes()));
+        tick();
+        EXPECT_TRUE(root->get_renderable_buffers().empty());
+        present();
+
+        Buffers::upload_to_gpu(bytes.data(), bytes.size(), drawable.buffer, staging);
+        tick();
+        EXPECT_EQ(root->get_renderable_buffers().size(), 1U);
+        present();
+
+        tick();
+        EXPECT_TRUE(root->get_renderable_buffers().empty());
         present();
     }
 

@@ -271,6 +271,39 @@ namespace {
         EXPECT_FALSE(node.has_indices());
     }
 
+    TEST_F(MeshWriterNodeTest, TheMeshRevisionGrowsWithEveryChangeOfTheMesh)
+    {
+        const auto grows = [this](const char* what, const auto& change) {
+            const auto held = node.get_mesh_revision();
+            change();
+            EXPECT_GT(node.get_mesh_revision(), held) << what;
+        };
+
+        grows("mesh", [this] { load_quad(); });
+        grows("the same mesh again", [this] { load_quad(); });
+        grows("vertices", [this] { node.set_mesh_vertices(mesh_writer_node_make_vertices(4, 9.0F)); });
+        grows("indices", [this] { node.set_mesh_indices(std::vector<uint32_t> { 0, 2, 1 }); });
+        const auto data = node.get_mesh_data();
+        ASSERT_TRUE(data.has_value());
+        grows("mesh data", [this, &data] { node.set_mesh(*data); });
+        grows("clear", [this] { node.clear_mesh(); });
+    }
+
+    TEST_F(MeshWriterNodeTest, TheMeshRevisionStaysWhereTheMeshDoes)
+    {
+        load_quad();
+        const auto held = node.get_mesh_revision();
+
+        node.compute_frame();
+        node.clear_gpu_update_flag();
+        node.mark_vertex_data_dirty(true);
+        node.compute_frame();
+        node.set_mesh(Kakshya::MeshData::empty());
+
+        EXPECT_EQ(node.get_mesh_revision(), held);
+        EXPECT_EQ(node.get_mesh_vertex_count(), 4U);
+    }
+
     TEST_F(MeshWriterNodeTest, EmptyNodeFramesAreHarmlessAndStaySettled)
     {
         node.compute_frame();

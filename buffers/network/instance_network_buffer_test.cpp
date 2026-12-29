@@ -193,6 +193,177 @@ TEST_F(InstanceNetworkBufferDeviceTest, ProcessorUploadsEachTransformAndSetsTheI
     EXPECT_EQ(render->get_instance_count(), 2U);
 }
 
+TEST_F(InstanceNetworkBufferDeviceTest, ACycleBeforeRenderingIsSetUpDoesNotLoseTheInstanceCount)
+{
+    network = std::make_shared<InstanceNetwork>();
+    const auto shape = point_template();
+    for (int i = 0; i < 5; ++i)
+        network->add_slot("", shape);
+
+    buffer = std::make_shared<InstanceNetworkBuffer>(network);
+    service->initialize_buffer(buffer);
+    buffer->setup_processors(ProcessingToken::GRAPHICS_BACKEND);
+    buffer->process_default();
+    ASSERT_TRUE(std::ranges::none_of(network->slots(), [](const auto& slot) { return slot.dirty; }));
+
+    window = std::make_shared<ScriptedWindow>(320, 240);
+    buffer->setup_rendering(InstanceNetworkBuffer::RenderConfig {
+        .target_window = window, .triangulate = true });
+    EXPECT_EQ(buffer->get_render_processor()->get_instance_count(), 5U);
+    buffer->process_default();
+    EXPECT_EQ(buffer->get_render_processor()->get_instance_count(), 5U);
+
+    network->add_slot("late", shape);
+    buffer->process_default();
+    EXPECT_EQ(buffer->get_render_processor()->get_instance_count(), 6U);
+}
+
+TEST_F(InstanceNetworkBufferDeviceTest, AStillTemplateIsNotUploadedAgain)
+{
+    auto net = std::make_shared<InstanceNetwork>();
+    const auto shape = indexed_quad_template();
+    net->add_slot("left", shape);
+    net->add_slot("right", shape);
+    attach(net);
+    std::ignore = buffer->take_content_dirty();
+
+    net->process_batch(1);
+    buffer->process_default();
+    EXPECT_FALSE(buffer->take_content_dirty());
+
+    auto vertices = shape->get_mesh_vertices();
+    vertices[2].position.x = 0.75F;
+    shape->set_mesh_vertices(vertices);
+    net->process_batch(1);
+    buffer->process_default();
+    EXPECT_TRUE(buffer->take_content_dirty());
+
+    const size_t bytes = vertices.size() * sizeof(Nodes::MeshVertex);
+    const auto uploaded = read_raw_buffer(buffer->get_buffer(), bytes);
+    EXPECT_EQ(std::memcmp(uploaded.data(), vertices.data(), bytes), 0);
+}
+
+TEST_F(InstanceNetworkBufferDeviceTest, NetworksSharingATemplateEachFollowItsChanges)
+{
+    const auto shape = indexed_quad_template();
+    const auto network_of = [&shape] {
+        auto net = std::make_shared<InstanceNetwork>();
+        net->add_slot("only", shape);
+        return net;
+    };
+    attach(network_of());
+    const auto first = buffer;
+    const auto first_render = buffer->get_render_processor();
+    const auto first_window = window;
+    attach(network_of());
+    const auto second = buffer;
+
+    const std::vector<uint32_t> turned { 2, 1, 0, 3, 2, 0 };
+    auto vertices = shape->get_mesh_vertices();
+    vertices[0].position.y = -0.9F;
+    shape->set_mesh(vertices, turned);
+    shape->compute_frame();
+
+    const size_t bytes = vertices.size() * sizeof(Nodes::MeshVertex);
+    for (const auto& shown : { first, second }) {
+        shown->process_default();
+        const auto uploaded = read_raw_buffer(shown->get_buffer(), bytes);
+        EXPECT_EQ(std::memcmp(uploaded.data(), vertices.data(), bytes), 0);
+        const auto indices = read_raw_buffer(shown->get_index_buffer(), turned.size() * sizeof(uint32_t));
+        EXPECT_EQ(std::memcmp(indices.data(), turned.data(), indices.size()), 0);
+    }
+
+    first->get_processing_chain()->remove_processor_anywhere(first_render, first);
+    first->set_default_processor(nullptr);
+    service->destroy_buffer(first);
+}
+
+/** A node that writes its record in place and says no more than that it is dirty. */
+class InPlaceNode : public GeometryLeafNode {
+public:
+    using GeometryLeafNode::GeometryLeafNode;
+
+    void move_to(float x)
+    {
+        std::memcpy(m_vertex_buffer.data() + offsetof(Nodes::Vertex, position), &x, sizeof(x));
+        m_vertex_data_dirty = true;
+    }
+};
+
+TEST_F(InstanceNetworkBufferDeviceTest, ATemplateWrittenInPlaceIsUploaded)
+{
+    auto shape = std::make_shared<InPlaceNode>(std::vector<Nodes::Vertex> { Nodes::Vertex {} });
+    shape->set_primitive_topology(Portal::Graphics::PrimitiveTopology::POINT_LIST);
+    shape->compute_frame();
+    auto net = std::make_shared<InstanceNetwork>();
+    net->add_slot("only", shape);
+    attach(net);
+
+    for (const float x : { 0.5F, -0.25F, 0.5F }) {
+        shape->move_to(x);
+        buffer->process_default();
+        const auto uploaded = read_raw_buffer(buffer->get_buffer(), sizeof(Nodes::Vertex));
+        EXPECT_EQ(std::memcmp(uploaded.data(), shape->get_vertex_data().data(), uploaded.size()), 0) << x;
+    }
+}
+
+TEST_F(InstanceNetworkBufferDeviceTest, ATemplateMayGrowShrinkAndComeBack)
+{
+    const auto quads = [](uint32_t count, float shift) {
+        std::pair<std::vector<Nodes::MeshVertex>, std::vector<uint32_t>> out;
+        for (uint32_t q = 0; q < count; ++q) {
+            for (const auto corner : { glm::vec2(0, 0), glm::vec2(1, 0), glm::vec2(1, 1), glm::vec2(0, 1) }) {
+                Nodes::MeshVertex vertex {};
+                vertex.position = { corner.x + shift, corner.y + static_cast<float>(q), 0.0F };
+                out.first.push_back(vertex);
+            }
+            for (const uint32_t i : { 0U, 1U, 2U, 0U, 2U, 3U })
+                out.second.push_back(q * 4 + i);
+        }
+        return out;
+    };
+
+    const auto shape = indexed_quad_template();
+    auto net = std::make_shared<InstanceNetwork>();
+    net->add_slot("only", shape);
+    attach(net);
+
+    for (const auto& [count, shift] : { std::pair { 40U, 0.0F }, std::pair { 1U, 2.0F }, std::pair { 40U, 0.0F }, std::pair { 40U, 1.0F } }) {
+        SCOPED_TRACE(count);
+        const auto [vertices, indices] = quads(count, shift);
+        shape->clear_mesh();
+        net->process_batch(1);
+        buffer->process_default();
+        shape->set_mesh(vertices, indices);
+        net->process_batch(1);
+        buffer->process_default();
+
+        const auto records = read_raw_buffer(buffer->get_buffer(), vertices.size() * sizeof(Nodes::MeshVertex));
+        EXPECT_EQ(std::memcmp(records.data(), vertices.data(), records.size()), 0);
+        ASSERT_EQ(buffer->get_index_buffer_size(), indices.size() * sizeof(uint32_t));
+        const auto drawn = read_raw_buffer(buffer->get_index_buffer(), buffer->get_index_buffer_size());
+        EXPECT_EQ(std::memcmp(drawn.data(), indices.data(), drawn.size()), 0);
+    }
+}
+
+TEST_F(InstanceNetworkBufferDeviceTest, AProcessorAttachedAgainFillsItsNewIndexBuffer)
+{
+    const auto shape = indexed_quad_template();
+    auto net = std::make_shared<InstanceNetwork>();
+    net->add_slot("only", shape);
+    attach(net);
+
+    const auto processor = buffer->get_ssbo_processor();
+    buffer->set_default_processor(nullptr);
+    buffer->set_default_processor(processor);
+    buffer->process_default();
+
+    const auto expected = shape->get_index_data();
+    ASSERT_EQ(buffer->get_index_buffer_size(), expected.size_bytes());
+    const auto actual = read_raw_buffer(buffer->get_index_buffer(), expected.size_bytes());
+    EXPECT_EQ(std::memcmp(actual.data(), expected.data(), actual.size()), 0);
+}
+
 TEST_F(InstanceNetworkBufferDeviceTest, ProcessorUploadsEachSlotsPayloadAndRewritesItWhenDirty)
 {
     auto net = std::make_shared<InstanceNetwork>();
@@ -529,6 +700,42 @@ TEST_F(InstanceNetworkLayerTest, EachInstanceDrawsTheImageOfItsTextureEntry)
 
     EXPECT_EQ(left_of(pixels), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
     EXPECT_EQ(right_of(pixels), (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
+}
+
+TEST_F(InstanceNetworkLayerTest, EveryInstanceIsDrawnWhenACycleRanBeforeRenderingWasSetUp)
+{
+    make_pair();
+    buffer->process_default();
+    buffer->process_default();
+    buffer->set_layer_table(table);
+    set_up_rendering();
+
+    const auto pixels = draw();
+
+    EXPECT_EQ(left_of(pixels), (std::array<uint8_t, 4> { 0, 255, 0, 255 }));
+    EXPECT_EQ(right_of(pixels), (std::array<uint8_t, 4> { 255, 0, 0, 255 }));
+}
+
+TEST_F(InstanceNetworkLayerTest, AStillTemplateKeepsDrawingAndAChangedOneIsRedrawn)
+{
+    const auto shape = indexed_quad_template();
+    make_pair(shape);
+    buffer->set_layer_table(table);
+    set_up_rendering();
+
+    const auto first = draw();
+    std::ignore = draw();
+    EXPECT_EQ(draw(), first);
+
+    auto vertices = shape->get_mesh_vertices();
+    for (auto& vertex : vertices)
+        vertex.position.y += 0.7F;
+    shape->set_mesh_vertices(vertices);
+    network->process_batch(1);
+    const auto moved = draw();
+
+    EXPECT_EQ(left_of(moved)[1], 0U);
+    EXPECT_EQ(right_of(moved)[0], 0U);
 }
 
 TEST_F(InstanceNetworkLayerTest, ADirtySlotDrawsItsNewEntryOnTheNextCycle)

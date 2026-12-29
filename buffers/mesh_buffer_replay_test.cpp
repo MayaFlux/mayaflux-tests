@@ -9,6 +9,7 @@
 
 #include "MayaFlux/Buffers/Geometry/GeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
+#include "MayaFlux/Buffers/Geometry/MeshProcessor.hpp"
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
 #include "MayaFlux/Buffers/Shaders/VertexFieldProcessor.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshData.hpp"
@@ -17,6 +18,7 @@
 #include "MayaFlux/Kinesis/Tendency/ShaderCompat.hpp"
 #include "MayaFlux/Kriya/MeshReflow.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
+#include "MayaFlux/Nodes/Graphics/SDFNode.hpp"
 #include "MayaFlux/Nodes/Network/Operators/GpuFieldOperator.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -880,6 +882,212 @@ namespace {
         EXPECT_EQ(mesh->get_mesh_data().polygon_count(), 1U);
         ASSERT_TRUE(mesh->get_submeshes().has_value());
         EXPECT_EQ(mesh->get_submeshes()->regions.size(), 1U);
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, ANodesMeshIsUploadedOnlyWhenItChanges)
+    {
+        auto node = std::make_shared<Nodes::GpuSync::MeshWriterNode>(8);
+        node->set_mesh(replay_triangles(2), replay_indices(2));
+        mesh = std::make_shared<MeshBuffer>(node);
+        attach_mesh();
+        std::ignore = mesh->take_content_dirty();
+
+        node->compute_frame();
+        mesh->process_default();
+        EXPECT_FALSE(mesh->take_content_dirty());
+
+        const auto moved = replay_triangles(2, 3.0F);
+        node->set_mesh_vertices(moved);
+        mesh->process_default();
+        EXPECT_TRUE(mesh->take_content_dirty());
+        expect_shown(moved, replay_indices(2));
+
+        node->set_mesh_indices(replay_indices(2, true));
+        mesh->process_default();
+        EXPECT_TRUE(mesh->take_content_dirty());
+        expect_shown(moved, replay_indices(2, true));
+
+        const auto smaller = replay_triangles(1, 5.0F);
+        node->set_mesh(smaller, replay_indices(1));
+        mesh->process_default();
+        expect_shown(smaller, replay_indices(1));
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, EveryBufferMadeFromOneNodeFollowsItsChanges)
+    {
+        auto node = std::make_shared<Nodes::GpuSync::MeshWriterNode>(4);
+        node->set_mesh(replay_triangles(1), replay_indices(1));
+
+        mesh = std::make_shared<MeshBuffer>(node);
+        attach_mesh();
+        const auto first = mesh;
+        mesh = std::make_shared<MeshBuffer>(node);
+        attach_mesh();
+        const auto second = mesh;
+
+        const auto moved = replay_triangles(1, 2.0F);
+        node->set_mesh_vertices(moved);
+        node->compute_frame();
+        for (const auto& shown : { first, second }) {
+            mesh = shown;
+            mesh->process_default();
+            expect_shown(moved, replay_indices(1));
+        }
+
+        first->set_default_processor(nullptr);
+        service->destroy_buffer(first);
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, ANodeClearedAndFilledAgainAtTheSameSizeIsShown)
+    {
+        auto node = std::make_shared<Nodes::GpuSync::MeshWriterNode>(8);
+        node->set_mesh(replay_triangles(2), replay_indices(2));
+        mesh = std::make_shared<MeshBuffer>(node);
+        attach_mesh();
+
+        node->clear_mesh();
+        mesh->process_default();
+        const auto refilled = replay_triangles(2, 7.0F);
+        node->set_mesh(refilled, replay_indices(2, true));
+        mesh->process_default();
+        expect_shown(refilled, replay_indices(2, true));
+
+        node->set_mesh(replay_triangles(1), replay_indices(1));
+        node->clear_mesh();
+        node->set_mesh(replay_triangles(2, 9.0F), replay_indices(2));
+        mesh->process_default();
+        expect_shown(replay_triangles(2, 9.0F), replay_indices(2));
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, ANodeThatWasEmptyAtFirstShowsTheMeshItIsGivenLater)
+    {
+        auto node = std::make_shared<Nodes::GpuSync::MeshWriterNode>(8);
+        mesh = std::make_shared<MeshBuffer>(node);
+        attach_mesh();
+        mesh->process_default();
+        EXPECT_FALSE(mesh->has_index_buffer());
+
+        const auto vertices = replay_triangles(4, 1.0F);
+        node->set_mesh_vertices(vertices);
+        mesh->process_default();
+        node->set_mesh_indices(replay_indices(4));
+        mesh->process_default();
+
+        expect_shown(vertices, replay_indices(4));
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, GeometrySetOnTheBufferStaysUntilItsNodeChanges)
+    {
+        auto node = std::make_shared<Nodes::GpuSync::MeshWriterNode>(4);
+        node->set_mesh(replay_triangles(1), replay_indices(1));
+        mesh = std::make_shared<MeshBuffer>(node);
+        attach_mesh();
+
+        const auto own = replay_triangles(1, 3.0F);
+        mesh->set_vertex_data(std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(own.data()), own.size() * sizeof(MeshVertex)));
+        mesh->process_default();
+        mesh->process_default();
+        expect_shown(own, replay_indices(1));
+
+        const auto framed = replay_triangles(2, 5.0F);
+        show(replay_frame(framed, replay_indices(2)));
+        mesh->process_default();
+        expect_shown(framed, replay_indices(2));
+
+        const auto from_node = replay_triangles(1, 8.0F);
+        node->set_mesh_vertices(from_node);
+        mesh->process_default();
+        mesh->process_default();
+        expect_shown(from_node, replay_indices(1));
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, AProcessorAttachedAgainShowsWhatTheNodeHoldsNow)
+    {
+        auto node = std::make_shared<Nodes::GpuSync::MeshWriterNode>(4);
+        node->set_mesh(replay_triangles(1), replay_indices(1));
+        mesh = std::make_shared<MeshBuffer>(node);
+        attach_mesh();
+        const auto processor = mesh->get_mesh_processor();
+
+        mesh->set_default_processor(nullptr);
+        mesh->set_default_processor(processor);
+        mesh->process_default();
+        expect_shown(replay_triangles(1), replay_indices(1));
+
+        mesh->set_default_processor(nullptr);
+        const auto changed = replay_triangles(3, 2.0F);
+        node->set_mesh(changed, replay_indices(3, true));
+        mesh->set_default_processor(processor);
+        mesh->process_default();
+        expect_shown(changed, replay_indices(3, true));
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, ASkinOnANodesMeshNeitherAccumulatesNorKeepsAnOldRestShape)
+    {
+        const auto vertices = replay_triangles(1);
+        auto node = std::make_shared<Nodes::GpuSync::MeshWriterNode>(4);
+        node->set_mesh(vertices, replay_indices(1));
+        mesh = std::make_shared<MeshBuffer>(node);
+        const auto skin = skinning::follow_first_joint(vertices.size());
+        mesh->set_skin(skin);
+        attach_mesh();
+        render_mesh();
+        ASSERT_TRUE(has_skin_pass());
+
+        const std::vector<glm::mat4> raised { glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 3.0F, 0.0F)) };
+        ASSERT_TRUE(mesh->set_palette(raised));
+        run_cycles(4);
+        expect_matches_oracle(vertices, *skin, raised);
+
+        const auto moved = replay_triangles(1, 2.0F);
+        node->set_mesh_vertices(moved);
+        run_cycles(3);
+        expect_matches_oracle(moved, *skin, raised);
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, AFieldOnANodesMeshDoesNotAccumulateWhileTheNodeIsStill)
+    {
+        auto node = std::make_shared<Nodes::GpuSync::MeshWriterNode>(4);
+        node->set_mesh(replay_triangles(1), replay_indices(1));
+        mesh = std::make_shared<MeshBuffer>(node);
+        field_op = std::make_shared<GpuFieldOperator>(Kakshya::VertexLayout::for_meshes(sizeof(MeshVertex)));
+        field_op->bind(FieldTarget::POSITION, replay_fields::replay_shift);
+        mesh->set_field_operator(field_op);
+        attach_mesh();
+        render_mesh();
+        ASSERT_TRUE(has_field_pass());
+
+        for (const float offset : { 0.0F, 4.0F }) {
+            SCOPED_TRACE(offset);
+            const auto vertices = replay_triangles(1, offset);
+            node->set_mesh_vertices(vertices);
+            run_cycles(4);
+
+            const auto read_vertices = read_mesh_vertices(vertices.size());
+            for (size_t i = 0; i < vertices.size(); ++i) {
+                EXPECT_NEAR(read_vertices[i].position.x, vertices[i].position.x + 0.25F, 1e-5F) << "vertex " << i;
+            }
+        }
+    }
+
+    TEST_F(MeshBufferReplayDeviceTest, ANodeThatRebuildsItsOwnMeshIsFollowed)
+    {
+        const auto ball = [](float radius) {
+            return Kinesis::SpatialField { .fn = [radius](const glm::vec3& p) { return glm::length(p) - radius; } };
+        };
+        auto node = std::make_shared<Nodes::GpuSync::SDFNode>(
+            ball(0.4F), glm::vec3(-1.5F), glm::vec3(1.5F), 8U, 8U, 8U);
+        mesh = std::make_shared<MeshBuffer>(node);
+        attach_mesh();
+        const auto small = node->get_mesh_vertices().size();
+
+        node->set_field(ball(1.2F));
+        node->compute_frame();
+        ASSERT_GT(node->get_mesh_vertices().size(), small);
+        mesh->process_default();
+
+        expect_shown(node->get_mesh_vertices(), node->get_mesh_indices());
     }
 
     TEST_F(MeshBufferReplayDeviceTest, ABufferWithoutAFieldOperatorWiresNoPass)

@@ -5,6 +5,7 @@
 #include "../support/scoped_working_dir.hpp"
 
 #include "MayaFlux/IO/Model/AlembicModelWriter.hpp"
+#include "MayaFlux/IO/Spatial/SpatialAssembly.hpp"
 #include "MayaFlux/IO/Spatial/SpatialReader.hpp"
 #include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
@@ -403,6 +404,98 @@ TEST_F(AlembicModelWriterTest, CurvesWithoutCountsWriteOnlyTheirVertexPositions)
     ASSERT_NE(read_strip, nullptr);
     EXPECT_EQ(read_strip->vertex_counts_per_curve, (std::vector<int32_t> { 3 }));
     EXPECT_EQ(positions_of(*read_strip), positions_of(strip));
+}
+
+TEST_F(AlembicModelWriterTest, ALineListWithoutCountsKeepsALastVertexWithoutAPartner)
+{
+    for (const size_t count : { size_t { 1 }, size_t { 5 } }) {
+        SCOPED_TRACE(count);
+        Kakshya::SpatialData lines;
+        lines.topology = Portal::Graphics::PrimitiveTopology::LINE_LIST;
+        std::vector<float> heat;
+        for (size_t i = 0; i < count; ++i) {
+            lines.vertices.push_back({ .position = { static_cast<float>(i), 0.5F, 0.0F } });
+            heat.push_back(static_cast<float>(i));
+        }
+        lines.attributes = { { .name = "heat", .scope = Kakshya::SpatialScope::Varying, .values = heat } };
+
+        auto assembly = std::make_shared<MeshAssemblyContainer>();
+        const auto source = assembly->add_source(source_of(lines, "lines"));
+        ASSERT_TRUE(assembly->add_placement({ .name = "lines", .source = source }));
+
+        const auto read = round_trip(assembly);
+        ASSERT_NE(read, nullptr);
+        const auto* held = read->spatial(*read->placement(0)->source);
+        ASSERT_NE(held, nullptr);
+
+        const auto& counts = held->vertex_counts_per_curve;
+        EXPECT_EQ(static_cast<size_t>(std::accumulate(counts.begin(), counts.end(), 0)), count);
+        ASSERT_EQ(held->vertices.size(), count);
+        EXPECT_EQ(held->vertices.back().position, lines.vertices.back().position);
+        ASSERT_EQ(held->attributes.size(), 1U);
+        EXPECT_EQ(std::get<std::vector<float>>(held->attributes[0].values), heat);
+    }
+}
+
+TEST_F(AlembicModelWriterTest, LineListFramesOfOddAndEvenCountsEachKeepTheirVertices)
+{
+    const auto lines_of = [](size_t count) {
+        Kakshya::SpatialData data;
+        data.topology = Portal::Graphics::PrimitiveTopology::LINE_LIST;
+        for (size_t i = 0; i < count; ++i)
+            data.vertices.push_back({ .position = { static_cast<float>(i), static_cast<float>(count), 0.0F } });
+        return data;
+    };
+    const std::vector<size_t> sizes { 4, 5, 2, 3 };
+    std::vector<Kakshya::SpatialData> shots;
+    for (const size_t size : sizes)
+        shots.push_back(lines_of(size));
+
+    auto assembly = std::make_shared<MeshAssemblyContainer>();
+    const auto source = assembly->add_source(source_of(shots.front(), "lines"));
+    ASSERT_TRUE(assembly->add_placement({ .name = "lines", .source = source }));
+    ASSERT_TRUE(assembly->set_spatial_frames(source,
+        Kakshya::ResidentFrames<Kakshya::SpatialData>::create(
+            *Kinesis::TimeSampling::acyclic({ 0.0, 0.25, 0.5, 0.75 }), shots)));
+
+    ASSERT_NE(round_trip(assembly), nullptr);
+    const auto read = IO::open_spatial_assembly(path_in_cwd("assembly.abc"));
+    ASSERT_NE(read, nullptr);
+    const auto frames = read->spatial_frames(*read->placement(0)->source);
+    ASSERT_NE(frames, nullptr);
+    ASSERT_EQ(frames->count(), sizes.size());
+    for (size_t shot = 0; shot < sizes.size(); ++shot) {
+        SCOPED_TRACE(shot);
+        const auto frame = frames->read(shot);
+        ASSERT_NE(frame, nullptr);
+        ASSERT_EQ(frame->vertices.size(), sizes[shot]);
+        EXPECT_EQ(frame->vertices.back().position, shots[shot].vertices.back().position);
+        const auto& counts = frame->vertex_counts_per_curve;
+        EXPECT_EQ(static_cast<size_t>(std::accumulate(counts.begin(), counts.end(), 0)), sizes[shot]);
+        EXPECT_TRUE(std::ranges::all_of(counts, [](int32_t count) { return count == 1 || count == 2; }));
+    }
+}
+
+TEST_F(AlembicModelWriterTest, CountsTheLinesCameWithAreWrittenAsTheyAre)
+{
+    Kakshya::SpatialData lines;
+    lines.topology = Portal::Graphics::PrimitiveTopology::LINE_LIST;
+    for (int i = 0; i < 5; ++i)
+        lines.vertices.push_back({ .position = { static_cast<float>(i), 0.0F, 0.0F } });
+    lines.vertex_counts_per_curve = { 3, 2 };
+    lines.attributes = { { .name = "strand", .scope = Kakshya::SpatialScope::Uniform, .values = std::vector<float> { 7.0F, 8.0F } } };
+
+    auto assembly = std::make_shared<MeshAssemblyContainer>();
+    const auto source = assembly->add_source(source_of(lines, "lines"));
+    ASSERT_TRUE(assembly->add_placement({ .name = "lines", .source = source }));
+
+    const auto read = round_trip(assembly);
+    ASSERT_NE(read, nullptr);
+    const auto* held = read->spatial(*read->placement(0)->source);
+    ASSERT_NE(held, nullptr);
+    EXPECT_EQ(held->vertex_counts_per_curve, lines.vertex_counts_per_curve);
+    ASSERT_EQ(held->attributes.size(), 1U);
+    EXPECT_EQ(std::get<std::vector<float>>(held->attributes[0].values), (std::vector<float> { 7.0F, 8.0F }));
 }
 
 TEST_F(AlembicModelWriterTest, ColumnsOnlyTheVerticesHoldComeBackInTheVertices)

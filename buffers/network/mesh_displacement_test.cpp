@@ -213,5 +213,38 @@ namespace {
         expect_ramped(rest);
     }
 
+    TEST_F(MeshDisplacementDeviceTest, AnInstancedTemplateIsRaisedOnceThroughStillCyclesAndFromItsNewShape)
+    {
+        auto options = once();
+        options.partition = [](const auto&, size_t) { return Kakshya::MeshAssemblyPartKey { .key = 0, .instanced = true }; };
+        const auto realized = Kriya::MeshAssemblyRealization::create(
+            Displaced::assembly(Displaced::square(), Displaced::k_scale, 2), options);
+        ASSERT_NE(realized, nullptr);
+        const auto& part = realized->parts().front();
+        ASSERT_NE(part.instance_buffer, nullptr);
+        part.instances->process_batch(1);
+        const auto node = std::dynamic_pointer_cast<Nodes::GpuSync::MeshWriterNode>(
+            part.instances->get_slot(0).node);
+        ASSERT_NE(node, nullptr);
+
+        draw(part.instance_buffer);
+        for (int cycle = 0; cycle < 4; ++cycle) {
+            part.instances->process_batch(1);
+            root->process_default();
+        }
+        expect_ramped(node->get_mesh_vertices());
+
+        const auto show = Kriya::instance_geometry_sink(part.instances);
+        for (const float shift : { 2.0F, 0.0F }) {
+            SCOPED_TRACE(shift);
+            show(std::make_shared<const Kakshya::MeshData>(Displaced::square(shift)), Kriya::FrameContext {});
+            for (int cycle = 0; cycle < 3; ++cycle) {
+                part.instances->process_batch(1);
+                root->process_default();
+            }
+            expect_ramped(node->get_mesh_vertices(), glm::mat4(1.0F), shift);
+        }
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
