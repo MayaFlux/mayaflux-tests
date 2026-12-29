@@ -1395,6 +1395,39 @@ namespace {
         EXPECT_EQ(detached.load(), 1);
     }
 
+    TEST_F(NexusWiringTest, EveryWithNoIntervalOnAWorkerFiresWhenTheWorkerIsWoken)
+    {
+        frames.scheduler->set_conditional_poll_interval(std::chrono::hours(1));
+        const auto fired = std::make_shared<std::atomic<int>>(0);
+        const auto emitter = std::make_shared<Emitter>([fired](const InfluenceContext&) { ++*fired; });
+        fabric.wire(emitter).every(Vruta::ProcessingToken::CONDITIONAL).finalise();
+        ASSERT_TRUE(wiring_within([&] { return fired->load() >= 1; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        const int resting = fired->load();
+
+        frames.scheduler->wake_conditional();
+        EXPECT_TRUE(wiring_within([&] { return fired->load() > resting; }));
+
+        fabric.remove(emitter->id());
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        const int removed = fired->load();
+        frames.scheduler->wake_conditional();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        EXPECT_EQ(fired->load(), removed);
+    }
+
+    TEST_F(NexusWiringTest, EveryWithNoIntervalOnAWorkerStopsAfterItsCount)
+    {
+        const auto fired = std::make_shared<std::atomic<int>>(0);
+        const auto emitter = std::make_shared<Emitter>([fired](const InfluenceContext&) { ++*fired; });
+        fabric.wire(emitter).every(Vruta::ProcessingToken::CONDITIONAL).times(4).finalise();
+
+        EXPECT_TRUE(wiring_within([&] { return fired->load() >= 4; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+
+        EXPECT_EQ(fired->load(), 4);
+    }
+
     TEST_F(NexusWiringTest, RemovingAnEntityEndsItsWorkerRoutineWithoutCompletingIt)
     {
         const auto beats = std::make_shared<std::atomic<int>>(0);

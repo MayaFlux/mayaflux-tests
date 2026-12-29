@@ -167,7 +167,7 @@ namespace {
         EXPECT_EQ(std::ranges::count(seen->order, 1), 1);
     }
 
-    TEST_F(TasksOnWorkerTest, EachCyclePacesItselfOnAWorkerAndLeavesRoomForOthers)
+    TEST_F(TasksOnWorkerTest, EachCycleLeavesRoomForOthersAndFallsSilentWhenCancelled)
     {
         const auto other = std::make_shared<Seen>();
         scheduler->add_task(Kriya::each_cycle(note(0), k_worker), "cycle");
@@ -175,11 +175,64 @@ namespace {
 
         ASSERT_TRUE(within([&] { return seen->count() >= 10 && other->count() >= 3; }));
         ASSERT_TRUE(scheduler->cancel_task("cycle"));
+        std::this_thread::sleep_for(20ms);
+        const size_t stopped = seen->count();
+        const size_t running = other->count();
+
+        EXPECT_TRUE(within([&] { return other->count() >= running + 5; }));
+        EXPECT_EQ(seen->count(), stopped);
+    }
+
+    TEST_F(TasksOnWorkerTest, EachCycleAloneWaitsThePollIntervalBetweenCalls)
+    {
+        scheduler->set_conditional_poll_interval(10ms);
+        scheduler->add_task(Kriya::each_cycle(note(0), k_worker), "cycle");
+        ASSERT_TRUE(within([&] { return seen->count() >= 10; }));
 
         const std::scoped_lock lock(seen->mutex);
-        for (size_t i = 1; i < 10; ++i) {
-            EXPECT_GE(seen->times[i] - seen->times[i - 1], 1ms) << i;
+        for (size_t i = 5; i < 10; ++i) {
+            EXPECT_GE(seen->times[i] - seen->times[i - 1], 10ms) << i;
         }
+    }
+
+    TEST_F(TasksOnWorkerTest, EachCycleRunsAsOftenAsThePollIntervalAsks)
+    {
+        scheduler->set_conditional_poll_interval(100us);
+        const auto start = Clock::now();
+        scheduler->add_task(Kriya::each_cycle(note(0), k_worker), "cycle");
+
+        ASSERT_TRUE(within([&] { return seen->count() >= 500; }));
+
+        EXPECT_LT(Clock::now() - start, 400ms);
+    }
+
+    TEST_F(TasksOnWorkerTest, EachCycleRunsWhenTheWorkerIsWoken)
+    {
+        scheduler->set_conditional_poll_interval(1h);
+        scheduler->add_task(Kriya::each_cycle(note(0), k_worker), "cycle");
+        ASSERT_TRUE(within([&] { return seen->count() >= 1; }));
+        std::this_thread::sleep_for(50ms);
+        const size_t resting = seen->count();
+
+        scheduler->wake_conditional();
+
+        EXPECT_TRUE(within([&] { return seen->count() > resting; }));
+    }
+
+    TEST_F(TasksOnWorkerTest, ARestartedEachCycleGoesOn)
+    {
+        scheduler->set_conditional_poll_interval(1h);
+        const auto routine = Kriya::each_cycle(note(0), k_worker);
+        scheduler->add_task(routine, "cycle");
+        ASSERT_TRUE(within([&] { return seen->count() >= 1; }));
+        std::this_thread::sleep_for(50ms);
+
+        ASSERT_TRUE(routine->restart());
+        const size_t restarted = seen->count();
+        scheduler->wake_conditional();
+
+        EXPECT_TRUE(routine->is_active());
+        EXPECT_TRUE(within([&] { return seen->count() > restarted; }));
     }
 
     TEST_F(TasksOnWorkerTest, AnIntervalShorterThanAMillisecondIsKept)

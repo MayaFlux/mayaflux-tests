@@ -64,6 +64,36 @@ namespace {
         std::shared_ptr<Tapestry> tapestry = std::make_shared<Tapestry>(frames.scheduler, events, buffers);
     };
 
+    TEST_F(NexusFabricCommitScheduleTest, ACommitOnAWorkerRunsWhenTheWorkerIsWokenUntilStopped)
+    {
+        const auto within = [](auto&& predicate) {
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!predicate() && std::chrono::steady_clock::now() < limit) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return predicate();
+        };
+        frames.scheduler->set_conditional_poll_interval(std::chrono::hours(1));
+        std::atomic<int> commits { 0 };
+        const auto emitter = std::make_shared<Emitter>([&commits](const InfluenceContext&) { ++commits; });
+        fabric.wire(emitter).finalise();
+
+        fabric.commit_every(Vruta::ProcessingToken::CONDITIONAL);
+        ASSERT_TRUE(within([&] { return commits.load() >= 1; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        const int resting = commits.load();
+
+        frames.scheduler->wake_conditional();
+        EXPECT_TRUE(within([&] { return commits.load() > resting; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+        fabric.stop_commits();
+        const int stopped = commits.load();
+        frames.scheduler->wake_conditional();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        EXPECT_EQ(commits.load(), stopped);
+    }
+
     TEST_F(NexusFabricCommitScheduleTest, NothingCommitsUntilAScheduleIsAskedFor)
     {
         wire_commit_counter(fabric, fired);
