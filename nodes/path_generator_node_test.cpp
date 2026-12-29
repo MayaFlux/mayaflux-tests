@@ -820,6 +820,31 @@ namespace {
         }
     }
 
+    TEST_F(PathGeneratorNodeTest, AChangeMadeWhileThePathIsBuiltIsDrawnOnTheNextFrame)
+    {
+        PathGeneratorNode* self = nullptr;
+        bool change = true;
+        PathGeneratorNode node(
+            [&](std::span<const LineVertex>, double t) {
+                if (std::exchange(change, false)) {
+                    self->set_samples_per_segment(9);
+                }
+                return glm::vec3(static_cast<float>(t), 0.0F, 0.0F);
+            },
+            5, 8);
+        self = &node;
+        add_in_order(node, collinear_points(3));
+
+        node.compute_frame();
+        ASSERT_EQ(node.get_vertex_count(), 10U);
+        node.compute_frame();
+        EXPECT_EQ(node.get_vertex_count(), 18U);
+
+        node.clear_gpu_update_flag();
+        node.compute_frame();
+        EXPECT_FALSE(node.needs_gpu_update());
+    }
+
     TEST_F(PathGeneratorNodeTest, CustomFunctionWithOnePointDrawsNothing)
     {
         PathGeneratorNode node(
