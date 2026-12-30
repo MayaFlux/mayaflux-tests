@@ -1,7 +1,10 @@
 #include "../support/forma_rig.hpp"
 #include "../support/test_metadata.hpp"
 
+#include "MayaFlux/Buffers/Geometry/ComputeMeshBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
+#include "MayaFlux/Buffers/State/RelaxationGridBuffer.hpp"
+#include "MayaFlux/Buffers/State/VolumeGridBuffer.hpp"
 #include "MayaFlux/Buffers/Textures/TextureBuffer.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshData.hpp"
 #include "MayaFlux/Portal/Forma/PickImage.hpp"
@@ -65,6 +68,48 @@ TEST_F(RenderConfigCarryTest, AMeshBufferKeepsTheDrawMembersItWasGiven)
     buffer->setup_rendering(declared(Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST));
 
     expect_carried(buffer);
+}
+
+TEST_F(RenderConfigCarryTest, AComputeMeshBufferKeepsTheDrawMembersItWasGiven)
+{
+    auto buffer = std::make_shared<Buffers::ComputeMeshBuffer>(Buffers::ComputeMeshBuffer::Config {
+        .source = Kinesis::SpatialField { [](const glm::vec3& p) { return glm::length(p) - 0.5F; } } });
+    buffer_manager->add_buffer(buffer, Buffers::ProcessingToken::GRAPHICS_BACKEND);
+
+    buffer->setup_rendering(declared(Portal::Graphics::PrimitiveTopology::POINT_LIST));
+
+    expect_carried(buffer);
+    const auto config = buffer->get_render_config();
+    EXPECT_EQ(config.target_window, window);
+    EXPECT_EQ(config.topology, Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST) << "what it draws with, not what was asked for";
+}
+
+TEST_F(RenderConfigCarryTest, AVolumeGridBufferKeepsTheDrawMembersItWasGiven)
+{
+    auto buffer = std::make_shared<Buffers::VolumeGridBuffer>(
+        Kinesis::Lattice3D { .resolution = glm::uvec3(4U) },
+        std::vector<Buffers::VolumeGridBuffer::FieldDecl> { { .name = "density", .stride_bytes = sizeof(float) } },
+        Buffers::VolumeGridBuffer::SurfaceConfig { .field_name = "density", .resolution = glm::uvec3(4U), .threshold = 0.5F });
+    buffer_manager->add_buffer(buffer, Buffers::ProcessingToken::GRAPHICS_BACKEND);
+
+    buffer->setup_rendering(declared(Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST));
+
+    expect_carried(buffer);
+    EXPECT_EQ(buffer->get_render_config().target_window, window);
+}
+
+TEST_F(RenderConfigCarryTest, ARelaxationGridBufferKeepsTheDrawMembersItWasGiven)
+{
+    auto buffer = std::make_shared<Buffers::RelaxationGridBuffer>(
+        8U, 8U, sizeof(uint32_t), std::string("relax_conway_rule.comp"), std::string("relax_vertex_emit.comp"));
+    buffer_manager->add_buffer(buffer, Buffers::ProcessingToken::GRAPHICS_BACKEND);
+
+    buffer->setup_rendering(declared(Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST));
+
+    expect_carried(buffer);
+    const auto config = buffer->get_render_config();
+    EXPECT_EQ(config.target_window, window);
+    EXPECT_EQ(config.topology, Portal::Graphics::PrimitiveTopology::POINT_LIST);
 }
 
 TEST_F(RenderConfigCarryTest, LeftUnsaidTheMembersLeaveTheProcessorUnpinnedAndTheBandUnset)
