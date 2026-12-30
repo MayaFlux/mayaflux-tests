@@ -16,6 +16,7 @@
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Core/GlobalInputConfig.hpp"
+#include "MayaFlux/Core/SessionManager.hpp"
 #include "MayaFlux/Core/Windowing/WindowManager.hpp"
 #include "MayaFlux/Kriya/Awaiters/BroadcastAwaiter.hpp"
 #include "MayaFlux/Kriya/Awaiters/GetPromise.hpp"
@@ -241,6 +242,136 @@ TEST_F(FormaWindowApiTest, SeveralNodesOfATypeAreInspectedInNumberedWindowsAndNo
     const size_t before = manager().window_count();
     EXPECT_EQ(Forma::inspect(std::shared_ptr<Nodes::Node> {}), nullptr);
     EXPECT_EQ(manager().window_count(), before);
+}
+
+TEST_F(FormaWindowApiTest, AnObjectHasOneWindowUntilItIsClosedOrDestroyed)
+{
+    const std::shared_ptr<Nodes::Node> node = std::make_shared<Nodes::Constant>(1.0);
+    const auto view = Forma::inspect(node);
+    const auto window = expect_window("Constant");
+    const size_t count = manager().window_count();
+    EXPECT_EQ(Forma::inspect(node), view);
+    EXPECT_EQ(manager().window_count(), count);
+
+    window->request_close();
+    const auto again = Forma::inspect(node);
+    ASSERT_NE(again, nullptr);
+    EXPECT_NE(again, view);
+    EXPECT_TRUE(view->closed()) << "what was drawn in the closed window is let go of";
+    const auto reopened = expect_window("Constant");
+    EXPECT_NE(reopened, window) << "a closed window does not come back";
+    manager().destroy_closed_windows();
+
+    ASSERT_TRUE(manager().destroy_window_by_title("Constant"));
+    const auto third = Forma::inspect(node);
+    ASSERT_NE(third, nullptr);
+    EXPECT_NE(third, again);
+    EXPECT_NE(expect_window("Constant"), reopened);
+}
+
+TEST_F(FormaWindowApiTest, AWindowReleasedWithItsSessionIsOpenedAgainAndOneOutsideStays)
+{
+    const std::shared_ptr<Nodes::Node> node = std::make_shared<Nodes::Constant>(1.0);
+    const auto graph_view = Forma::inspect_node_graph();
+    const auto graph_window = expect_window("NodeGraphManager");
+
+    const std::shared_ptr<Core::WindowManager> windows(&manager(), [](Core::WindowManager*) { });
+    Core::SessionManager sessions(frames.scheduler, events, nodes, buffer_manager, nullptr, windows);
+    const auto session = sessions.create_session("looked into");
+    std::weak_ptr<Forma::Presented> view;
+    session->add([&] { view = Forma::inspect(node); });
+    sessions.run(session);
+    const auto window = expect_window("Constant");
+    ASSERT_NE(window, nullptr);
+
+    sessions.release(session);
+    EXPECT_TRUE(window->should_close());
+    sessions.run(session);
+    const auto again = expect_window("Constant");
+    EXPECT_NE(again, window);
+    EXPECT_FALSE(again->should_close());
+    ASSERT_FALSE(view.expired());
+    EXPECT_FALSE(view.lock()->closed());
+
+    EXPECT_FALSE(graph_window->should_close());
+    EXPECT_EQ(Forma::inspect_node_graph(), graph_view);
+    sessions.release(session);
+}
+
+TEST_F(FormaWindowApiTest, OpeningFromTheGraphShowsTheWindowThatIsThere)
+{
+    const auto constant = std::make_shared<Nodes::Constant>(1.0);
+    nodes->add_to_root(constant, Nodes::ProcessingToken::AUDIO_RATE, 0);
+    const auto view = Forma::inspect_node_graph();
+    expect_window("NodeGraphManager");
+    const auto& tokens = view->tree().trees;
+    ASSERT_EQ(tokens.size(), 1U);
+    const auto listed = std::ranges::find(tokens.front().trees, "nodes", &AccessorTree::name);
+    ASSERT_NE(listed, tokens.front().trees.end());
+    const auto& open = listed->trees.front().actions.front();
+
+    ASSERT_TRUE(open.run());
+    expect_window("Constant");
+    const size_t count = manager().window_count();
+    ASSERT_TRUE(open.run());
+    EXPECT_EQ(manager().window_count(), count);
+    nodes->remove_from_root(constant, Nodes::ProcessingToken::AUDIO_RATE, 0);
+}
+
+TEST_F(FormaWindowApiTest, AClosedViewIsMadeAgainInTheWindowThatIsStillOpen)
+{
+    const std::shared_ptr<Nodes::Node> node = std::make_shared<Nodes::Constant>(1.0);
+    const auto view = Forma::inspect(node);
+    const auto window = expect_window("Constant");
+    view->close();
+    const auto again = Forma::inspect(node);
+    ASSERT_NE(again, nullptr);
+    EXPECT_FALSE(again->closed());
+    EXPECT_EQ(again->surface().window(), window);
+}
+
+TEST_F(FormaWindowApiTest, EveryKindOfInspectionKeepsToOneWindow)
+{
+    auto source = std::make_shared<Vruta::BroadcastSource<int>>();
+    const auto event = std::make_shared<Vruta::Event>(idle_listener(source));
+    const auto config = std::make_shared<Core::GlobalInputConfig>();
+    const auto all = [&] {
+        Forma::inspect_node_graph();
+        Forma::inspect_buffers();
+        Forma::inspect_scheduler();
+        Forma::inspect_events();
+        Forma::inspect(event, "one");
+        Forma::inspect(config, "config");
+    };
+    all();
+    for (const auto* title : { "NodeGraphManager", "BufferManager", "TaskScheduler", "EventManager", "Event: one", "config" })
+        expect_window(title);
+    const size_t count = manager().window_count();
+    all();
+    EXPECT_EQ(manager().window_count(), count);
+
+    manager().find_window("BufferManager")->request_close();
+    Forma::inspect_buffers();
+    EXPECT_FALSE(manager().find_window("BufferManager")->should_close());
+}
+
+TEST_F(FormaWindowApiTest, ATreeUnderTheSameTitleTakesTheWindowAndOneWithoutATitleDoesNot)
+{
+    const auto tree = [](double number) {
+        AccessorTree out { .name = "numbers" };
+        out.add(accessor<double>([number] { return std::optional(number); }, {}, "number"));
+        return out;
+    };
+    const auto first = Forma::inspect(tree(1.0), "shown");
+    const auto window = expect_window("shown");
+    const auto second = Forma::inspect(tree(2.0), "shown");
+    EXPECT_TRUE(first->closed());
+    EXPECT_EQ(second->surface().window(), window);
+    EXPECT_EQ(second->tree().values.front().text(), "2");
+
+    Forma::inspect(tree(1.0));
+    Forma::inspect(tree(2.0));
+    EXPECT_NE(expect_window("numbers"), expect_window("numbers (2)"));
 }
 
 TEST_F(FormaWindowApiTest, InspectingAnEventTitlesTheWindowWithItsName)
