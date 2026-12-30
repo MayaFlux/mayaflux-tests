@@ -228,6 +228,21 @@ TEST_F(FormaWindowApiTest, InspectingANodeTitlesTheWindowWithItsType)
     EXPECT_NE(expect_window("Constant"), nullptr);
 }
 
+TEST_F(FormaWindowApiTest, SeveralNodesOfATypeAreInspectedInNumberedWindowsAndNoNodeOpensNone)
+{
+    const auto first = std::make_shared<Nodes::Constant>(1.0);
+    const auto second = std::make_shared<Nodes::Constant>(2.0);
+    const auto one = Forma::inspect(std::static_pointer_cast<Nodes::Node>(first));
+    const auto two = Forma::inspect(std::static_pointer_cast<Nodes::Node>(second));
+    ASSERT_NE(one, nullptr);
+    ASSERT_NE(two, nullptr);
+    EXPECT_NE(expect_window("Constant"), expect_window("Constant (2)"));
+
+    const size_t before = manager().window_count();
+    EXPECT_EQ(Forma::inspect(std::shared_ptr<Nodes::Node> {}), nullptr);
+    EXPECT_EQ(manager().window_count(), before);
+}
+
 TEST_F(FormaWindowApiTest, InspectingAnEventTitlesTheWindowWithItsName)
 {
     auto source = std::make_shared<Vruta::BroadcastSource<int>>();

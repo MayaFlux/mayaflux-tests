@@ -503,6 +503,24 @@ TEST_F(FormaDrawingTest, EmptyListsAndOnesThatChangeSurviveBeingOpenAndClosedWit
     EXPECT_EQ(element(id), nullptr);
 }
 
+TEST_F(FormaDrawingTest, AShapeIsReadAsOftenAsAskedAndNeverForNoneAtAll)
+{
+    for (const auto& [every, wait] : { std::pair { 30U, 40 }, { 2U, 3 }, { 0U, 2 } }) {
+        auto held = std::make_shared<Samples>(Samples { 0.F, 1.F });
+        Forma::PresentOptions options;
+        options.row_pixels = 30.F;
+        options.drawings = [shape = Forma::shape_grip(1.F, 8.F, every)](const Accessor&) { return std::vector { shape }; };
+        auto view = Forma::present({ .name = "root", .values = { listed(held, "samples") } }, *surface, std::move(options));
+        frames.tick(1);
+        const auto label = [&] { return element(*view->row(view->tree().values.front()))->text_slice->run().text(); };
+        EXPECT_EQ(label(), "samples: 2");
+        held->push_back(0.5F);
+        frames.tick(wait);
+        EXPECT_EQ(label(), "samples: 3") << every;
+        view->close();
+    }
+}
+
 TEST_F(FormaDrawingTest, AnotherIsLaidOverTheOpenOneByARightPressAndTakenAwayByTheNext)
 {
     auto held = std::make_shared<Samples>(Samples { 0.F, 1.F, 0.5F });
