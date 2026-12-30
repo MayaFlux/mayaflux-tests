@@ -1,0 +1,31 @@
+// Code that live input defines or loads, run and released as a session.
+setup_host_inc|#include "MayaFlux/Host/Session.hpp"
+setup_nodes|size_t ls_nodes() { return MayaFlux::get_node_graph_manager()->get_registered_nodes().size(); }
+setup_state|struct LsStage { int hits = 0; }; std::atomic<int> ls_beats { 0 };
+setup_code|void ls_code() { auto tone = MayaFlux::vega.Sine(110.0F, 0.0F) | MayaFlux::Audio; ++MayaFlux::state<LsStage>().hits; MayaFlux::schedule_metro(0.005, [] { ++ls_beats; }); }
+setup_session|auto ls_one = MayaFlux::create_session(ls_code, "one");
+live_function|{ const auto was = ls_nodes(); MayaFlux::run_session(ls_one); T("live_function", ls_one->size() == 3 && ls_nodes() == was + 1); }
+live_function_runs|{ const int was = ls_beats; std::this_thread::sleep_for(std::chrono::milliseconds(200)); T("live_function_runs", ls_beats > was); }
+live_function_released|{ MayaFlux::release_session(ls_one); std::this_thread::sleep_for(std::chrono::milliseconds(50)); const int was = ls_beats; std::this_thread::sleep_for(std::chrono::milliseconds(100)); T("live_function_released", ls_one->size() == 0 && ls_beats == was); }
+live_function_again|{ bool ok = true; for (int i = 0; i < 20; ++i) { MayaFlux::run_session(ls_one); ok = ok && ls_one->size() == 3 && MayaFlux::state<LsStage>().hits == 1; MayaFlux::release_session(ls_one); } T("live_function_again", ok); }
+setup_more|void ls_more() { auto tone = MayaFlux::vega.Sine(55.0F, 0.0F) | MayaFlux::Audio; } void ls_throws() { auto tone = MayaFlux::vega.Sine(1.0F, 0.0F) | MayaFlux::Audio; throw std::runtime_error("live"); }
+add_to_running|MayaFlux::run_session(ls_one); ls_one->add(ls_more); MayaFlux::run_session(ls_one); T("add_to_running", ls_one->size() == 4); MayaFlux::release_session(ls_one);
+lambda_in_function|std::shared_ptr<MayaFlux::Core::Session> ls_make(double pitch) { return MayaFlux::create_session([pitch] { auto tone = MayaFlux::vega.Sine(pitch, 0.0F) | MayaFlux::Audio; }, "lambda"); } auto ls_lambda = ls_make(77.0); MayaFlux::run_session(ls_lambda); T("lambda_in_function", ls_lambda->size() == 1); MayaFlux::remove_session(ls_lambda);
+open_for_blocks|auto ls_blocks = MayaFlux::create_session("blocks"); MayaFlux::open_session(ls_blocks);
+block_in_open|auto ls_tone = MayaFlux::vega.Sine(440.0F, 0.0F) | MayaFlux::Audio;
+@fails block_that_throws|auto ls_lost = MayaFlux::vega.Sine(441.0F, 0.0F) | MayaFlux::Audio; throw std::runtime_error("half way");
+blocks_are_the_session|MayaFlux::close_session(ls_blocks); T("blocks_are_the_session", ls_blocks->size() == 2);
+blocks_released|MayaFlux::release_session(ls_blocks); T("blocks_released", !MayaFlux::get_node_graph_manager()->is_node_registered(ls_tone));
+throw_in_live_code|{ auto s = MayaFlux::create_session(ls_throws, "throws"); const auto was = ls_nodes(); bool caught = false; try { MayaFlux::run_session(s); } catch (const std::runtime_error& e) { caught = std::string(e.what()) == "live"; } T("throw_in_live_code", caught && s->size() == 0 && ls_nodes() == was); MayaFlux::remove_session(s); }
+setup_load|void ls_load(const char* file) { if (auto done = MayaFlux::Host::eval_file(file); !done) { throw std::runtime_error(done.error().message); } }
+setup_files|void ls_statements() { ls_load("{ROOT}/tests/live/host/live_session_statements.hpp"); } void ls_functions() { ls_load("{ROOT}/tests/live/host/live_session.hpp"); } void ls_nowhere() { ls_load("{ROOT}/tests/live/host/nowhere.hpp"); }
+statements_file|void ls_run_statements() { std::this_thread::sleep_for(std::chrono::milliseconds(300)); auto s = MayaFlux::create_session(ls_statements, "statements"); bool ok = true; for (int i = 0; i < 3; ++i) { MayaFlux::run_session(s); ok = ok && s->size() == 1; MayaFlux::release_session(s); } MayaFlux::remove_session(s); T("statements_file", ok); } std::thread(ls_run_statements).detach();
+setup_ls_functions|ls_functions();
+function_from_file|{ auto s = MayaFlux::create_session(ls_from_file, "file"); const int was = ls_file_runs; for (int i = 0; i < 3; ++i) { MayaFlux::run_session(s); MayaFlux::release_session(s); } MayaFlux::remove_session(s); T("function_from_file", ls_file_runs == was + 3); }
+functions_file_again|void ls_again() { std::this_thread::sleep_for(std::chrono::milliseconds(300)); auto s = MayaFlux::create_session(ls_functions, "again"); bool refused = false; try { MayaFlux::run_session(s); } catch (const std::exception&) { refused = true; } MayaFlux::remove_session(s); T("functions_file_again", refused); } std::thread(ls_again).detach();
+missing_file|{ auto s = MayaFlux::create_session(ls_nowhere, "missing"); bool caught = false; try { MayaFlux::run_session(s); } catch (const std::exception&) { caught = true; } T("missing_file", caught && s->size() == 0); MayaFlux::remove_session(s); }
+load_inside_block|{ auto s = MayaFlux::create_session(ls_statements, "nested"); MayaFlux::run_session(s); T("load_inside_block", s->size() == 1); MayaFlux::remove_session(s); }
+exclusive|auto ls_two = MayaFlux::create_session(ls_more, "two"); MayaFlux::run_session(ls_one); MayaFlux::run_exclusive_session(ls_two); T("exclusive", ls_one->size() == 0 && ls_two->size() == 1);
+left_up|MayaFlux::run_session(ls_one); T("left_up", ls_one->size() == 4);
+setup_text|void ls_write(int tones) { std::ofstream out(std::filesystem::temp_directory_path() / "mf_live_session.txt"); for (int i = 0; i < tones; ++i) { out << "{ auto t = MayaFlux::vega.Sine(1.0F, 0.0F) | MayaFlux::Audio; }\n"; } } void ls_text() { std::ifstream in(std::filesystem::temp_directory_path() / "mf_live_session.txt"); if (auto done = MayaFlux::Host::eval(std::string(std::istreambuf_iterator<char>(in), {})); !done) { throw std::runtime_error(done.error().message); } }
+edited_text|{ auto s = MayaFlux::create_session(ls_text, "text"); bool ok = true; for (int tones = 1; tones < 4; ++tones) { ls_write(tones); MayaFlux::run_session(s); ok = ok && s->size() == static_cast<size_t>(tones); MayaFlux::release_session(s); } MayaFlux::remove_session(s); T("edited_text", ok); }
