@@ -238,23 +238,345 @@ TEST_F(SessionTest, TwoSessionsHoldTheirOwnAndOneReadsTheStateOfTheOther)
     EXPECT_FALSE(graph->is_node_registered(mine));
 }
 
-TEST_F(SessionTest, OpeningAnotherClosesTheOneThatIsOpen)
+TEST_F(SessionTest, WhatIsRegisteredBelongsToTheOneOpenedLastAndTheOneBeforeGoesOn)
 {
     const auto other = sessions.create_session("second");
     sessions.open(session);
-    const auto mine = add_node();
+    const auto first = add_node();
     sessions.open(other);
     EXPECT_EQ(sessions.active_session(), other);
     const auto theirs = add_node();
-    sessions.close(session);
-    EXPECT_EQ(sessions.active_session(), other) << "closing one that is not open does nothing";
     sessions.close(other);
+    EXPECT_EQ(sessions.active_session(), session);
+    const auto second = add_node();
+    sessions.close(session);
+    EXPECT_EQ(sessions.active_session(), nullptr);
 
     EXPECT_EQ(sessions.all_sessions(), (std::vector { session, other }));
-    ASSERT_EQ(session->contents().nodes.size(), 1U);
-    ASSERT_EQ(other->contents().nodes.size(), 1U);
-    EXPECT_EQ(session->contents().nodes.front().object.lock(), mine);
-    EXPECT_EQ(other->contents().nodes.front().object.lock(), theirs);
+    EXPECT_EQ(session->size(), 2U);
+    EXPECT_EQ(other->size(), 1U);
+    sessions.release(session);
+    EXPECT_FALSE(graph->is_node_registered(first));
+    EXPECT_FALSE(graph->is_node_registered(second));
+    EXPECT_TRUE(graph->is_node_registered(theirs));
+}
+
+TEST_F(SessionTest, ClosingTheOuterOneLeavesTheInnerOneOpen)
+{
+    const auto other = sessions.create_session("second");
+    sessions.open(session);
+    add_node();
+    sessions.open(other);
+    add_node();
+    sessions.close(session);
+    EXPECT_EQ(sessions.active_session(), other);
+    add_node();
+    sessions.close(other);
+
+    EXPECT_EQ(sessions.active_session(), nullptr);
+    EXPECT_EQ(session->size(), 1U);
+    EXPECT_EQ(other->size(), 2U);
+}
+
+TEST_F(SessionTest, ANodeReleasedAndRegisteredAgainInsideAnOpenSessionIsFoundAgain)
+{
+    const auto other = sessions.create_session("second");
+    const auto node = std::make_shared<Nodes::Constant>(1.0);
+    other->add([this, node] { graph->add_to_root(node, NodeToken::AUDIO_RATE, 0); });
+
+    sessions.open(session);
+    for (int round = 0; round < 3; ++round) {
+        sessions.run(other);
+        EXPECT_EQ(other->size(), 1U) << round;
+        sessions.release(other);
+        EXPECT_FALSE(graph->is_node_registered(node)) << round;
+    }
+    sessions.close(session);
+    EXPECT_EQ(session->size(), 0U);
+}
+
+TEST_F(SessionTest, CodeRunsInOrderOnceUntilTheNextRelease)
+{
+    std::string ran;
+    session->add([&] { ran += 'a'; add_node(); });
+    session->add({});
+    session->add([&] { ran += 'b'; add_node(); });
+    EXPECT_EQ(ran, "");
+
+    sessions.run(session);
+    sessions.run(session);
+    EXPECT_EQ(ran, "ab");
+    EXPECT_EQ(session->size(), 2U);
+    EXPECT_EQ(sessions.active_session(), nullptr);
+
+    session->add([&] { ran += 'c'; add_node(); });
+    sessions.run(session);
+    EXPECT_EQ(ran, "abc");
+    EXPECT_EQ(session->size(), 3U);
+
+    sessions.release(session);
+    EXPECT_TRUE(graph->get_registered_nodes().empty());
+    sessions.run(session);
+    EXPECT_EQ(ran, "abcabc");
+    EXPECT_EQ(session->size(), 3U);
+}
+
+TEST_F(SessionTest, WhatAMutableFunctionCapturedByValueStartsAsItWasAdded)
+{
+    std::vector<int> seen;
+    session->add([&seen, count = 0]() mutable { seen.push_back(++count); });
+    for (int round = 0; round < 3; ++round) {
+        sessions.run(session);
+        sessions.release(session);
+    }
+    EXPECT_EQ(seen, (std::vector { 1, 1, 1 }));
+}
+
+TEST_F(SessionTest, AFunctionThatThrowsTakesOnlyItsOwnWithIt)
+{
+    bool fail = true;
+    const auto inner = sessions.create_session("inner");
+    inner->add([this] { add_node(); });
+    session->add([this] { add_node(); });
+    session->add([&] {
+        add_node();
+        sessions.run(inner);
+        sessions.open(sessions.create_session("left open"));
+        add_node();
+        sessions.close(sessions.active_session());
+        add_node();
+        if (fail) {
+            throw std::runtime_error("half way");
+        }
+    });
+
+    EXPECT_THROW(sessions.run(session), std::runtime_error);
+    EXPECT_EQ(sessions.active_session(), nullptr);
+    EXPECT_EQ(session->size(), 1U);
+    EXPECT_EQ(inner->size(), 1U);
+    EXPECT_EQ(graph->get_registered_nodes().size(), 3U);
+
+    fail = false;
+    sessions.run(session);
+    EXPECT_EQ(session->size(), 3U) << "the first function did not run again";
+}
+
+TEST_F(SessionTest, WhatAFunctionLeavesOpenIsClosedAndTheOuterSessionGoesOn)
+{
+    const auto left = sessions.create_session("left open");
+    session->add([&] {
+        EXPECT_EQ(sessions.active_session(), session);
+        sessions.open(left);
+        add_node();
+    });
+    const auto outer = sessions.create_session("outer");
+    sessions.open(outer);
+    sessions.run(session);
+    EXPECT_EQ(sessions.active_session(), outer);
+    add_node();
+    sessions.close(outer);
+
+    EXPECT_EQ(left->size(), 1U);
+    EXPECT_EQ(session->size(), 0U);
+    EXPECT_EQ(outer->size(), 1U);
+}
+
+TEST_F(SessionTest, CodeThatRunsReleasesOrAddsToItsOwnSession)
+{
+    int first = 0;
+    int second = 0;
+    int late = 0;
+    bool release = true;
+    session->add([&] {
+        ++first;
+        add_node();
+        sessions.run(session);
+        if (release) {
+            sessions.release(session);
+        } else {
+            session->add([&late] { ++late; });
+        }
+    });
+    session->add([&second] { ++second; });
+
+    sessions.run(session);
+    EXPECT_EQ(first, 1);
+    EXPECT_EQ(second, 0) << "a release ends the run";
+    EXPECT_TRUE(graph->get_registered_nodes().empty());
+    EXPECT_EQ(sessions.active_session(), nullptr);
+
+    release = false;
+    sessions.run(session);
+    EXPECT_EQ(first, 2);
+    EXPECT_EQ(second, 1);
+    EXPECT_EQ(late, 1);
+}
+
+TEST_F(SessionTest, CodeThatEndsItsOwnSessionLeavesNothingOpen)
+{
+    const auto left = sessions.create_session("left open");
+    const auto outer = sessions.create_session("outer");
+    for (const bool release : { true, false }) {
+        const auto ends = sessions.create_session("ends");
+        ends->add([&, ends = ends.get()] {
+            add_node();
+            const auto self = sessions.active_session();
+            ASSERT_EQ(self.get(), ends);
+            if (release) {
+                sessions.release(self);
+            } else {
+                sessions.close(self);
+            }
+            EXPECT_EQ(sessions.active_session(), outer);
+            sessions.open(left);
+        });
+        sessions.open(outer);
+        sessions.run(ends);
+        EXPECT_EQ(sessions.active_session(), outer) << release;
+        sessions.close(outer);
+        EXPECT_EQ(sessions.active_session(), nullptr) << release;
+        EXPECT_EQ(ends->size(), release ? 0U : 1U);
+        EXPECT_EQ(left->size(), 0U);
+        EXPECT_EQ(outer->size(), 0U);
+    }
+}
+
+TEST_F(SessionTest, ReleasingTheOuterSessionFromInnerCodeKeepsTheInnerOne)
+{
+    const auto inner = sessions.create_session("inner");
+    int after = 0;
+    inner->add([&] {
+        add_node();
+        sessions.release(session);
+        add_node();
+    });
+    inner->add([this] { add_node(); });
+    session->add([&] {
+        add_node();
+        sessions.run(inner);
+    });
+    session->add([&after] { ++after; });
+
+    sessions.run(session);
+
+    EXPECT_EQ(sessions.active_session(), nullptr);
+    EXPECT_EQ(session->size(), 0U);
+    EXPECT_EQ(after, 0) << "the release ends the outer run";
+    EXPECT_EQ(inner->size(), 3U);
+    EXPECT_EQ(graph->get_registered_nodes().size(), 3U);
+}
+
+TEST_F(SessionTest, AnExceptionPassesThroughEverySessionThatRuns)
+{
+    const auto inner = sessions.create_session("inner");
+    inner->add([this] { add_node(); });
+    inner->add([this] {
+        add_node();
+        throw std::runtime_error("inner");
+    });
+    session->add([&] {
+        add_node();
+        sessions.run(inner);
+    });
+    const auto outside = add_node();
+
+    for (int round = 0; round < 2; ++round) {
+        EXPECT_THROW(sessions.run(session), std::runtime_error);
+        EXPECT_EQ(sessions.active_session(), nullptr);
+        EXPECT_EQ(session->size(), 0U) << round;
+        EXPECT_EQ(inner->size(), 1U) << round;
+        EXPECT_EQ(graph->get_registered_nodes().size(), 2U) << round;
+    }
+    EXPECT_TRUE(graph->is_node_registered(outside));
+}
+
+TEST_F(SessionTest, AFunctionThatThrowsLeavesWhatWasAddedByHand)
+{
+    session->add([this] {
+        add_node();
+        MayaFlux::state<SessionStage>().value = 9;
+        throw std::runtime_error("half way");
+    });
+    sessions.open(session);
+    const auto before = add_node();
+    EXPECT_THROW(sessions.run(session), std::runtime_error);
+    EXPECT_EQ(sessions.active_session(), session) << "it was opened by hand and is closed by hand";
+    const auto after = add_node();
+    sessions.close(session);
+
+    EXPECT_EQ(session->size(), 2U);
+    EXPECT_TRUE(graph->is_node_registered(before));
+    EXPECT_TRUE(graph->is_node_registered(after));
+    EXPECT_EQ(MayaFlux::state<SessionStage>().value, 1);
+}
+
+TEST_F(SessionTest, RunningAgainAfterAReleaseRestoresOneOfEachKind)
+{
+    const auto before = registered();
+    int runs = 0;
+    int heard = 0;
+    session->add([&] { register_one_of_each(&runs, &heard); });
+
+    sessions.run(session);
+    const auto up = registered();
+    const size_t listed = session->size();
+    for (int round = 0; round < 3; ++round) {
+        sessions.release(session);
+        EXPECT_EQ(registered(), before) << round;
+        sessions.run(session);
+        EXPECT_EQ(registered(), up) << round;
+        EXPECT_EQ(session->size(), listed) << round;
+    }
+
+    signal->signal(1);
+    EXPECT_EQ(heard, 1) << "one listener, whatever ran before";
+}
+
+TEST_F(SessionTest, ARemovedSessionCanBeFilledAgain)
+{
+    int removed = 0;
+    session->add([&] {
+        ++removed;
+        add_node();
+    });
+    sessions.run(session);
+    sessions.open(session);
+    add_node();
+
+    sessions.remove(session);
+    EXPECT_EQ(sessions.active_session(), nullptr);
+    EXPECT_TRUE(sessions.all_sessions().empty());
+    EXPECT_TRUE(graph->get_registered_nodes().empty());
+    sessions.remove(session);
+
+    session->add([this] { add_node(); });
+    sessions.run(session);
+    EXPECT_EQ(removed, 1);
+    EXPECT_EQ(session->size(), 1U);
+    EXPECT_EQ(sessions.all_sessions(), std::vector { session });
+}
+
+TEST_F(SessionTest, RemovingLetsGoOfTheCodeAlsoWhenItHoldsItsSession)
+{
+    auto captured = std::make_shared<int>(1);
+    const std::weak_ptr<int> held = captured;
+    auto looped = sessions.create_session("looped");
+    const std::weak_ptr<Core::Session> gone = looped;
+    looped->add([this, captured, looped] {
+        add_node();
+        sessions.remove(looped);
+    });
+    captured.reset();
+
+    sessions.release(looped);
+    EXPECT_FALSE(held.expired()) << "a release keeps the code";
+    sessions.run(looped);
+    looped.reset();
+
+    EXPECT_TRUE(held.expired());
+    EXPECT_TRUE(gone.expired());
+    EXPECT_TRUE(graph->get_registered_nodes().empty());
+    EXPECT_EQ(sessions.all_sessions(), std::vector { session });
 }
 
 TEST_F(SessionTest, WhatIsAddedToAnOldFabricLeavesItAndTheFabricStays)
@@ -336,6 +658,8 @@ TEST_F(SessionTest, ASessionMadeByItselfIsKeptOnceOpened)
     sessions.open(nullptr);
     sessions.close(nullptr);
     sessions.release(nullptr);
+    sessions.run(nullptr);
+    sessions.remove(nullptr);
     EXPECT_EQ(sessions.active_session(), nullptr);
 }
 

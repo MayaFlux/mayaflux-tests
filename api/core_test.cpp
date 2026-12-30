@@ -379,9 +379,23 @@ MAYAFLUX_TEST_WITH(TEST_P, ApiCoreEngineTest, ASessionTakesWhatItsCodeMadeAndLea
     const int heard = outside->load();
     EXPECT_TRUE(eventually([&] { return outside->load() > heard; }));
 
+    const auto coded = MayaFlux::create_session([] { auto tone = vega.Sine(110.0F, 0.0F) | Audio; }, "coded");
+    ASSERT_NE(coded, nullptr);
+    EXPECT_EQ(coded->name(), "coded");
+    for (int round = 0; round < 2; ++round) {
+        MayaFlux::run_session(coded);
+        EXPECT_EQ(MayaFlux::get_node_graph_manager()->get_registered_nodes().size(), nodes + 1);
+        MayaFlux::release_session(coded);
+        EXPECT_EQ(MayaFlux::get_node_graph_manager()->get_registered_nodes().size(), nodes);
+    }
+    MayaFlux::remove_session(coded);
+    MayaFlux::run_session(coded);
+    EXPECT_EQ(coded->size(), 0U);
+
     run_or_abort([] { MayaFlux::End(); }, "End after sessions");
     EXPECT_EQ(MayaFlux::get_session_manager(), nullptr);
     EXPECT_EQ(MayaFlux::create_session("late"), nullptr);
+    EXPECT_EQ(MayaFlux::create_session([] { }), nullptr);
     MayaFlux::release_session(session);
 }
 
