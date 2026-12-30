@@ -2,6 +2,7 @@
 #include "../../support/test_metadata.hpp"
 
 #include "MayaFlux/Core/GlobalInputConfig.hpp"
+#include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
 #include "MayaFlux/Portal/Forma/Internal/TextSlice.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Grips.hpp"
@@ -564,6 +565,123 @@ TEST_F(FormaDrawingTest, TheWheelMovesThroughWhatDoesNotFitStopsAtBothEndsAndLea
     wheel(element(drawing)->bounds_hint->center(), -1.0);
     EXPECT_NEAR(top(), opened, 1.0e-4F);
     view->close();
+}
+
+TEST_F(FormaDrawingTest, ABarIsThereOnlyWhileNotEverythingFitsScrollsWhenPressedAndGoesWithTheView)
+{
+    const auto bar = [this]() -> const Forma::Element* {
+        for (const auto& one : surface->layer().elements()) {
+            if (one.name == "scrollbar" && one.visible)
+                return &one;
+        }
+        return nullptr;
+    };
+    const size_t before = surface->layer().size();
+    const auto shown = [&](int rows, bool wanted) {
+        AccessorTree tree { .name = "root" };
+        for (int i = 0; i < rows; ++i)
+            tree.add(watched(std::make_shared<PresentCell>(), std::to_string(i)));
+        Forma::PresentOptions options;
+        options.area = { .min = { -0.9F, -1.F }, .max = { 0.9F, 1.F } };
+        options.row_pixels = 30.F;
+        options.scrolls = true;
+        options.scrollbar = wanted;
+        auto view = Forma::present(std::move(tree), *surface, std::move(options));
+        frames.tick(2);
+        return view;
+    };
+
+    auto few = shown(2, true);
+    EXPECT_EQ(bar(), nullptr) << "all of it fits";
+    few->close();
+    auto unasked = shown(80, false);
+    EXPECT_EQ(bar(), nullptr);
+    unasked->close();
+
+    auto view = shown(80, true);
+    ASSERT_NE(bar(), nullptr);
+    const auto track = *bar()->bounds_hint;
+    EXPECT_GT(track.min.x, 0.9F) << "it lies beside the rows";
+    EXPECT_NEAR(view->scrolled()->x, 0.F, 1.0e-4F);
+
+    press(bar()->id, IO::MouseButtons::Left);
+    EXPECT_NEAR(view->scrolled()->x, 0.5F, 0.02F) << "pressed in its middle";
+    view->arrange({ .min = { -0.9F, -1.F }, .max = { 0.5F, 1.F } });
+    frames.tick(1);
+    ASSERT_NE(bar(), nullptr);
+    EXPECT_NEAR(bar()->bounds_hint->min.x, track.min.x - 0.4F, 1.0e-3F) << "it follows the area";
+
+    view->close();
+    frames.tick(2);
+    EXPECT_EQ(surface->layer().size(), before);
+}
+
+TEST_F(FormaDrawingTest, ANoteIsShownBesideTheRowUnderThePointerAndTheHookIsStillCalled)
+{
+    const size_t before = surface->layer().size();
+    const auto cell = std::make_shared<PresentCell>();
+    AccessorTree tree { .name = "root", .values = { watched(cell, "noted"), watched(cell, "plain") } };
+    tree.values.front().facets.set(Forma::Note { .text = "what it does" });
+
+    std::vector<std::string> hovered;
+    Forma::PresentOptions options;
+    options.row_pixels = 30.F;
+    options.notes = true;
+    options.hovered = [&hovered](const Accessor* value, const Kinesis::AABB2D&) { hovered.push_back(value ? value->name : ""); };
+    auto view = Forma::present(std::move(tree), *surface, std::move(options));
+    frames.tick(2);
+    const auto said = [this] {
+        return std::ranges::any_of(surface->layer().elements(), [](const Forma::Element& one) {
+            return one.text_slice && one.text_slice->run().text() == "what it does";
+        });
+    };
+    const auto point_at = [&](size_t value) {
+        window->move_to_ndc(element(*view->row(view->tree().values[value]))->bounds_hint->center());
+        frames.tick(1);
+    };
+
+    point_at(1);
+    EXPECT_FALSE(said());
+    point_at(0);
+    EXPECT_TRUE(said());
+    point_at(1);
+    EXPECT_FALSE(said());
+    point_at(0);
+    EXPECT_EQ(hovered.back(), "noted");
+    view->close();
+    EXPECT_FALSE(said()) << "it goes with the view";
+    EXPECT_EQ(hovered.back(), "");
+    frames.tick(2);
+    EXPECT_EQ(surface->layer().size(), before);
+}
+
+TEST(FormaInspectOptionsTest, OnlyRecordsThatAreAlikeAreATable)
+{
+    const auto options = Forma::inspect_options();
+    const auto cell = std::make_shared<PresentCell>();
+    const auto records = [&cell](int count) {
+        AccessorTree tree { .name = "records" };
+        for (int i = 0; i < count; ++i)
+            tree.trees.push_back({ .name = std::to_string(i), .values = { watched(cell, "a"), watched(cell, "b") } });
+        return tree;
+    };
+
+    EXPECT_FALSE(options.table({}));
+    EXPECT_FALSE(options.table(records(4)));
+    EXPECT_TRUE(options.table(records(5)));
+
+    auto uneven = records(5);
+    uneven.trees.back().values.pop_back();
+    EXPECT_FALSE(options.table(uneven));
+    auto renamed = records(5);
+    renamed.trees[2].values.front().name = "c";
+    EXPECT_FALSE(options.table(renamed));
+    auto deeper = records(5);
+    deeper.trees[1].trees.push_back({ .name = "more" });
+    EXPECT_FALSE(options.table(deeper));
+    auto acting = records(5);
+    acting.trees[1].actions.push_back({ .name = "remove" });
+    EXPECT_FALSE(options.table(acting)) << "a table would not show the action";
 }
 
 TEST_F(FormaDrawingTest, ClosingAViewWithAnOpenDrawingLeavesNothingBehind)
