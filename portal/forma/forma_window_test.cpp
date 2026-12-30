@@ -213,7 +213,9 @@ TEST_F(FormaWindowApiTest, InspectNodeGraphOpensOneWindowAndReusesIt)
 
 TEST_F(FormaWindowApiTest, EachManagerInspectionOpensItsOwnTitledWindow)
 {
-    Forma::inspect_buffers();
+    const auto buffers = Forma::inspect_buffers();
+    ASSERT_NE(buffers, nullptr);
+    EXPECT_EQ(Forma::inspect_buffers(), buffers);
     Forma::inspect_scheduler();
     Forma::inspect_events();
 

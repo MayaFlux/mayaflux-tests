@@ -6,6 +6,7 @@
 #include "MayaFlux/Buffers/Geometry/GeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Managers/QuickProcess.hpp"
 #include "MayaFlux/Buffers/Node/NodeBuffer.hpp"
+#include "MayaFlux/Buffers/Input/InputAudioBuffer.hpp"
 #include "MayaFlux/Buffers/Recursive/BlockFeedbackProcessor.hpp"
 #include "MayaFlux/Buffers/Recursive/FeedbackBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootAudioBuffer.hpp"
@@ -94,6 +95,32 @@ TEST(BufferTreeTest, AChannelRunsNoPreAndNoPostProcessor)
     EXPECT_EQ(Forma::buffer_diagram(root).boxes.size(), before);
 }
 
+TEST(BufferTreeTest, AChannelHasWhatItsManagerRunsOnItAndNotWhatItsOwnChainOnlyLists)
+{
+    const auto manager = std::make_shared<BufferManager>(2);
+    const auto root = manager->get_root_audio_buffer(k_audio, 1);
+    std::string ran;
+    const auto step = [&ran](char name) {
+        return std::make_shared<QuickProcess<AudioProcessingFunction>>([&ran, name](const std::shared_ptr<AudioBuffer>&) { ran += name; });
+    };
+    const auto on_channel = step('a');
+    const auto on_all = step('b');
+    const auto listed = step('x');
+    manager->get_global_processing_chain()->add_processor(on_all, root);
+    manager->add_processor(on_channel, k_audio, 1);
+    root->get_processing_chain()->add_processor(listed, root);
+    manager->process_token(k_audio, 1);
+    EXPECT_EQ(ran, "ab");
+
+    const auto diagram = Forma::buffer_diagram(root, manager);
+    std::vector<const void*> order;
+    for (const auto& box : diagram.boxes)
+        order.push_back(box.of);
+    const std::vector<const void*> expected { root->get_default_processor().get(), on_channel.get(), on_all.get(),
+        root->get_processing_chain()->get_final_processor(root).get(), root.get() };
+    EXPECT_EQ(order, expected);
+}
+
 TEST(BufferTreeTest, TheBlockIsWhatTheBufferHoldsAndTheBufferIsNotKept)
 {
     Sounding on;
@@ -112,6 +139,100 @@ TEST(BufferTreeTest, TheBlockIsWhatTheBufferHoldsAndTheBufferIsNotKept)
     EXPECT_TRUE(gone.expired());
     EXPECT_FALSE(block->read());
     EXPECT_TRUE(Forma::buffer_tree(std::shared_ptr<AudioBuffer> {}).values.empty());
+}
+
+namespace {
+
+    /** Every wire that ends at @p to: where it comes from and what it says. */
+    std::vector<std::pair<const void*, std::string>> into(const Forma::Diagram& diagram, const void* to)
+    {
+        std::vector<std::pair<const void*, std::string>> out;
+        for (const auto& wire : diagram.wires) {
+            if (diagram.boxes[wire.to].of == to)
+                out.emplace_back(diagram.boxes[wire.from].of, wire.name);
+        }
+        return out;
+    }
+
+    using Into = std::vector<std::pair<const void*, std::string>>;
+
+}
+
+TEST(BufferManagerTreeTest, BuffersLeadToTheirChannelsAndToThoseTheyAreSuppliedTo)
+{
+    const auto manager = std::make_shared<BufferManager>(2);
+    const auto left = manager->get_root_audio_buffer(k_audio, 0);
+    const auto right = manager->get_root_audio_buffer(k_audio, 1);
+    EXPECT_TRUE(Forma::buffers_diagram(manager).boxes.empty()) << "a channel with nothing on it is not drawn";
+
+    const auto node = std::make_shared<Nodes::Generator::Sine>(220.F);
+    const auto sent = std::make_shared<NodeBuffer>(0, 512, node);
+    const auto kept = std::make_shared<NodeBuffer>(1, 512, node);
+    manager->add_buffer(sent, k_audio, 0);
+    manager->add_buffer(kept, k_audio, 1);
+    kept->force_internal_usage(true);
+    ASSERT_TRUE(manager->supply_buffer_to(sent, k_audio, 1));
+
+    const auto diagram = Forma::buffers_diagram(manager);
+    EXPECT_EQ(into(diagram, left.get()), (Into { { sent.get(), "" } }));
+    EXPECT_EQ(into(diagram, right.get()), (Into { { kept.get(), "not sent" }, { sent.get(), "" } }));
+    EXPECT_EQ(into(diagram, sent.get()), (Into { { node.get(), "" } }));
+    EXPECT_EQ(into(diagram, kept.get()), (Into { { node.get(), "" } }));
+    EXPECT_EQ(diagram.boxes.size(), 5U) << "the node they share is one box";
+    EXPECT_TRUE(Forma::buffers_diagram(nullptr).boxes.empty());
+}
+
+TEST(BufferManagerTreeTest, TheTreeFollowsWhatIsAddedSuppliedAndRemovedAndKeepsNothing)
+{
+    auto manager = std::make_shared<BufferManager>(2);
+    auto tree = Forma::buffers_tree(manager);
+    const auto remade = [&tree] {
+        const bool stale = tree.stale();
+        tree = tree.remake();
+        return stale && !tree.stale();
+    };
+    EXPECT_FALSE(tree.stale());
+
+    auto buffer = std::make_shared<NodeBuffer>(0, 512, std::make_shared<Nodes::Generator::Sine>(220.F));
+    manager->add_buffer(buffer, k_audio, 0);
+    EXPECT_TRUE(remade());
+    const auto* left = tree.subtree(manager->get_root_audio_buffer(k_audio, 0).get());
+    const auto* right = tree.subtree(manager->get_root_audio_buffer(k_audio, 1).get());
+    ASSERT_NE(left, nullptr);
+    ASSERT_NE(right, nullptr);
+    EXPECT_EQ(left->trees.size(), 1U);
+    EXPECT_TRUE(right->trees.empty());
+
+    ASSERT_TRUE(manager->supply_buffer_to(buffer, k_audio, 1));
+    EXPECT_TRUE(remade());
+    right = tree.subtree(manager->get_root_audio_buffer(k_audio, 1).get());
+    ASSERT_EQ(right->trees.size(), 1U);
+    EXPECT_EQ(right->trees.front().key, buffer.get());
+
+    manager->remove_supplied_buffer(buffer, k_audio, 1);
+    manager->remove_buffer(buffer, k_audio, 0);
+    EXPECT_TRUE(remade());
+    EXPECT_EQ(tree.subtree(buffer.get()), nullptr);
+
+    const std::weak_ptr<NodeBuffer> gone = buffer;
+    buffer.reset();
+    EXPECT_TRUE(gone.expired());
+    const std::weak_ptr<BufferManager> closed = manager;
+    manager.reset();
+    EXPECT_TRUE(closed.expired());
+    EXPECT_FALSE(tree.stale());
+    EXPECT_TRUE(tree.remake().trees.empty());
+}
+
+TEST(BufferManagerTreeTest, EachInputCanBeOpened)
+{
+    const auto manager = std::make_shared<BufferManager>(1, 2);
+    auto tree = Forma::buffers_tree(manager);
+    for (uint32_t channel = 0; channel < 2; ++channel) {
+        const auto* input = tree.subtree(manager->get_input_buffer(channel).get());
+        ASSERT_NE(input, nullptr);
+        EXPECT_EQ(input->actions.size(), 1U);
+    }
 }
 
 class FormaBufferInspectTest : public FormaRigTest {
@@ -208,6 +329,8 @@ MAYAFLUX_TEST_WITH(TEST_F, FormaBufferInspectTest, ABufferOfPointsLeadsFromItsNo
     const size_t render = at(buffer->get_render_processor().get());
     ASSERT_LT(render, diagram.boxes.size());
     EXPECT_TRUE(std::ranges::contains(diagram.wires, Forma::Diagram::Wire { .from = render, .to = at(buffer.get()), .name = {} }));
+    ASSERT_LT(at(window.get()), diagram.boxes.size()) << "nothing was drawn yet";
+    EXPECT_TRUE(std::ranges::contains(diagram.wires, Forma::Diagram::Wire { .from = render, .to = at(window.get()), .name = {} }));
 
     auto tree = Forma::buffer_tree(std::static_pointer_cast<VKBuffer>(buffer));
     EXPECT_EQ(tree_of<Vertex>(tree), nullptr);
@@ -359,6 +482,27 @@ MAYAFLUX_TEST_WITH(TEST_F, FormaBufferInspectTest, ASurfaceNotExtractedYetHasNoV
         std::format("{} x {}", window->get_create_info().width, window->get_create_info().height));
     EXPECT_NE(config->find(FacetMember<&RenderConfig::default_sampler>::id())->text().find("anisotropy 4"), std::string::npos);
     EXPECT_EQ(config->find(FacetMember<&RenderConfig::target_images>::id())->text(), "not set");
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBufferInspectTest, BuffersDrawnTogetherMeetAtTheirWindowAndThoseOfFormaAreLeftOut, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+{
+    const auto points = std::make_shared<Nodes::GpuSync::PointCollectionNode>(3);
+    const auto one = std::make_shared<GeometryBuffer>(points);
+    const auto two = std::make_shared<GeometryBuffer>(points);
+    for (const auto& buffer : { one, two }) {
+        buffer_manager->add_buffer(buffer, k_graphics);
+        buffer->setup_rendering({ .target_window = window });
+    }
+    const auto tree = Forma::buffers_tree(buffer_manager);
+    const auto view = Forma::present(Forma::buffers_tree(buffer_manager), *surface, Forma::inspect_options());
+    frames.tick(2);
+    ASSERT_GT(buffer_manager->get_graphics_buffers(k_graphics).size(), 2U) << "the view is drawn with buffers of its own";
+    EXPECT_FALSE(tree.stale());
+
+    const auto diagram = Forma::buffers_diagram(buffer_manager);
+    EXPECT_EQ(into(diagram, window.get()), (Into { { one.get(), "" }, { two.get(), "" } }));
+    EXPECT_EQ(diagram.boxes.size(), 4U);
+    view->close();
 }
 
 }
