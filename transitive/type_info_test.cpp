@@ -12,6 +12,13 @@ namespace type_info_names {
 
     template <typename... T>
     struct Holder { };
+
+    struct Base {
+        virtual ~Base() = default;
+    };
+
+    template <typename... T>
+    struct Made : Base { };
 }
 
 namespace {
@@ -38,6 +45,14 @@ namespace {
         EXPECT_EQ(Reflect::unqualified("::Global"), "Global");
         EXPECT_EQ(Reflect::unqualified("Trailing::"), "");
         EXPECT_EQ(Reflect::short_type_name<Plain>(), "Plain");
+    }
+
+    TEST(TypeInfoNameTest, AnObjectOfATemplateIsNamedByTheTemplate)
+    {
+        const type_info_names::Made<std::function<void(const std::shared_ptr<Plain>&)>> made;
+        const type_info_names::Base& held = made;
+        EXPECT_EQ(Reflect::short_dynamic_type_name(held, '<'), "Made");
+        EXPECT_EQ(Reflect::short_dynamic_type_name(type_info_names::Base {}, '<'), "Base");
     }
 
     TEST(TypeInfoNameTest, WithoutTheCharacterItIsTheShortName)
