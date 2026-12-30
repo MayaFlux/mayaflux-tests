@@ -335,6 +335,7 @@ TEST_F(FormaWindowApiTest, EveryKindOfInspectionKeepsToOneWindow)
     auto source = std::make_shared<Vruta::BroadcastSource<int>>();
     const auto event = std::make_shared<Vruta::Event>(idle_listener(source));
     const auto config = std::make_shared<Core::GlobalInputConfig>();
+    const auto buffer = std::make_shared<Buffers::AudioBuffer>(0, 512);
     const auto all = [&] {
         Forma::inspect_node_graph();
         Forma::inspect_buffers();
@@ -342,9 +343,10 @@ TEST_F(FormaWindowApiTest, EveryKindOfInspectionKeepsToOneWindow)
         Forma::inspect_events();
         Forma::inspect(event, "one");
         Forma::inspect(config, "config");
+        Forma::inspect(std::static_pointer_cast<Buffers::Buffer>(buffer));
     };
     all();
-    for (const auto* title : { "NodeGraphManager", "BufferManager", "TaskScheduler", "EventManager", "Event: one", "config" })
+    for (const auto* title : { "NodeGraphManager", "BufferManager", "TaskScheduler", "EventManager", "Event: one", "config", "AudioBuffer" })
         expect_window(title);
     const size_t count = manager().window_count();
     all();
