@@ -263,4 +263,83 @@ TEST(DuctControlsTest, ANodeAboveHalfSelectsThePickupPressure)
     }
 }
 
+namespace {
+
+    /** Run blocks until @p there, which the grids made beside them take a while for. */
+    template <typename There>
+    bool run_until(DuctNetwork& duct, const There& there)
+    {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!there()) {
+            if (std::chrono::steady_clock::now() > end)
+                return false;
+            duct.process_batch(kBlock);
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        return true;
+    }
+
+}
+
+TEST(DuctControlsTest, LengthAndLossesAreControlsAndTheSoundGoesOn)
+{
+    DuctNetwork duct(kLength, kRadius);
+    EXPECT_DOUBLE_EQ(duct.get().length.value(), kLength);
+    EXPECT_GT(duct.get().viscosity.value(), 0.0) << "found from the walls";
+
+    duct.set({ .pressure = 1800.0 });
+    for (int i = 0; i < 40; ++i)
+        duct.process_batch(kBlock);
+    const auto loudest = [&duct] { return std::ranges::max(duct.pressure_field(), {}, [](double p) { return std::abs(p); }); };
+    ASSERT_NE(loudest(), 0.0);
+
+    duct.set({ .length = 2.0 * kLength });
+    ASSERT_TRUE(run_until(duct, [&] { return duct.get().length.value() == 2.0 * kLength; }));
+    EXPECT_NE(loudest(), 0.0);
+    const double viscosity = duct.get().viscosity.value();
+    duct.set({ .friction = 12.0 });
+    ASSERT_TRUE(run_until(duct, [&] { return duct.get().friction.value() == 12.0; }));
+    EXPECT_EQ(duct.get().viscosity.value(), viscosity) << "the other stays as it was in use";
+}
+
+TEST(DuctControlsTest, ALengthSetAgainAfterAnotherWayOfSettingItIsTaken)
+{
+    DuctNetwork duct(kLength, kRadius);
+    duct.set({ .length = 0.7 });
+    ASSERT_TRUE(run_until(duct, [&] { return duct.get().length.value() == 0.7; }));
+    ASSERT_TRUE(duct.set_length(0.4));
+    duct.set({ .length = 0.7 });
+    EXPECT_TRUE(run_until(duct, [&] { return duct.get().length.value() == 0.7; }));
+}
+
+TEST(DuctControlsTest, ALengthThatCannotBeLeavesTheDuctAsItIs)
+{
+    DuctNetwork duct(kLength, kRadius);
+    for (const double length : { -1.0, 0.0, std::numeric_limits<double>::quiet_NaN(), 0.0001 }) {
+        duct.set({ .length = length });
+        duct.process_batch(kBlock);
+    }
+    duct.set({ .friction = 9.0 });
+    ASSERT_TRUE(run_until(duct, [&] { return duct.get().friction.value() == 9.0; }));
+    EXPECT_DOUBLE_EQ(duct.get().length.value(), kLength);
+}
+
+TEST(DuctControlsTest, ANodeMovesTheLengthAndTheDuctEndsWhileItDoes)
+{
+    for (int round = 0; round < 20; ++round) {
+        DuctNetwork duct(kLength, kRadius);
+        double wanted = 0.3;
+        duct.set({ .length = Nodes::Network::Control::reading<double>([&wanted] { return wanted; }) });
+        for (int i = 0; i < 50; ++i) {
+            wanted = 0.3 + 0.01 * i;
+            duct.process_batch(kBlock);
+            for (const double sample : *duct.get_audio_buffer())
+                ASSERT_TRUE(std::isfinite(sample));
+        }
+        if (round == 0) {
+            EXPECT_TRUE(run_until(duct, [&] { return duct.get().length.value() == wanted; }));
+        }
+    }
+}
+
 }
