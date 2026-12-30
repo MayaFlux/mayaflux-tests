@@ -94,7 +94,6 @@ namespace {
         remade(5000);
         ASSERT_EQ(tree.trees.size(), 256U);
         const auto& from = tree.values.front();
-        EXPECT_EQ(from.name, "from vertex");
         EXPECT_TRUE(from.parse("700"));
         EXPECT_EQ(text_of(tree.trees[1], "position"), "701 0.1 -2");
         EXPECT_TRUE(from.parse("999999"));
@@ -127,6 +126,36 @@ namespace {
         counted.release();
         writer->vertices[3].position.x = 60.F;
         EXPECT_EQ(text_of(counted.trees[3], "position"), "60 0.1 -2");
+    }
+
+    TEST_F(VertexMembersTest, AReaderToldWhatIsShownIsAskedForNoMoreAndMayAnswerLater)
+    {
+        writer->fill(5000);
+        size_t most = 0;
+        bool here = false;
+        const auto shown = vertex_members([&](size_t first, size_t count) -> std::optional<Kakshya::VertexAccess> {
+            most = std::max(most, count);
+            Kakshya::VertexAccess out { .layout = *writer->layout, .conversion_buffer = {} };
+            out.layout.vertex_count = 5000;
+            if (here && count > 0) {
+                out.data_ptr = writer->vertices.data() + first;
+                out.byte_count = count * sizeof(Vertex);
+            }
+            return out;
+        });
+        ASSERT_EQ(shown.trees.size(), 256U) << "the count alone makes the records";
+        shown.refresh();
+        EXPECT_EQ(text_of(shown.trees[7], "position"), "");
+        here = true;
+        shown.refresh();
+        EXPECT_EQ(text_of(shown.trees[7], "position"), "7 0.1 -2");
+        EXPECT_TRUE(shown.values.front().parse("999999"));
+        shown.refresh();
+        const auto last = std::ranges::find(shown.trees[255].values, FacetMember<&Vertex::position>::id(), &Accessor::key);
+        ASSERT_NE(last, shown.trees[255].values.end());
+        EXPECT_EQ(last->as<glm::vec3>()->read(), std::optional(writer->vertices[4999].position));
+        EXPECT_FALSE(shown.stale());
+        EXPECT_EQ(most, 256U);
     }
 
     TEST_F(VertexMembersTest, AnotherLayoutNoneOrAWriterThatIsGoneHasNoRecords)

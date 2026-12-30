@@ -230,7 +230,7 @@ TEST(NetworkTreeTest, AReplacedMainOperatorIsLeftAloneAndItsVerticesAreGone)
     EXPECT_EQ(physics.name, "0: Physics");
     ASSERT_NE(below(physics, "PhysicsControls"), nullptr);
     EXPECT_NE(value(*below(physics, "PhysicsControls"), "drag")->text(), "not set");
-    EXPECT_EQ(below(physics, "vertex data")->trees.size(), 6U);
+    EXPECT_EQ(below(physics, Reflect::short_type_name<Kakshya::Vertex>())->trees.size(), 6U);
 
     network->create_operator<FieldOperator>();
     EXPECT_TRUE(tree.stale());

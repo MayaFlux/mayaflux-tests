@@ -1,12 +1,18 @@
 #include "../../support/forma_rig.hpp"
 #include "../../support/test_metadata.hpp"
 
+#include "MayaFlux/Buffers/Geometry/CompositeGeometryBuffer.hpp"
+#include "MayaFlux/Buffers/Geometry/ComputeMeshBuffer.hpp"
+#include "MayaFlux/Buffers/Geometry/GeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Managers/QuickProcess.hpp"
 #include "MayaFlux/Buffers/Node/NodeBuffer.hpp"
 #include "MayaFlux/Buffers/Recursive/BlockFeedbackProcessor.hpp"
 #include "MayaFlux/Buffers/Recursive/FeedbackBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootAudioBuffer.hpp"
+#include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
+#include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Nodes/Generators/Sine.hpp"
+#include "MayaFlux/Nodes/Graphics/PointCollectionNode.hpp"
 #include "MayaFlux/Portal/Forma/Inspect/BufferInspect.hpp"
 #include "MayaFlux/Portal/Forma/Internal/TextSlice.hpp"
 #include "MayaFlux/Portal/Text/TextRun.hpp"
@@ -71,7 +77,7 @@ TEST(BufferTreeTest, TheDefaultProcessorAndTheChainAreInTheOrderTheyRun)
     const std::vector<const void*> order { first.get(), listed.get(), post.get(), last.get() };
     for (size_t i = 0; i < order.size(); ++i)
         EXPECT_EQ(diagram.boxes[i + 1].of, order[i]);
-    EXPECT_TRUE(Forma::buffer_diagram(nullptr).boxes.empty());
+    EXPECT_TRUE(Forma::buffer_diagram(std::shared_ptr<VKBuffer> {}).boxes.empty());
 }
 
 TEST(BufferTreeTest, AChannelRunsNoPreAndNoPostProcessor)
@@ -105,7 +111,7 @@ TEST(BufferTreeTest, TheBlockIsWhatTheBufferHoldsAndTheBufferIsNotKept)
     on.buffer.reset();
     EXPECT_TRUE(gone.expired());
     EXPECT_FALSE(block->read());
-    EXPECT_TRUE(Forma::buffer_tree(nullptr).values.empty());
+    EXPECT_TRUE(Forma::buffer_tree(std::shared_ptr<AudioBuffer> {}).values.empty());
 }
 
 class FormaBufferInspectTest : public FormaRigTest {
@@ -151,6 +157,208 @@ MAYAFLUX_TEST_WITH(TEST_F, FormaBufferInspectTest, EveryTypeIsReadInFullAndAProc
     EXPECT_EQ(said("BlockFeedbackProcessor"), 1U);
     EXPECT_EQ(said("NodeSourceProcessor"), 1U);
     view->close();
+}
+
+namespace {
+
+    constexpr auto k_graphics = ProcessingToken::GRAPHICS_BACKEND;
+    using Kakshya::Vertex;
+    using Kakshya::VertexLayout;
+
+    template <typename T>
+    AccessorTree* tree_of(AccessorTree& tree)
+    {
+        const auto found = std::ranges::find(tree.trees, Reflect::short_type_name<T>(), &AccessorTree::name);
+        return found == tree.trees.end() ? nullptr : &*found;
+    }
+
+    /** Refresh until a copy begun by one read was taken by another. */
+    void arrive(const AccessorTree& tree)
+    {
+        for (int i = 0; i < 12; ++i) {
+            tree.refresh();
+            await_dispatches();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        tree.refresh();
+    }
+
+    std::optional<glm::vec3> position(const AccessorTree& record)
+    {
+        const auto found = std::ranges::find(record.values, FacetMember<&Vertex::position>::id(), &Accessor::key);
+        return found == record.values.end() ? std::nullopt : found->as<glm::vec3>()->read();
+    }
+
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBufferInspectTest, ABufferOfPointsLeadsFromItsNodeToItsWindowAndLeavesTheVerticesToTheNode, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+{
+    const auto points = std::make_shared<Nodes::GpuSync::PointCollectionNode>(3);
+    const auto buffer = std::make_shared<GeometryBuffer>(points);
+    buffer_manager->add_buffer(buffer, k_graphics);
+    buffer->setup_rendering({ .target_window = window });
+
+    const auto diagram = Forma::buffer_diagram(std::static_pointer_cast<VKBuffer>(buffer));
+    ASSERT_GE(diagram.boxes.size(), 4U);
+    EXPECT_EQ(diagram.boxes.front().of, points.get());
+    EXPECT_EQ(diagram.boxes[1].of, buffer->get_default_processor().get());
+    const auto at = [&diagram](const void* of) {
+        return static_cast<size_t>(std::ranges::find(diagram.boxes, of, &Forma::Diagram::Box::of) - diagram.boxes.begin());
+    };
+    const size_t render = at(buffer->get_render_processor().get());
+    ASSERT_LT(render, diagram.boxes.size());
+    EXPECT_TRUE(std::ranges::contains(diagram.wires, Forma::Diagram::Wire { .from = render, .to = at(buffer.get()), .name = {} }));
+
+    auto tree = Forma::buffer_tree(std::static_pointer_cast<VKBuffer>(buffer));
+    EXPECT_EQ(tree_of<Vertex>(tree), nullptr);
+    EXPECT_NE(tree.subtree(points.get()), nullptr);
+    EXPECT_FALSE(tree.stale());
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBufferInspectTest, VerticesNobodyElseHasAreReadFromTheDeviceAndFollowIt, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+{
+    constexpr size_t count = 1000;
+    const auto buffer = std::make_shared<VKBuffer>(2 * count * sizeof(Vertex), VKBuffer::Usage::VERTEX);
+    buffer_manager->add_buffer(buffer, k_graphics);
+    auto tree = Forma::buffer_tree(buffer);
+    EXPECT_EQ(tree_of<Vertex>(tree), nullptr) << "it has no layout yet";
+
+    std::vector<Vertex> vertices(count);
+    for (size_t i = 0; i < count; ++i)
+        vertices[i].position = { static_cast<float>(i), 0.F, 0.F };
+    upload_to_gpu(vertices, buffer);
+    auto layout = VertexLayout::for_points();
+    layout.vertex_count = count;
+    buffer->set_vertex_layout(layout);
+    ASSERT_TRUE(tree.stale());
+    tree = tree.remake();
+
+    auto* shown = tree_of<Vertex>(tree);
+    ASSERT_NE(shown, nullptr);
+    ASSERT_EQ(shown->trees.size(), 256U);
+    EXPECT_EQ(tree.find(FacetMember<&VertexLayout::vertex_count>::id())->text(), "1000") << "and not what there is room for";
+    arrive(*shown);
+    EXPECT_EQ(position(shown->trees[9]), glm::vec3(9.F, 0.F, 0.F));
+
+    EXPECT_TRUE(shown->values.front().parse("700"));
+    arrive(*shown);
+    EXPECT_EQ(position(shown->trees[9]), glm::vec3(709.F, 0.F, 0.F));
+
+    vertices[709].position.y = 5.F;
+    upload_to_gpu(vertices, buffer);
+    arrive(*shown);
+    EXPECT_EQ(position(shown->trees[9]), glm::vec3(709.F, 5.F, 0.F));
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBufferInspectTest, ARecordLongerThanAVertexIsCutToItAndAnotherLayoutHasNone, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+{
+    struct Longer {
+        Vertex vertex;
+        glm::vec2 more { 77.F };
+    };
+    std::vector<Longer> records(5);
+    for (size_t i = 0; i < records.size(); ++i)
+        records[i].vertex.position = { static_cast<float>(i), 1.F, 2.F };
+    const auto buffer = std::make_shared<VKBuffer>(records.size() * sizeof(Longer), VKBuffer::Usage::VERTEX);
+    buffer_manager->add_buffer(buffer, k_graphics);
+    upload_to_gpu(records, buffer);
+    auto layout = VertexLayout::for_meshes(sizeof(Longer));
+    layout.vertex_count = static_cast<uint32_t>(records.size());
+    buffer->set_vertex_layout(layout);
+
+    auto tree = Forma::buffer_tree(buffer);
+    auto* shown = tree_of<Vertex>(tree);
+    ASSERT_NE(shown, nullptr);
+    ASSERT_EQ(shown->trees.size(), 5U);
+    arrive(*shown);
+    EXPECT_EQ(position(shown->trees[4]), glm::vec3(4.F, 1.F, 2.F));
+
+    layout.attributes[1].offset_in_vertex = 16;
+    buffer->set_vertex_layout(layout);
+    tree = Forma::buffer_tree(buffer);
+    EXPECT_TRUE(tree_of<Vertex>(tree)->trees.empty());
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBufferInspectTest, HowABufferIsDrawnIsSaidAndFollowsItsConfigAndNoneOfItCanBeSet, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+{
+    using Portal::Graphics::RenderConfig;
+    const auto buffer = std::make_shared<GeometryBuffer>(std::make_shared<Nodes::GpuSync::PointCollectionNode>(3));
+    buffer_manager->add_buffer(buffer, k_graphics);
+    auto tree = Forma::buffer_tree(std::static_pointer_cast<VKBuffer>(buffer));
+    EXPECT_EQ(tree_of<RenderConfig>(tree), nullptr);
+
+    buffer->setup_rendering({ .target_window = window });
+    ASSERT_TRUE(tree.stale());
+    tree = tree.remake();
+    auto* config = tree_of<RenderConfig>(tree);
+    ASSERT_NE(config, nullptr);
+    const auto text = [config](const void* member) { return config->find(member)->text(); };
+    EXPECT_EQ(text(FacetMember<&RenderConfig::vertex_shader>::id()), "point.vert.spv");
+    EXPECT_EQ(text(FacetMember<&RenderConfig::fragment_shader>::id()), "point.frag.spv");
+    EXPECT_EQ(text(FacetMember<&RenderConfig::draw_band>::id()), "not set");
+    EXPECT_TRUE(std::ranges::none_of(config->values, &Accessor::writable));
+
+    auto changed = buffer->get_render_config();
+    changed.draw_priority = 7;
+    changed.scissor = Kinesis::Scissor {};
+    buffer->set_render_config(changed);
+    tree.refresh();
+    EXPECT_EQ(text(FacetMember<&RenderConfig::draw_priority>::id()), "7");
+    EXPECT_EQ(text(FacetMember<&RenderConfig::scissor>::id()), "-1 -1 to 1 1");
+    EXPECT_NE(tree.subtree(buffer->get_render_processor().get()), nullptr);
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBufferInspectTest, ACompositeLeadsFromEveryNodeAndHasEachOfItsRenderProcessors, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+{
+    const auto buffer = std::make_shared<CompositeGeometryBuffer>();
+    buffer_manager->add_buffer(buffer, k_graphics);
+    auto tree = Forma::buffer_tree(std::static_pointer_cast<VKBuffer>(buffer));
+
+    const auto points = std::make_shared<Nodes::GpuSync::PointCollectionNode>(3);
+    const auto others = std::make_shared<Nodes::GpuSync::PointCollectionNode>(3);
+    buffer->add_geometry("points", points, { .target_window = window });
+    buffer->add_geometry("others", others, { .target_window = window });
+    ASSERT_TRUE(tree.stale());
+    tree = tree.remake();
+
+    EXPECT_NE(tree.subtree(points.get()), nullptr);
+    EXPECT_NE(tree.subtree(others.get()), nullptr);
+    ASSERT_EQ(buffer->get_render_processors().size(), 2U);
+    for (const auto& render : buffer->get_render_processors())
+        EXPECT_NE(tree.subtree(render.get()), nullptr);
+
+    const auto diagram = Forma::buffer_diagram(std::static_pointer_cast<VKBuffer>(buffer));
+    const auto at = [&diagram](const void* of) {
+        return static_cast<size_t>(std::ranges::find(diagram.boxes, of, &Forma::Diagram::Box::of) - diagram.boxes.begin());
+    };
+    const size_t first = at(buffer->get_default_processor().get());
+    for (const auto& node : { points, others })
+        EXPECT_TRUE(std::ranges::contains(diagram.wires, Forma::Diagram::Wire { .from = at(node.get()), .to = first, .name = {} }));
+
+    buffer->remove_geometry("others");
+    EXPECT_TRUE(tree.stale());
+}
+
+MAYAFLUX_TEST_WITH(TEST_F, FormaBufferInspectTest, ASurfaceNotExtractedYetHasNoVerticesHoweverManyThereIsRoomFor, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+{
+    using Portal::Graphics::RenderConfig;
+    const auto buffer = std::make_shared<ComputeMeshBuffer>(ComputeMeshBuffer::Config {
+        .source = Kinesis::SpatialField { [](const glm::vec3& p) { return glm::length(p) - 0.5F; } } });
+    buffer_manager->add_buffer(buffer, k_graphics);
+    buffer->setup_rendering({ .target_window = window, .default_sampler = Portal::Graphics::SamplerConfig { .max_anisotropy = 4.F } });
+    ASSERT_GT(buffer->get_vertex_layout()->vertex_count, 0U);
+
+    auto tree = Forma::buffer_tree(std::static_pointer_cast<VKBuffer>(buffer));
+    EXPECT_EQ(tree.find(FacetMember<&VertexLayout::vertex_count>::id())->text(), "0");
+    ASSERT_NE(tree_of<Vertex>(tree), nullptr);
+    EXPECT_TRUE(tree_of<Vertex>(tree)->trees.empty());
+
+    auto* config = tree_of<RenderConfig>(tree);
+    ASSERT_NE(config, nullptr);
+    EXPECT_EQ(config->find(FacetMember<&RenderConfig::target_window>::id())->text(),
+        std::format("{} x {}", window->get_create_info().width, window->get_create_info().height));
+    EXPECT_NE(config->find(FacetMember<&RenderConfig::default_sampler>::id())->text().find("anisotropy 4"), std::string::npos);
+    EXPECT_EQ(config->find(FacetMember<&RenderConfig::target_images>::id())->text(), "not set");
 }
 
 }
