@@ -532,6 +532,37 @@ TEST_F(SessionTest, RunningAgainAfterAReleaseRestoresOneOfEachKind)
     EXPECT_EQ(heard, 1) << "one listener, whatever ran before";
 }
 
+TEST_F(SessionTest, ReleasingAllFromInsideOneEndsEveryRunAndKeepsWhatIsOutside)
+{
+    sessions.release_all();
+    const auto outside = add_node();
+    const auto inner = sessions.create_session("inner");
+    const auto by_hand = sessions.create_session("by hand");
+    int after = 0;
+    inner->add([&] {
+        add_node();
+        sessions.release_all();
+    });
+    inner->add([&after] { ++after; });
+    session->add([&] {
+        add_node();
+        sessions.run(inner);
+    });
+    session->add([&after] { ++after; });
+    sessions.open(by_hand);
+    add_node();
+
+    sessions.run(session);
+
+    EXPECT_EQ(after, 0);
+    EXPECT_EQ(sessions.active_session(), nullptr);
+    EXPECT_EQ(graph->get_registered_nodes(), std::vector { outside });
+    EXPECT_EQ(sessions.all_sessions(), (std::vector { session, inner, by_hand })) << "released, not removed";
+    for (const auto& each : sessions.all_sessions()) {
+        EXPECT_EQ(each->size(), 0U) << each->name();
+    }
+}
+
 TEST_F(SessionTest, ARemovedSessionCanBeFilledAgain)
 {
     int removed = 0;

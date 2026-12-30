@@ -3,8 +3,10 @@
 
 #include "MayaFlux/Core/SessionManager.hpp"
 #include "MayaFlux/Core/Windowing/WindowManager.hpp"
+#include "MayaFlux/Kriya/BroadcastEvents.hpp"
 #include "MayaFlux/Nodes/Generators/Sine.hpp"
 #include "MayaFlux/Nodes/NodeGraphManager.hpp"
+#include "MayaFlux/Vruta/EventManager.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 
 #include "MayaFlux/MayaFlux.hpp"
@@ -391,6 +393,36 @@ MAYAFLUX_TEST_WITH(TEST_P, ApiCoreEngineTest, ASessionTakesWhatItsCodeMadeAndLea
     MayaFlux::remove_session(coded);
     MayaFlux::run_session(coded);
     EXPECT_EQ(coded->size(), 0U);
+
+    std::vector<int> found;
+    const auto signal = std::make_shared<Vruta::BroadcastSource<int>>();
+    const auto use_state = [&found](int left) {
+        found.push_back(MayaFlux::state<SessionTestState>().beats.exchange(left));
+        auto tone = vega.Sine(110.0F, 0.0F) | Audio;
+    };
+    const auto first = MayaFlux::create_session([use_state] { use_state(1); }, "first");
+    const auto second = MayaFlux::create_session([use_state] { use_state(2); }, "second");
+    first->add([signal, second] {
+        MayaFlux::get_event_manager()->add_event(std::make_shared<Vruta::Event>(
+            Kriya::on_signal(signal, [second](int) { MayaFlux::run_exclusive_session(second); })));
+    });
+    const auto alongside = MayaFlux::create_session([] { auto tone = vega.Sine(55.0F, 0.0F) | Audio; }, "alongside");
+
+    MayaFlux::run_session(alongside);
+    MayaFlux::run_session(first);
+    EXPECT_EQ(alongside->size(), 1U);
+    EXPECT_EQ(first->size(), 3U);
+    signal->signal(1);
+    signal->signal(1);
+    EXPECT_EQ(alongside->size(), 0U);
+    EXPECT_EQ(first->size(), 0U) << "its own event ended it";
+    EXPECT_EQ(second->size(), 2U);
+    MayaFlux::run_exclusive_session(second);
+    EXPECT_EQ(second->size(), 2U) << "it starts over when it is up";
+    EXPECT_EQ(found, (std::vector { 0, 0, 0 })) << "no state is handed over";
+    MayaFlux::release_all_sessions();
+    EXPECT_EQ(MayaFlux::get_node_graph_manager()->get_registered_nodes().size(), nodes);
+    MayaFlux::run_exclusive_session(nullptr);
 
     run_or_abort([] { MayaFlux::End(); }, "End after sessions");
     EXPECT_EQ(MayaFlux::get_session_manager(), nullptr);
