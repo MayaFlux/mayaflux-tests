@@ -218,4 +218,61 @@ TEST_F(MixProcessorTest, ProcessingANonRootBufferDoesNothing)
     EXPECT_DOUBLE_EQ(root->get_data().front(), 1.0);
 }
 
+TEST(MixSourcesTest, OneForOnceIsMixedOnceAndGoneAndTheOthersKeepTheirLevels)
+{
+    const auto root = std::make_shared<Buffers::RootAudioBuffer>(0, 512);
+    root->set_mix_normalization(false);
+    const auto always = std::make_shared<Buffers::AudioBuffer>(0, 512);
+    const auto single = std::make_shared<Buffers::AudioBuffer>(0, 512);
+    std::ranges::fill(always->get_data(), 1.0);
+    std::ranges::fill(single->get_data(), 1.0);
+
+    Buffers::MixProcessor mix;
+    ASSERT_TRUE(mix.register_source(always, 0.5));
+    ASSERT_TRUE(mix.register_source(single, 0.25, true));
+    mix.processing_function(root);
+    EXPECT_DOUBLE_EQ(root->get_data()[0], 0.75);
+    EXPECT_FALSE(mix.has_source(single));
+
+    ASSERT_TRUE(mix.update_source_mix(always, 1.0));
+    EXPECT_FALSE(mix.update_source_mix(single, 1.0));
+    mix.processing_function(root);
+    EXPECT_DOUBLE_EQ(root->get_data()[0], 1.75);
+    EXPECT_TRUE(mix.remove_source(always));
+    EXPECT_FALSE(mix.remove_source(always));
+}
+
+TEST(MixSourcesTest, TheyAreMixedAndVisitedWhileOthersComeAndGo)
+{
+    const auto root = std::make_shared<Buffers::RootAudioBuffer>(0, 512);
+    root->set_mix_normalization(false);
+    const auto kept = std::make_shared<Buffers::AudioBuffer>(0, 512);
+    Buffers::MixProcessor mix;
+    ASSERT_TRUE(mix.register_source(kept));
+    std::atomic<bool> done { false };
+    std::thread mixes([&] {
+        while (!done) {
+            mix.processing_function(root);
+        }
+    });
+    std::thread visits([&] {
+        while (!done) {
+            size_t seen = 0;
+            mix.each_source([&](const std::shared_ptr<Buffers::AudioBuffer>& source) { seen += source == kept ? 1 : 0; });
+            ASSERT_EQ(seen, 1U);
+        }
+    });
+    for (int i = 0; i < 2000; ++i) {
+        const auto passing = std::make_shared<Buffers::AudioBuffer>(0, 512);
+        EXPECT_TRUE(mix.register_source(passing, 0.5, i % 2 == 0));
+        if (i % 2 != 0) {
+            EXPECT_TRUE(mix.remove_source(passing));
+        }
+    }
+    done = true;
+    mixes.join();
+    visits.join();
+    EXPECT_TRUE(mix.has_source(kept));
+}
+
 }
