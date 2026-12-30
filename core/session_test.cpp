@@ -691,6 +691,7 @@ TEST_F(SessionTest, ASessionMadeByItselfIsKeptOnceOpened)
     sessions.release(nullptr);
     sessions.run(nullptr);
     sessions.remove(nullptr);
+    EXPECT_EQ(sessions.registered(nullptr).size(), 0U);
     EXPECT_EQ(sessions.active_session(), nullptr);
 }
 
@@ -749,6 +750,165 @@ TEST_F(SessionTest, ClosingAWindowReleasesTheSessionOnceWhoeverListens)
     }
 }
 
+TEST_F(SessionTest, WhatASessionHasNowIsNotWhatItLists)
+{
+    sessions.open(session);
+    const auto stays = add_node();
+    const auto goes = add_node();
+    EXPECT_EQ(session->size(), 0U);
+    EXPECT_EQ(sessions.registered(session).nodes.size(), 2U) << "it is open and not listed yet";
+
+    graph->remove_from_root(goes, NodeToken::AUDIO_RATE, 0);
+    EXPECT_EQ(sessions.registered(session).nodes.size(), 1U);
+    const auto late = add_node();
+    sessions.close(session);
+    graph->remove_from_root(late, NodeToken::AUDIO_RATE, 0);
+
+    EXPECT_EQ(session->size(), 2U);
+    const auto now = sessions.registered(session);
+    ASSERT_EQ(now.size(), 1U);
+    EXPECT_EQ(now.nodes.front().object.lock(), stays);
+    sessions.release(session);
+    EXPECT_EQ(sessions.registered(session).size(), 0U);
+}
+
+TEST_F(SessionTest, EverythingIsOutsideOrOfASessionAtEachStage)
+{
+    int runs = 0;
+    int heard = 0;
+    const auto inner = sessions.create_session("inner");
+    const auto adds_up = [&](const char* stage) {
+        EXPECT_EQ(sessions.registered().size(),
+            sessions.outside().size() + sessions.registered(session).size() + sessions.registered(inner).size())
+            << stage;
+    };
+
+    register_one_of_each(&runs, &heard);
+    const size_t before = sessions.registered().size();
+    EXPECT_GT(before, 0U);
+    EXPECT_EQ(sessions.outside().size(), before);
+
+    sessions.open(session);
+    register_one_of_each(&runs, &heard);
+    adds_up("open");
+    const size_t of_outer = sessions.registered(session).size();
+    EXPECT_GT(of_outer, 0U);
+    sessions.open(inner);
+    register_one_of_each(&runs, &heard);
+    adds_up("nested");
+    EXPECT_GT(sessions.registered(inner).size(), 0U);
+    EXPECT_EQ(sessions.registered(session).size(), of_outer) << "the outer one gets nothing meanwhile";
+    sessions.close(inner);
+    add_node();
+    adds_up("outer again");
+    EXPECT_EQ(sessions.registered(session).size(), of_outer + 1);
+    sessions.close(session);
+    adds_up("closed");
+    sessions.release(session);
+    adds_up("released");
+    sessions.release(inner);
+    EXPECT_EQ(sessions.outside().size(), sessions.registered().size());
+    EXPECT_EQ(sessions.registered().events.size(), 1U);
+}
+
+TEST_F(SessionTest, AnObjectOfAnyKindIsFoundInEachSessionThatHasIt)
+{
+    const auto other = sessions.create_session("second");
+    using Having = std::vector<std::shared_ptr<Core::Session>>;
+    const auto outside = add_node();
+    int count = 0;
+
+    sessions.open(session);
+    const auto node = add_node(0);
+    const auto buffer = add_buffer();
+    const auto task = add_task(&count);
+    const auto event = add_event(&count);
+    const auto fabric = gallery->create_fabric("loose");
+    const auto stored = MayaFlux::store(std::make_shared<int>(5));
+    EXPECT_EQ(sessions.sessions_with(node), Having { session }) << "while it is open";
+    sessions.open(other);
+    graph->add_to_root(node, NodeToken::AUDIO_RATE, 3);
+    EXPECT_EQ(sessions.sessions_with(node), (Having { session, other }));
+    sessions.close(other);
+    sessions.close(session);
+
+    for (const std::shared_ptr<const void>& object : std::initializer_list<std::shared_ptr<const void>> { buffer, task, event, fabric, stored }) {
+        EXPECT_EQ(sessions.sessions_with(object), Having { session });
+    }
+    EXPECT_EQ(sessions.sessions_with(outside), Having {});
+    EXPECT_EQ(sessions.sessions_with(std::make_shared<int>(5)), Having {});
+    EXPECT_EQ(sessions.sessions_with(nullptr), Having {});
+
+    graph->remove_from_root(node, NodeToken::AUDIO_RATE, 0);
+    EXPECT_EQ(sessions.sessions_with(node), Having { other }) << "it is still on the other channel";
+    const auto now = sessions.registered(other);
+    ASSERT_EQ(now.nodes.size(), 1U);
+    EXPECT_EQ(now.nodes.front().channel(), 3U);
+    EXPECT_EQ(now.nodes.front().token<NodeToken>(), NodeToken::AUDIO_RATE);
+}
+
+TEST_F(SessionTest, LookingChangesNothingAndHoldsNothingAlive)
+{
+    sessions.open(session);
+    std::weak_ptr<Buffers::AudioBuffer> gone;
+    const auto node = add_node();
+    const auto look = [&] {
+        for (int i = 0; i < 3; ++i) {
+            (void)sessions.registered();
+            (void)sessions.registered(session);
+            (void)sessions.outside();
+            (void)sessions.sessions_with(node);
+            (void)sessions.open_sessions();
+        }
+    };
+    look();
+    EXPECT_EQ(session->size(), 0U);
+    gone = add_buffer();
+    const auto seen = sessions.registered(session);
+    ASSERT_EQ(seen.audio_buffers.size(), 1U);
+    buffers->remove_buffer(gone.lock(), BufferToken::AUDIO_BACKEND, 0);
+    EXPECT_TRUE(gone.expired());
+    look();
+    sessions.close(session);
+    EXPECT_EQ(session->size(), 1U);
+    look();
+    sessions.release(session);
+    EXPECT_FALSE(graph->is_node_registered(node));
+}
+
+TEST_F(SessionTest, OpeningsAndCodeAreCounted)
+{
+    using Openings = std::vector<std::shared_ptr<Core::Session>>;
+    const auto outer = sessions.create_session("outer");
+    Openings during;
+    bool fail = true;
+    session->add([&] { during = sessions.open_sessions(); });
+    session->add([&] {
+        if (fail) {
+            throw std::runtime_error("half way");
+        }
+    });
+    EXPECT_EQ(session->code_size(), 2U);
+    EXPECT_EQ(session->code_ran(), 0U);
+
+    sessions.open(session);
+    sessions.open(outer);
+    EXPECT_THROW(sessions.run(session), std::runtime_error);
+    EXPECT_EQ(during, (Openings { session, outer, session }));
+    EXPECT_EQ(session->code_ran(), 1U);
+    fail = false;
+    sessions.run(session);
+    EXPECT_EQ(session->code_ran(), 2U);
+    EXPECT_EQ(sessions.open_sessions(), (Openings { session, outer }));
+
+    sessions.release(session);
+    EXPECT_EQ(sessions.open_sessions(), Openings { outer });
+    EXPECT_EQ(session->code_size(), 2U);
+    EXPECT_EQ(session->code_ran(), 0U);
+    sessions.remove(session);
+    EXPECT_EQ(session->code_size(), 0U);
+}
+
 TEST_F(SessionTest, CallsOutOfTurnDoNothingAndReleaseClosesFirst)
 {
     sessions.close(session);
@@ -776,6 +936,8 @@ TEST(SessionManagersTest, ManagersThatAreMissingOrGoneAreLeftOut)
     sessions.close(session);
     graph.reset();
 
+    EXPECT_EQ(sessions.registered(session).size(), 1U);
+    EXPECT_TRUE(sessions.registered().nodes.empty());
     sessions.release(session);
     EXPECT_TRUE(stored.expired());
 }

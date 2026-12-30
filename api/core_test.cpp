@@ -390,6 +390,27 @@ MAYAFLUX_TEST_WITH(TEST_P, ApiCoreEngineTest, ASessionTakesWhatItsCodeMadeAndLea
         MayaFlux::release_session(coded);
         EXPECT_EQ(MayaFlux::get_node_graph_manager()->get_registered_nodes().size(), nodes);
     }
+
+    const auto manager = MayaFlux::get_session_manager();
+    const auto everything = [&] { return manager->registered().size(); };
+    const size_t before = everything();
+    EXPECT_EQ(manager->outside().size(), before) << "no session has anything";
+    MayaFlux::run_session(coded);
+    MayaFlux::open_session(session);
+    const auto shown = MayaFlux::create_window({ .title = "looked into", .width = 64, .height = 64 });
+    MayaFlux::schedule_metro(0.005, [] { });
+    EXPECT_EQ(manager->registered(session).windows.size(), 1U) << "while it is open";
+    EXPECT_EQ(manager->registered(session).tasks.size(), 1U);
+    EXPECT_EQ(manager->sessions_with(shown), std::vector { session });
+    EXPECT_EQ(manager->open_sessions(), std::vector { session });
+    MayaFlux::close_session(session);
+    EXPECT_EQ(manager->registered(coded).nodes.size(), 1U);
+    EXPECT_EQ(manager->outside().size(), before);
+    EXPECT_EQ(everything(), before + manager->registered(session).size() + manager->registered(coded).size());
+    MayaFlux::release_all_sessions();
+    EXPECT_TRUE(eventually([&] { return everything() == before; }));
+    EXPECT_TRUE(manager->sessions_with(shown).empty());
+
     MayaFlux::remove_session(coded);
     MayaFlux::run_session(coded);
     EXPECT_EQ(coded->size(), 0U);
