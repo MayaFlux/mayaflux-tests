@@ -184,6 +184,48 @@ namespace {
         EXPECT_EQ(registered(), (std::multiset<std::shared_ptr<Node>> { single }));
     }
 
+    TEST(NodeGraphManagerRegistryTest, NodesAreInTheOrderTheyWereAddedAndTheRevisionFollows)
+    {
+        NodeGraphManager manager;
+        std::vector<std::shared_ptr<Node>> added;
+        uint64_t before = manager.get_revision();
+        for (int i = 0; i < 20; ++i) {
+            added.push_back(node_graph_manager_constant(1.0));
+            manager.add_to_root(added.back(), ProcessingToken::AUDIO_RATE, 0);
+            EXPECT_NE(manager.get_revision(), before);
+            before = manager.get_revision();
+        }
+        EXPECT_EQ(manager.get_registered_nodes(), added);
+        manager.remove_from_root(added.front(), ProcessingToken::AUDIO_RATE, 0);
+        EXPECT_NE(manager.get_revision(), before);
+        added.erase(added.begin());
+        EXPECT_EQ(manager.get_registered_nodes(), added);
+    }
+
+    TEST(NodeGraphManagerRegistryTest, ItIsReadWhileNodesComeAndGo)
+    {
+        NodeGraphManager manager;
+        const auto kept = node_graph_manager_constant(1.0);
+        manager.add_to_root(kept, ProcessingToken::AUDIO_RATE, 0);
+        std::atomic<bool> done { false };
+        std::thread reads([&] {
+            while (!done) {
+                manager.update_routing_states_for_cycle(ProcessingToken::AUDIO_RATE);
+                const auto nodes = manager.get_registered_nodes();
+                ASSERT_FALSE(nodes.empty());
+                ASSERT_EQ(nodes.front(), kept);
+            }
+        });
+        for (int i = 0; i < 1000; ++i) {
+            const auto node = node_graph_manager_constant(2.0);
+            manager.add_to_root(node, ProcessingToken::AUDIO_RATE, 1);
+            manager.remove_from_root(node, ProcessingToken::AUDIO_RATE, 1);
+        }
+        done = true;
+        reads.join();
+        EXPECT_EQ(manager.get_registered_nodes().size(), 1U);
+    }
+
     TEST_P(NodeGraphManagerTokenTest, ProcessTokenRunsRootsOnlyForAudioAndVisual)
     {
         int ticks = 0;
