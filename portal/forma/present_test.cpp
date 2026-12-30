@@ -7,6 +7,7 @@
 #include "MayaFlux/Portal/Forma/Internal/TextSlice.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Grips.hpp"
 #include "MayaFlux/Portal/Text/TextRun.hpp"
+#include "MayaFlux/Portal/Text/TypeSetter.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Present.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::system_font, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -503,22 +504,21 @@ TEST_F(FormaDrawingTest, EmptyListsAndOnesThatChangeSurviveBeingOpenAndClosedWit
     EXPECT_EQ(element(id), nullptr);
 }
 
-TEST_F(FormaDrawingTest, AShapeIsReadAsOftenAsAskedAndNeverForNoneAtAll)
+TEST_F(FormaDrawingTest, AListMarkedLiveIsReadAtOnceAndAnotherOnlyNowAndThen)
 {
-    for (const auto& [every, wait] : { std::pair { 30U, 40 }, { 2U, 3 }, { 0U, 2 } }) {
-        auto held = std::make_shared<Samples>(Samples { 0.F, 1.F });
-        Forma::PresentOptions options;
-        options.row_pixels = 30.F;
-        options.drawings = [shape = Forma::shape_grip(1.F, 8.F, every)](const Accessor&) { return std::vector { shape }; };
-        auto view = Forma::present({ .name = "root", .values = { listed(held, "samples") } }, *surface, std::move(options));
-        frames.tick(1);
-        const auto label = [&] { return element(*view->row(view->tree().values.front()))->text_slice->run().text(); };
-        EXPECT_EQ(label(), "samples: 2");
-        held->push_back(0.5F);
-        frames.tick(wait);
-        EXPECT_EQ(label(), "samples: 3") << every;
-        view->close();
-    }
+    auto held = std::make_shared<Samples>(Samples { 0.F, 1.F });
+    AccessorTree tree { .name = "root", .values = { listed(held, "still"), listed(held, "signal") } };
+    tree.values.back().facets.set(Forma::Live {});
+    auto view = drawn(std::move(tree));
+    const auto label = [&](size_t value) { return element(*view->row(view->tree().values[value]))->text_slice->run().text(); };
+
+    held->push_back(0.5F);
+    frames.tick(3);
+    EXPECT_EQ(label(1), "signal: 3");
+    EXPECT_EQ(label(0), "still: 2");
+    frames.tick(30);
+    EXPECT_EQ(label(0), "still: 3");
+    view->close();
 }
 
 TEST_F(FormaDrawingTest, AnotherIsLaidOverTheOpenOneByARightPressAndTakenAwayByTheNext)
@@ -671,6 +671,50 @@ TEST_F(FormaDrawingTest, ANoteIsShownBesideTheRowUnderThePointerAndTheHookIsStil
     EXPECT_EQ(hovered.back(), "");
     frames.tick(2);
     EXPECT_EQ(surface->layer().size(), before);
+}
+
+TEST_F(FormaDrawingTest, ACellStaysOnOneLineAndAColumnOfManyNumbersIsWiderThanOneOfFew)
+{
+    const auto spot = std::make_shared<glm::vec4>(0.F);
+    AccessorTree records { .name = "records" };
+    for (int i = 0; i < 6; ++i) {
+        AccessorTree record { .name = std::to_string(i) };
+        record.add(accessor<glm::vec4>([spot]() -> std::optional<glm::vec4> { return *spot; }, {}, "color"));
+        record.add(accessor<int>([]() -> std::optional<int> { return 7; }, {}, "group"));
+        record.add(accessor<std::string>([]() -> std::optional<std::string> { return "far more than a cell of this table can hold in one line"; }, {}, "says"));
+        records.trees.push_back(std::move(record));
+    }
+    Forma::PresentOptions options;
+    options.row_pixels = 30.F;
+    options.table = [](const AccessorTree&) { return true; };
+    auto view = Forma::present(std::move(records), *surface, std::move(options));
+    const auto cell = [this](std::string_view name) -> const Forma::Element& {
+        const auto id = surface->layer().find(name);
+        return *surface->layer().get(id.value_or(0));
+    };
+    const auto check = [&](const char* when) {
+        for (const auto& one : surface->layer().elements()) {
+            if (!one.name.starts_with("cell ") && !one.name.starts_with("column "))
+                continue;
+            const float room = 0.5F * one.bounds_hint->width() * static_cast<float>(surface->extent().x);
+            EXPECT_LE(Portal::Text::line_width(one.text_slice->run().text()), room) << one.name << ", " << when;
+        }
+    };
+
+    frames.tick(2);
+    check("as built");
+    EXPECT_EQ(cell("cell 0 group").text_slice->run().text(), "7");
+    EXPECT_GT(cell("cell 0 color").bounds_hint->width(), 2.F * cell("cell 0 group").bounds_hint->width())
+        << "there is room for its numbers though they are short now";
+
+    *spot = glm::vec4(-0.123456F, 0.654321F, -12345.678F, 0.333333F);
+    frames.tick(2);
+    check("after the numbers grew");
+    EXPECT_TRUE(cell("cell 0 color").text_slice->run().text().ends_with(".."));
+    *spot = glm::vec4(0.F);
+    frames.tick(2);
+    EXPECT_EQ(cell("cell 0 color").text_slice->run().text(), "0 0 0 0") << "and it is whole again once it fits";
+    view->close();
 }
 
 TEST(FormaInspectOptionsTest, OnlyRecordsThatAreAlikeAreATable)
