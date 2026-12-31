@@ -389,6 +389,48 @@ class Views(nn.Module):
         return x @ b + (x @ c)[:, 20:28] + F.linear(x, b.t()) * d[2, 1, 1] + d.transpose(0, 1)[1, :2].sum()
 
 
+class Recurrent(nn.Module):
+    """Layers of LSTM and GRU both ways over several sequences, narrower and wider than what they read, and their last states."""
+
+    def __init__(self):
+        super().__init__()
+        self.a = nn.LSTM(5, 7, 2, batch_first=True, bidirectional=True)
+        self.b = nn.GRU(14, 6, 2, bidirectional=True)
+        self.c = nn.LSTM(12, 9, bias=False, batch_first=True)
+        self.d = nn.GRU(9, 11, bias=False)
+
+    def forward(self, x):
+        x, (h, c) = self.a(x)
+        y, g = self.b(x.transpose(0, 1))
+        z, (hz, cz) = self.c(y.transpose(0, 1))
+        w, gw = self.d(z.transpose(0, 1))
+        lasts = torch.cat([h[-1], h[0], c[1], c[3], g[2], g[1], hz[0], cz[-1], gw[0]], 1)
+        return torch.cat([w.transpose(0, 1).flatten(1), lasts], 1)
+
+
+class Stream(nn.Module):
+    """State that is given and given back, as models made for streams have it."""
+
+    def __init__(self):
+        super().__init__()
+        self.lstm = nn.LSTM(4, 6, 2, batch_first=True)
+        self.gru = nn.GRU(6, 5, batch_first=True)
+        self.start = nn.Parameter(torch.randn(1, 1, 5))
+
+    def forward(self, x, h, c):
+        x, (h, c) = self.lstm(x, (h, c))
+        return self.gru(x, self.start)[0], h, c
+
+
+class Projected(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.lstm = nn.LSTM(4, 6, proj_size=3, batch_first=True)
+
+    def forward(self, x):
+        return self.lstm(x)[0]
+
+
 def write(name, model, example, free=None, longer=None, runs=True, training=False, exact=False):
     """Exports a model and runs it. exact runs it in double precision, where PyTorch's own rounding would hide ours."""
     model.train(training)
@@ -415,7 +457,7 @@ write('planes', Planes(), torch.randn(1, 2, 6, 7))
 write('writes_over_view', WritesOverView(), torch.randn(3, 4), runs=False)
 write('unknown', Unknown(), torch.randn(3, 4), runs=False)
 write('masked', Masked(), torch.randn(1, 2, 5, 4))
-write('last_state', LastState(), torch.randn(1, 5, 4), runs=False)
+write('last_state', LastState(), torch.randn(1, 5, 4))
 write('tokens', Tokens(), torch.randint(0, 10, (1, 5)))
 write('training', nn.Sequential(nn.Linear(4, 4), nn.Dropout(0.5)), torch.randn(3, 4), runs=False, training=True)
 write('gpt', Gpt(), torch.randn(1, 7, 16), 1, torch.randn(1, 70, 16))
@@ -430,3 +472,13 @@ write('made_masks', MadeMasks(), torch.randn(1, 7, 16), 1, torch.randn(1, 29, 16
 write('products', Products(), torch.randn(3, 6, 5))
 write('language', Language(), torch.randint(0, 40, (1, 7)), 1, torch.randint(0, 40, (1, 50)))
 write('views', Views(), torch.randn(3, 2))
+write('recurrent', Recurrent(), torch.randn(3, 8, 5))
+write('projected', Projected(), torch.randn(1, 5, 4), runs=False)
+
+stream = Stream().eval()
+given = (torch.randn(1, 5, 4), torch.randn(2, 1, 6), torch.randn(2, 1, 6))
+torch.export.save(torch.export.export(stream, given), str(HERE / 'stream.pt2'))
+with torch.no_grad():
+    results = stream(*given)
+torch.cat([part.flatten() for part in given]).numpy().astype('<f4').tofile(HERE / 'stream.in')
+torch.cat([part.flatten() for part in results]).numpy().astype('<f4').tofile(HERE / 'stream.out')

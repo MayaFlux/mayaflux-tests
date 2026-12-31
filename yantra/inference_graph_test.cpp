@@ -148,7 +148,20 @@ namespace {
         const auto in = std::vector { floats({ 3, 8 }) };
         expect_refusal(plan_one(nn::Lstm { .hidden = 8 }, in, weights), "Lstm");
         expect_refusal(plan_one(nn::Lstm { .hidden = 8 }, in, weights, { { 8, 2 } }), "Lstm");
-        expect_refusal(plan_one(nn::Lstm { .hidden = 257 }, { floats({ 3, 257 }) }, { { 1028, 257 }, { 1028, 257 }, { 1028 }, { 1028 } }, { { 2, 257 } }), "Lstm");
+        expect_refusal(plan_one(nn::Lstm { .hidden = 769 }, { floats({ 3, 769 }) }, { { 3076, 769 }, { 3076, 769 }, { 3076 }, { 3076 } }, { { 2, 769 } }), "Lstm");
+    }
+
+    TEST(InferenceGraphTest, ARecurrenceMayBeWiderThanItsInputAndRunSeveralSequences)
+    {
+        const std::vector<Shape> weights { { 24, 5 }, { 24, 8 } };
+        const nn::Gru layer { .hidden = 8, .width = 5, .reverse = true };
+        expect_shape(plan_one(layer, { floats({ 4, 3, 5 }) }, weights, { { 4, 1, 8 } }), { 4, 3, 8 });
+        expect_shape(plan_one(layer, { floats({ 4, 3, 5 }), floats({ 4, 1, 8 }) }, weights, { { 4, 1, 8 } }), { 4, 3, 8 });
+        expect_refusal(plan_one(layer, { floats({ 4, 3, 5 }), floats({ 1, 8 }) }, weights, { { 4, 1, 8 } }), "Gru");
+        expect_refusal(plan_one(layer, { floats({ 4, 3, 5 }) }, weights, { { 1, 8 } }), "Gru");
+        expect_refusal(plan_one(layer, { floats({ 4, 3, 8 }) }, weights, { { 4, 1, 8 } }), "Gru");
+        expect_refusal(plan_one(layer, { floats({ 4, 3, 5 }) }, { { 24, 5 }, { 24, 8 }, { 24 } }, { { 4, 1, 8 } }), "Gru");
+        expect_refusal(plan_one(nn::Lstm { .hidden = 8, .width = 5 }, { floats({ 3, 5 }) }, weights, { { 2, 8 } }), "Lstm");
     }
 
     TEST(InferenceGraphTest, FramesNeedWholeChunksAfterTheirContext)

@@ -107,7 +107,8 @@ namespace {
     MAYAFLUX_EXPORTED_GPU_TEST(EveryModelGivesTheNumbersPyTorchGives)
     {
         for (const std::string name : { "detector", "holds_length", "encoder", "vit", "residual", "sequence", "shared", "planes",
-                 "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked", "by_hand", "made_masks", "products", "tokens", "language", "views" }) {
+                 "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked", "by_hand", "made_masks", "products", "tokens", "language", "views",
+                 "last_state", "recurrent" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -163,6 +164,40 @@ namespace {
         EXPECT_EQ(stream.run(in), first);
     }
 
+    MAYAFLUX_EXPORTED_GPU_TEST(StateThatIsGivenAndGivenBackIsWhatPyTorchGivesOnEveryRun)
+    {
+        const auto model = read_exported_model(exported_path("stream"));
+        ASSERT_TRUE(model) << model.error();
+        const auto& graph = model->graph;
+        ASSERT_EQ(graph.inputs().size(), 3U);
+        ASSERT_EQ(graph.outputs().size(), 3U);
+        const auto in = floats_of("stream.in");
+        const std::span<const float> all(in);
+        InferenceExecutionContext context(*model);
+        context.set(graph.inputs()[0], { 1, 5, 4 }, all.first(20));
+        context.set(graph.inputs()[1], { 2, 1, 6 }, all.subspan(20, 12));
+        context.set(graph.inputs()[2], { 2, 1, 6 }, all.subspan(32, 12));
+        for (int again = 0; again < 2; ++again) {
+            context.record();
+            std::vector<float> got;
+            for (const auto output : graph.outputs()) {
+                const auto part = context.read(output);
+                got.insert(got.end(), part.begin(), part.end());
+            }
+            ASSERT_NO_FATAL_FAILURE(expect_same_numbers(got, floats_of("stream.out")));
+        }
+    }
+
+    TEST(ExportedModelTest, StateThatCannotGoOnFromRunToRunIsNotCarried)
+    {
+        const auto both_ways = read_exported_model(exported_path("recurrent"), InferenceGraph::StateUse::Carried);
+        ASSERT_FALSE(both_ways);
+        EXPECT_NE(both_ways.error().find("reads its sequence backwards too"), std::string::npos) << both_ways.error();
+        const auto own_start = read_exported_model(exported_path("stream"), InferenceGraph::StateUse::Carried);
+        ASSERT_FALSE(own_start);
+        EXPECT_NE(own_start.error().find("a state of its own"), std::string::npos) << own_start.error();
+    }
+
     TEST(ExportedModelTest, ADeepModelMovesItsAxesOnlyOnTheWayInAndOut)
     {
         const auto model = read_exported_model(exported_path("encoder"));
@@ -194,7 +229,7 @@ namespace {
 
     TEST(ExportedModelTest, WhatWouldGiveOtherNumbersIsRefused)
     {
-        expect_refused(exported_path("last_state"), "last state of an LSTM");
+        expect_refused(exported_path("projected"), "a projection of its state is not supported");
         expect_refused(exported_path("training"), "call eval()");
         expect_refused(exported_path("writes_over_view"), "views of");
     }

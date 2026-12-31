@@ -210,6 +210,100 @@ namespace {
         }
     }
 
+    /** One LSTM or GRU in double on the host, over sequences one after another. kept is its state, changed as it runs. */
+    std::vector<double> host_cell(bool gru, bool reverse, const std::vector<float>& x, size_t sequences, size_t width, size_t hidden,
+        const std::vector<std::vector<float>>& weights, std::vector<double>& kept)
+    {
+        const size_t gates = gru ? 3 : 4;
+        const size_t steps = x.size() / sequences / width;
+        const auto sigmoid = [](double v) { return 1.0 / (1.0 + std::exp(-v)); };
+        std::vector<double> out(sequences * steps * hidden);
+        for (size_t s = 0; s < sequences; ++s) {
+            double* h = kept.data() + s * (gru ? 1 : 2) * hidden;
+            double* c = h + hidden;
+            for (size_t i = 0; i < steps; ++i) {
+                const size_t t = reverse ? steps - 1 - i : i;
+                std::vector<double> in(gates * hidden);
+                std::vector<double> back(gates * hidden);
+                for (size_t row = 0; row < in.size(); ++row) {
+                    in[row] = weights.size() > 2 ? weights[2][row] : 0.0;
+                    back[row] = weights.size() > 2 ? weights[3][row] : 0.0;
+                    for (size_t j = 0; j < width; ++j) {
+                        in[row] += static_cast<double>(weights[0][row * width + j]) * x[(s * steps + t) * width + j];
+                    }
+                    for (size_t j = 0; j < hidden; ++j) {
+                        back[row] += weights[1][row * hidden + j] * h[j];
+                    }
+                }
+                for (size_t u = 0; u < hidden; ++u) {
+                    const auto gate = [&](size_t which) { return in[which * hidden + u] + back[which * hidden + u]; };
+                    if (gru) {
+                        const double update = sigmoid(gate(1));
+                        h[u] = (1.0 - update) * std::tanh(in[2 * hidden + u] + sigmoid(gate(0)) * back[2 * hidden + u]) + update * h[u];
+                    } else {
+                        c[u] = sigmoid(gate(1)) * c[u] + sigmoid(gate(0)) * std::tanh(gate(2));
+                        h[u] = sigmoid(gate(3)) * std::tanh(c[u]);
+                    }
+                    out[(s * steps + t) * hidden + u] = h[u];
+                }
+            }
+        }
+        return out;
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, RecurrencesOfEveryWidthAndDirectionAgreeWithADoubleHostPassFromAnyState)
+    {
+        struct Case {
+            bool gru;
+            bool reverse;
+            bool biased;
+            uint32_t sequences;
+            uint32_t width;
+            uint32_t hidden;
+        };
+        for (const Case& c : { Case { false, false, true, 3, 5, 9 }, Case { false, true, false, 1, 40, 7 }, Case { true, false, true, 2, 6, 6 },
+                 Case { true, true, false, 4, 3, 17 }, Case { false, false, true, 1, 3, 768 }, Case { true, true, true, 2, 9, 513 } }) {
+            SCOPED_TRACE(std::format("gru {} reverse {} hidden {}", c.gru, c.reverse, c.hidden));
+            constexpr uint64_t steps = 6;
+            const uint64_t rows = (c.gru ? 3ULL : 4ULL) * c.hidden;
+            const Shape state { c.sequences, c.gru ? 1U : 2U, c.hidden };
+            InferenceGraph graph;
+            Checkpoint weights;
+            const auto x = graph.input(floats({ c.sequences, steps, c.width }));
+            const auto begin = graph.input(floats(state));
+            const float reach = 1.0F / std::sqrt(static_cast<float>(c.hidden));
+            std::vector<InferenceGraph::Weight> cell { weights.add(graph, { rows, c.width }), weights.add(graph, { rows, c.hidden }, reach) };
+            if (c.biased) {
+                cell.push_back(weights.add(graph, { rows }));
+                cell.push_back(weights.add(graph, { rows }));
+            }
+            const auto kept = graph.state(state);
+            const auto layer = c.gru ? InferenceGraph::Layer(nn::Gru { .hidden = c.hidden, .width = c.width, .reverse = c.reverse })
+                                     : InferenceGraph::Layer(nn::Lstm { .hidden = c.hidden, .width = c.width, .reverse = c.reverse });
+            const auto out = graph.add(layer, { x, begin }, cell, { kept });
+            const auto last = graph.add(nn::Recall {}, {}, {}, { kept });
+            graph.output(out);
+            graph.output(last);
+
+            std::vector<std::vector<float>> given;
+            for (size_t i = 0; i < cell.size(); ++i) {
+                given.push_back(weights.values(i));
+            }
+            InferenceExecutionContext context(graph, weights.set);
+            for (const uint32_t seed : { 31U, 32U }) {
+                const auto values = noise(c.sequences * steps * c.width, seed);
+                const auto from = noise(count_of(state), seed + 10);
+                context.set(x, { c.sequences, steps, c.width }, values);
+                context.set(begin, state, from);
+                context.record();
+                std::vector<double> host(from.begin(), from.end());
+                const auto want = host_cell(c.gru, c.reverse, values, c.sequences, c.width, c.hidden, given, host);
+                ASSERT_NO_FATAL_FAILURE(expect_near(context.read(out), want, 2.0e-6));
+                ASSERT_NO_FATAL_FAILURE(expect_near(context.read(last), host, 2.0e-6));
+            }
+        }
+    }
+
     TYPED_TEST(InferenceExecutionContextTest, StateRunsOnBetweenRunsUntilItIsReset)
     {
         constexpr uint32_t hidden = 8;
