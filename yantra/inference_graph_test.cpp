@@ -1,0 +1,592 @@
+#include "MayaFlux/Yantra/Inference/InferenceGraph.hpp"
+#include "MayaFlux/Yantra/Executors/GpuDispatchCore.hpp"
+
+#include <gtest/gtest.h>
+#include "../support/test_metadata.hpp"
+
+#include <random>
+
+MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+
+namespace MayaFlux::Test {
+namespace {
+
+    using namespace Yantra;
+    using Kakshya::DataDimension;
+    using Kakshya::TensorDType;
+    using Kakshya::TensorSpec;
+    using Role = DataDimension::Role;
+    using Home = InferencePlan::Home;
+    using Shape = std::vector<uint64_t>;
+    namespace nn = TensorKernels;
+
+    TensorSpec floats(Shape shape, const std::vector<Role>& roles = {})
+    {
+        auto spec = TensorSpec::contiguous(TensorDType::of<float>(), std::move(shape));
+        for (size_t axis = 0; axis < roles.size(); ++axis) {
+            spec.axes.emplace_back("", spec.shape[axis], 1, roles[axis]);
+        }
+        return spec;
+    }
+
+    /** One layer over inputs of these shapes, with weights and states of these shapes. */
+    std::expected<InferencePlan, std::string> plan_one(InferenceGraph::Layer layer, const std::vector<TensorSpec>& inputs,
+        const std::vector<Shape>& weights = {}, const std::vector<Shape>& states = {})
+    {
+        InferenceGraph graph;
+        std::vector<InferenceGraph::Value> from;
+        for (const auto& spec : inputs) {
+            from.push_back(graph.input(spec));
+        }
+        std::vector<InferenceGraph::Weight> held;
+        for (const auto& shape : weights) {
+            held.push_back(graph.weight(nn::TensorRequirement { "w", shape }));
+        }
+        std::vector<InferenceGraph::State> kept;
+        for (const auto& shape : states) {
+            kept.push_back(graph.state(shape));
+        }
+        graph.output(graph.add(std::move(layer), from, held, kept));
+        return graph.plan(inputs);
+    }
+
+    void expect_shape(const std::expected<InferencePlan, std::string>& plan, const Shape& shape)
+    {
+        ASSERT_TRUE(plan) << plan.error();
+        EXPECT_EQ(plan->values.back().shape, shape);
+    }
+
+    void expect_refusal(const std::expected<InferencePlan, std::string>& plan, std::string_view layer)
+    {
+        ASSERT_FALSE(plan);
+        EXPECT_TRUE(plan.error().starts_with("step 0, " + std::string(layer) + ": ")) << plan.error();
+    }
+
+    TEST(InferenceGraphTest, AWindowLongerThanItsPaddedInputIsRefusedAndOneThatJustFitsGivesOneValue)
+    {
+        const nn::Conv1d layer { .c_in = 2, .c_out = 3, .kernel = 5, .stride = 7, .pad = 1 };
+        expect_shape(plan_one(layer, { floats({ 1, 2, 3 }) }, { { 3, 2, 5 } }), { 1, 3, 1 });
+        expect_refusal(plan_one(layer, { floats({ 1, 2, 2 }) }, { { 3, 2, 5 } }), "Conv1d");
+        expect_refusal(plan_one(nn::MaxPool { .kernel = 4 }, { floats({ 1, 3, 9 }) }), "MaxPool");
+        expect_refusal(plan_one(nn::GroupedConv1d { .c_in = 2, .c_out = 2, .kernel = 3, .groups = 2, .trim = 1 },
+                           { floats({ 1, 2, 3 }) }, { { 2, 1, 3 } }),
+            "GroupedConv1d");
+    }
+
+    TEST(InferenceGraphTest, AZeroKernelStrideOrDilationIsRefusedAndNotDividedBy)
+    {
+        const auto in = std::vector { floats({ 1, 2, 8 }) };
+        expect_refusal(plan_one(nn::Conv1d { .c_in = 2, .c_out = 2, .kernel = 0 }, in, { { 2, 2, 1 } }), "Conv1d");
+        expect_refusal(plan_one(nn::Conv1d { .c_in = 2, .c_out = 2, .kernel = 3, .stride = 0 }, in, { { 2, 2, 3 } }), "Conv1d");
+        expect_refusal(plan_one(nn::Conv1d { .c_in = 2, .c_out = 2, .kernel = 3, .dilation = 0 }, in, { { 2, 2, 3 } }), "Conv1d");
+        expect_refusal(plan_one(nn::GroupedConv1d { .c_in = 2, .c_out = 2, .kernel = 3, .groups = 0 }, in, { { 2, 2, 3 } }), "GroupedConv1d");
+        expect_refusal(plan_one(nn::MaxPool { .kernel = 2, .stride = 0 }, { floats({ 1, 4, 4 }) }), "MaxPool");
+        expect_refusal(plan_one(nn::PixelShuffle { .factor = 0 }, { floats({ 4, 4, 4 }) }), "PixelShuffle");
+        expect_refusal(plan_one(nn::AttentionScores { .heads = 0 }, { floats({ 8, 3 }), floats({ 8, 3 }) }), "AttentionScores");
+        expect_refusal(plan_one(nn::FrameAudio { .chunk_size = 0, .context = 4 }, { floats({ 8 }) }), "FrameAudio");
+    }
+
+    TEST(InferenceGraphTest, AWeightOfTheRightCountAndTheWrongShapeIsRefused)
+    {
+        const auto in = std::vector { floats({ 4, 10 }) };
+        const nn::Linear layer { .in = 4, .out = 6 };
+        expect_shape(plan_one(layer, in, { { 6, 4 }, { 6 } }), { 6, 10 });
+        expect_refusal(plan_one(layer, in, { { 4, 6 }, { 6 } }), "Linear");
+        expect_refusal(plan_one(layer, in, { { 6, 4 }, { 4 } }), "Linear");
+        expect_refusal(plan_one(layer, in), "Linear");
+        expect_refusal(plan_one(layer, in, { { 6, 4 }, { 6 }, { 6 } }), "Linear");
+    }
+
+    TEST(InferenceGraphTest, ANormalisationIsRefusedAWeightItsIndexWouldRunPast)
+    {
+        const auto in = std::vector { floats({ 2, 8, 5 }) };
+        expect_shape(plan_one(nn::Normalize { .axis = 1 }, in, { { 8 }, { 8 } }), { 2, 8, 5 });
+        expect_shape(plan_one(nn::Normalize { .axis = 2, .affine = nn::NormAffine::Outer }, in, { { 16 }, { 16 } }), { 2, 8, 5 });
+        expect_refusal(plan_one(nn::Normalize { .axis = 2, .affine = nn::NormAffine::Outer }, in, { { 8 }, { 8 } }), "Normalize");
+        expect_refusal(plan_one(nn::Normalize { .axis = 3 }, in, { { 8 }, { 8 } }), "Normalize");
+        expect_refusal(plan_one(nn::Normalize { .axis = 1, .affine = nn::NormAffine::None }, in, { { 8 }, { 8 } }), "Normalize");
+    }
+
+    TEST(InferenceGraphTest, AStepIsRefusedAChannelsFirstValueWhoseExtentsAgreeByAccident)
+    {
+        const std::vector<Shape> weights { { 512, 128 }, { 512, 128 }, { 512 }, { 512 } };
+        const nn::Lstm layer { .hidden = 128 };
+        expect_shape(plan_one(layer, { floats({ 128, 128 }, { Role::TIME, Role::CHANNEL }) }, weights, { { 2, 128 } }), { 128, 128 });
+        expect_shape(plan_one(layer, { floats({ 128, 128 }) }, weights, { { 2, 128 } }), { 128, 128 });
+        expect_refusal(plan_one(layer, { floats({ 128, 128 }, { Role::CHANNEL, Role::TIME }) }, weights, { { 2, 128 } }), "Lstm");
+    }
+
+    TEST(InferenceGraphTest, RolesFollowAValueThroughConvolutionReshapeAndPermute)
+    {
+        const std::vector<Shape> lstm { { 128, 32 }, { 128, 32 }, { 128 }, { 128 } };
+        const auto build = [&](bool permute) {
+            InferenceGraph graph;
+            const auto in = graph.input(floats({ 1, 1, 0 }, { Role::INSTANCE, Role::CHANNEL, Role::TIME }));
+            auto value = graph.add(nn::Conv1d { .c_in = 1, .c_out = 32, .kernel = 1 }, { in }, { graph.weight(nn::TensorRequirement { "c", { 32, 1, 1 } }) });
+            value = graph.add(nn::Reshape { { 32, 0 } }, { value });
+            if (permute) {
+                value = graph.add(nn::Permute { { 1, 0 } }, { value });
+            }
+            std::vector<InferenceGraph::Weight> weights;
+            for (const auto& shape : lstm) {
+                weights.push_back(graph.weight(nn::TensorRequirement { "l", shape }));
+            }
+            graph.output(graph.add(nn::Lstm { .hidden = 32 }, { value }, weights, { graph.state({ 2, 32 }) }));
+            return graph.plan(std::vector { floats({ 1, 1, 32 }) });
+        };
+        const auto straight = build(false);
+        ASSERT_FALSE(straight);
+        EXPECT_TRUE(straight.error().starts_with("step 2, Lstm: ")) << straight.error();
+        const auto turned = build(true);
+        ASSERT_TRUE(turned) << turned.error();
+        EXPECT_EQ(turned->values.back().shape, (Shape { 32, 32 }));
+    }
+
+    TEST(InferenceGraphTest, TheStateOfARecurrenceHasToBeThereAndFitIt)
+    {
+        const std::vector<Shape> weights { { 32, 8 }, { 32, 8 }, { 32 }, { 32 } };
+        const auto in = std::vector { floats({ 3, 8 }) };
+        expect_refusal(plan_one(nn::Lstm { .hidden = 8 }, in, weights), "Lstm");
+        expect_refusal(plan_one(nn::Lstm { .hidden = 8 }, in, weights, { { 8, 2 } }), "Lstm");
+        expect_refusal(plan_one(nn::Lstm { .hidden = 257 }, { floats({ 3, 257 }) }, { { 1028, 257 }, { 1028, 257 }, { 1028 }, { 1028 } }, { { 2, 257 } }), "Lstm");
+    }
+
+    TEST(InferenceGraphTest, FramesNeedWholeChunksAfterTheirContext)
+    {
+        const nn::FrameAudio layer { .chunk_size = 512, .context = 64, .pad = 64 };
+        expect_shape(plan_one(layer, { floats({ 64 + 3 * 512 }) }), { 3, 1, 640 });
+        expect_refusal(plan_one(layer, { floats({ 64 }) }), "FrameAudio");
+        expect_refusal(plan_one(layer, { floats({ 3 * 512 }) }), "FrameAudio");
+        expect_refusal(plan_one(nn::FrameAudio { .chunk_size = 4, .context = 1, .pad = 5 }, { floats({ 9 }) }), "FrameAudio");
+    }
+
+    TEST(InferenceGraphTest, AttentionTakesDifferentQueriesAndKeysAndRefusesDifferentHeads)
+    {
+        const auto scores = plan_one(nn::AttentionScores { .heads = 2 }, { floats({ 5, 8, 3 }), floats({ 5, 8, 7 }) });
+        expect_shape(scores, { 5, 2, 3, 7 });
+        expect_shape(plan_one(nn::AttentionScores { .heads = 2 }, { floats({ 8, 3 }), floats({ 8, 7 }), floats({ 7 }) }), { 2, 3, 7 });
+        expect_refusal(plan_one(nn::AttentionScores { .heads = 2 }, { floats({ 8, 3 }), floats({ 8, 7 }), floats({ 3 }) }), "AttentionScores");
+        expect_refusal(plan_one(nn::AttentionScores { .heads = 3 }, { floats({ 8, 3 }), floats({ 8, 7 }) }), "AttentionScores");
+        expect_refusal(plan_one(nn::AttentionScores { .heads = 2 }, { floats({ 8, 3 }), floats({ 6, 7 }) }), "AttentionScores");
+
+        expect_shape(plan_one(nn::AttentionMix {}, { floats({ 5, 2, 3, 7 }), floats({ 5, 8, 7 }) }), { 5, 8, 3 });
+        expect_refusal(plan_one(nn::AttentionMix {}, { floats({ 5, 2, 3, 7 }), floats({ 5, 8, 3 }) }), "AttentionMix");
+        expect_refusal(plan_one(nn::AttentionMix {}, { floats({ 5, 2, 3, 7 }), floats({ 4, 8, 7 }) }), "AttentionMix");
+        expect_refusal(plan_one(nn::AttentionMix {}, { floats({ 3, 3, 7 }), floats({ 8, 7 }) }), "AttentionMix");
+    }
+
+    TEST(InferenceGraphTest, ACopyOfColumnsMayNeitherLeaveOneUnwrittenNorReadPastItsSource)
+    {
+        const auto in = std::vector { floats({ 4, 10 }) };
+        nn::Columns layer { .rows = 4, .count = 5, .src_columns = 10, .dst_columns = 5, .src_offset = 1, .src_step = 2 };
+        expect_shape(plan_one(layer, in), { 4, 5 });
+        layer.src_offset = 2;
+        expect_refusal(plan_one(layer, in), "Columns");
+        layer.src_offset = 0;
+        layer.dst_columns = 6;
+        expect_refusal(plan_one(layer, in), "Columns");
+    }
+
+    TEST(InferenceGraphTest, JoiningCuttingAndReorderingKeepEveryElementOrAreRefused)
+    {
+        expect_shape(plan_one(nn::Concat { .axis = 1 }, { floats({ 2, 3, 4 }), floats({ 2, 1, 4 }), floats({ 2, 6, 4 }) }), { 2, 10, 4 });
+        expect_refusal(plan_one(nn::Concat { .axis = 1 }, { floats({ 2, 3, 4 }), floats({ 3, 3, 4 }) }), "Concat");
+        expect_refusal(plan_one(nn::Concat { .axis = 1 }, { floats({ 2, 3 }), floats({ 2 }) }), "Concat");
+        expect_shape(plan_one(nn::Slice { .axis = 1, .first = 2 }, { floats({ 2, 5 }) }), { 2, 3 });
+        expect_refusal(plan_one(nn::Slice { .axis = 1, .first = 5 }, { floats({ 2, 5 }) }), "Slice");
+        expect_refusal(plan_one(nn::Slice { .axis = 1, .first = 2, .count = 0xFFFFFFFFU }, { floats({ 2, 5 }) }), "Slice");
+        expect_shape(plan_one(nn::Permute { { 2, 0, 1 } }, { floats({ 2, 3, 4 }) }), { 4, 2, 3 });
+        expect_refusal(plan_one(nn::Permute { { 0, 0, 1 } }, { floats({ 2, 3, 4 }) }), "Permute");
+        expect_refusal(plan_one(nn::Permute { { 1, 0 } }, { floats({ 2, 3, 4 }) }), "Permute");
+        expect_refusal(plan_one(nn::Permute { { 0, 1, 2, 3, 4 } }, { floats({ 1, 1, 1, 1, 1 }) }), "Permute");
+        expect_shape(plan_one(nn::Reshape { { 6, 0 } }, { floats({ 2, 3, 4 }) }), { 6, 4 });
+        expect_refusal(plan_one(nn::Reshape { { 5, 0 } }, { floats({ 2, 3, 4 }) }), "Reshape");
+        expect_refusal(plan_one(nn::Reshape { { 0, 0 } }, { floats({ 2, 3, 4 }) }), "Reshape");
+        expect_refusal(plan_one(nn::Reshape { {} }, { floats({ 1 }) }), "Reshape");
+    }
+
+    TEST(InferenceGraphTest, AResultWithMoreElementsThanAKernelCountsIsRefused)
+    {
+        const uint64_t side = 1U << 16U;
+        expect_refusal(plan_one(nn::AttentionScores { .heads = 1 }, { floats({ 1, side }), floats({ 1, side }) }), "AttentionScores");
+    }
+
+    TEST(InferenceGraphTest, InputsAreCheckedAgainstWhatWasDeclared)
+    {
+        InferenceGraph graph;
+        graph.output(graph.add(nn::Map {}, { graph.input(floats({ 1, 4, 0 })) }));
+
+        EXPECT_TRUE(graph.plan(std::vector { floats({ 1, 4, 9 }) }));
+        EXPECT_FALSE(graph.plan(std::vector { floats({ 1, 4, 0 }) }));
+        EXPECT_FALSE(graph.plan(std::vector { floats({ 1, 5, 9 }) }));
+        EXPECT_FALSE(graph.plan(std::vector { floats({ 1, 4 }) }));
+        EXPECT_FALSE(graph.plan({}));
+        EXPECT_FALSE(graph.plan(std::vector { TensorSpec::contiguous(TensorDType::of<double>(), { 1, 4, 9 }) }));
+        auto turned = floats({ 1, 4, 9 });
+        turned.strides = { 36, 1, 4 };
+        EXPECT_FALSE(graph.plan(std::vector { turned }));
+    }
+
+    TEST(InferenceGraphTest, AGraphNothingCanBeReadFromIsRefused)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 4 }));
+        const auto out = graph.add(nn::Map {}, { in });
+        EXPECT_FALSE(graph.plan(std::vector { floats({ 4 }) }));
+        graph.keep(out);
+        EXPECT_TRUE(graph.plan(std::vector { floats({ 4 }) }));
+    }
+
+    TEST(InferenceGraphTest, HandlesTheGraphNeverGaveAreRefused)
+    {
+        const auto in = std::vector { floats({ 4, 4 }) };
+        {
+            InferenceGraph graph;
+            std::ignore = graph.input(in[0]);
+            graph.output({ 7 });
+            EXPECT_FALSE(graph.plan(in));
+        }
+        {
+            InferenceGraph graph;
+            std::ignore = graph.input(in[0]);
+            graph.output(graph.add(nn::Map {}, { { 1 } }));
+            EXPECT_FALSE(graph.plan(in));
+        }
+        {
+            InferenceGraph graph;
+            const auto value = graph.input(in[0]);
+            graph.output(graph.add(nn::Linear { .in = 4, .out = 4 }, { value }, { { 3 } }));
+            EXPECT_FALSE(graph.plan(in));
+        }
+    }
+
+    TEST(InferenceGraphTest, APartOfAWeightStaysInsideIt)
+    {
+        const auto in = std::vector { floats({ 4, 2 }) };
+        const auto build = [&](size_t first) {
+            InferenceGraph graph;
+            const auto value = graph.input(in[0]);
+            const auto whole = graph.weight(nn::TensorRequirement { "in_proj_weight", { 12, 4 } });
+            graph.output(graph.add(nn::Linear { .in = 4, .out = 4 }, { value }, { graph.part(whole, first, { 4, 4 }) }));
+            return graph.plan(in);
+        };
+        EXPECT_TRUE(build(32));
+        EXPECT_FALSE(build(33));
+        EXPECT_FALSE(build(std::numeric_limits<size_t>::max()));
+    }
+
+    TEST(InferenceGraphTest, ACustomStepSaysItsOwnShapeAndItsReasonIsPassedOn)
+    {
+        const auto custom = [](std::expected<TensorSpec, std::string> answer) {
+            return InferenceGraph::Custom {
+                .shape = [answer = std::move(answer)](std::span<const TensorSpec>) { return answer; },
+                .stages = [](const InferenceGraph::CustomCall&) { return std::vector<DependencyStage> {}; },
+            };
+        };
+        const auto in = std::vector { floats({ 4 }) };
+        expect_shape(plan_one(custom(floats({ 2, 9 })), in), { 2, 9 });
+        const auto refused = plan_one(custom(std::unexpected("only on tuesdays")), in);
+        expect_refusal(refused, "Custom");
+        EXPECT_NE(refused.error().find("only on tuesdays"), std::string::npos);
+        expect_refusal(plan_one(custom(floats({ 2, 0 })), in), "Custom");
+        expect_refusal(plan_one(InferenceGraph::Custom {}, in), "Custom");
+    }
+
+    TEST(InferenceGraphTest, ASoftmaxOverAValueReadLaterWorksOnACopy)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 4, 4 }));
+        const auto first = graph.add(nn::Linear { .in = 4, .out = 4 }, { in }, { graph.weight(nn::TensorRequirement { "w", { 4, 4 } }) });
+        const auto soft = graph.add(nn::Softmax { .axis = 1 }, { first });
+        const auto sum = graph.add(nn::Add {}, { soft, first });
+        const auto last = graph.add(nn::Softmax { .axis = 1 }, { sum });
+        graph.output(graph.add(nn::Linear { .in = 4, .out = 4 }, { last }, { graph.weight(nn::TensorRequirement { "w", { 4, 4 } }) }));
+        const auto plan = graph.plan(std::vector { floats({ 4, 4 }) });
+        ASSERT_TRUE(plan) << plan.error();
+        EXPECT_TRUE(plan->steps[1].copies_input);
+        EXPECT_NE(plan->places[soft.index].offset, plan->places[first.index].offset);
+        EXPECT_FALSE(plan->steps[3].copies_input);
+    }
+
+    TEST(InferenceGraphTest, AReshapeOfAnInputIsNeverWrittenOver)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 4, 4 }));
+        const auto flat = graph.add(nn::Reshape { { 16 } }, { in });
+        const auto soft = graph.add(nn::Softmax { .axis = 0 }, { flat });
+        graph.output(graph.add(nn::Map {}, { soft }));
+        const auto plan = graph.plan(std::vector { floats({ 4, 4 }) });
+        ASSERT_TRUE(plan) << plan.error();
+        EXPECT_EQ(plan->places[flat.index].home, Home::Input);
+        EXPECT_TRUE(plan->steps[1].copies_input);
+    }
+
+    TEST(InferenceGraphTest, KeepingAReshapeKeepsTheMemoryItIsAViewOf)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 4, 4 }));
+        const auto mapped = graph.add(nn::Map {}, { in });
+        const auto flat = graph.add(nn::Reshape { { 16 } }, { mapped });
+        graph.keep(flat);
+        graph.output(graph.add(nn::Softmax { .axis = 0 }, { flat }));
+        const auto plan = graph.plan(std::vector { floats({ 4, 4 }) });
+        ASSERT_TRUE(plan) << plan.error();
+        EXPECT_EQ(plan->places[mapped.index].home, Home::Own);
+        EXPECT_EQ(plan->places[flat.index].home, Home::Own);
+        EXPECT_EQ(plan->places[flat.index].root, mapped.index);
+        EXPECT_TRUE(plan->steps[2].copies_input);
+        EXPECT_EQ(plan->scratch, 0U);
+    }
+
+    TEST(InferenceGraphTest, AChainOfAnyLengthNeedsTheMemoryOfTwoValues)
+    {
+        InferenceGraph graph;
+        auto value = graph.input(floats({ 8, 8 }));
+        const auto weight = graph.weight(nn::TensorRequirement { "w", { 8, 8 } });
+        for (int i = 0; i < 40; ++i) {
+            value = graph.add(nn::Linear { .in = 8, .out = 8 }, { value }, { weight });
+        }
+        graph.output(value);
+        const auto plan = graph.plan(std::vector { floats({ 8, 8 }) });
+        ASSERT_TRUE(plan) << plan.error();
+        EXPECT_EQ(plan->scratch, 128U);
+    }
+
+    TEST(InferenceGraphTest, ATwoDimensionalConvolutionSizesEachAxisByItsOwnKernelAndChecksItsGroups)
+    {
+        const nn::Conv2d layer { .c_in = 4, .c_out = 6, .kernel_h = 3, .kernel_w = 5, .groups = 2, .stride = 2, .pad = 1 };
+        expect_shape(plan_one(layer, { floats({ 1, 4, 9, 8 }) }, { { 6, 2, 3, 5 }, { 6 } }), { 1, 6, 5, 3 });
+        expect_shape(plan_one(layer, { floats({ 1, 4, 1, 3 }) }, { { 6, 2, 3, 5 } }), { 1, 6, 1, 1 });
+        expect_refusal(plan_one(layer, { floats({ 1, 4, 1, 2 }) }, { { 6, 2, 3, 5 } }), "Conv2d");
+        expect_refusal(plan_one(layer, { floats({ 1, 4, 9, 8 }) }, { { 6, 4, 3, 5 } }), "Conv2d");
+        expect_refusal(plan_one(layer, { floats({ 1, 4, 9, 8 }) }, { { 6, 2, 5, 3 } }), "Conv2d");
+        expect_refusal(plan_one(layer, { floats({ 4, 9, 8 }) }, { { 6, 2, 3, 5 } }), "Conv2d");
+        expect_refusal(plan_one(nn::Conv2d { .c_in = 4, .c_out = 6, .kernel_h = 1, .kernel_w = 1, .groups = 4 },
+                           { floats({ 1, 4, 2, 2 }) }, { { 6, 1, 1, 1 } }),
+            "Conv2d");
+        expect_refusal(plan_one(nn::Conv2d { .c_in = 4, .c_out = 6, .kernel_h = 1, .kernel_w = 1, .activation = nn::Activation::Log },
+                           { floats({ 1, 4, 2, 2 }) }, { { 6, 4, 1, 1 } }),
+            "Conv2d");
+    }
+
+    TEST(InferenceGraphTest, DeformableAttentionTakesOnlyValuesThatFitItsLevelsAndPlaces)
+    {
+        nn::DeformAttention layer { .heads = 2, .dim = 4, .queries = 5, .points = 3, .levels = 2, .widths = { 4, 2 }, .heights = { 3, 1 } };
+        const auto value = floats({ 8, 14 });
+        const auto offsets = floats({ 24, 5 });
+        const auto logits = floats({ 12, 5 });
+        const auto reference = floats({ 5, 2 });
+        expect_shape(plan_one(layer, { value, offsets, logits, reference }), { 8, 5 });
+        expect_refusal(plan_one(layer, { floats({ 8, 12 }), offsets, logits, reference }), "DeformAttention");
+        expect_refusal(plan_one(layer, { value, logits, offsets, reference }), "DeformAttention");
+        expect_refusal(plan_one(layer, { value, offsets, logits, floats({ 2, 5 }) }), "DeformAttention");
+        expect_refusal(plan_one(layer, { value, offsets, logits }), "DeformAttention");
+        layer.levels = nn::deform_levels + 1;
+        expect_refusal(plan_one(layer, { value, offsets, logits, reference }), "DeformAttention");
+    }
+
+    TEST(InferenceGraphTest, ReducingDropsTheAxisAndLeavesOneElementOfAValueWithNoOther)
+    {
+        using Portal::Graphics::KernelOp;
+        expect_shape(plan_one(nn::Reduce { .axis = 1 }, { floats({ 2, 3, 4 }) }), { 2, 4 });
+        expect_shape(plan_one(nn::Reduce { .axis = 0, .op = KernelOp::Max }, { floats({ 7 }) }), { 1 });
+        expect_refusal(plan_one(nn::Reduce { .axis = 3 }, { floats({ 2, 3, 4 }) }), "Reduce");
+        expect_refusal(plan_one(nn::Reduce { .axis = 0, .op = KernelOp::Abs }, { floats({ 2, 3 }) }), "Reduce");
+    }
+
+    TEST(InferenceGraphTest, PlanesAndComplexHalvesThatDoNotDivideAreRefused)
+    {
+        expect_shape(plan_one(nn::Magnitude {}, { floats({ 2, 258, 4 }) }), { 2, 129, 4 });
+        expect_refusal(plan_one(nn::Magnitude {}, { floats({ 2, 257, 4 }) }), "Magnitude");
+        expect_refusal(plan_one(nn::Magnitude {}, { floats({ 258, 4 }) }), "Magnitude");
+
+        expect_shape(plan_one(nn::PixelShuffle { .factor = 2 }, { floats({ 12, 3, 5 }) }), { 3, 6, 10 });
+        expect_refusal(plan_one(nn::PixelShuffle { .factor = 2 }, { floats({ 6, 3, 5 }) }), "PixelShuffle");
+
+        expect_shape(plan_one(nn::Resize { .height = 7, .width = 1 }, { floats({ 2, 3, 4, 5 }) }), { 2, 3, 7, 1 });
+        expect_refusal(plan_one(nn::Resize { .height = 7 }, { floats({ 3, 4, 5 }) }), "Resize");
+        expect_refusal(plan_one(nn::Resize { .height = 7, .width = 7 }, { floats({ 4, 5 }) }), "Resize");
+        expect_refusal(plan_one(nn::Resize { .height = 7, .width = 7 },
+                           { floats({ 4, 5, 3 }, { Role::SPATIAL_Y, Role::SPATIAL_X, Role::CHANNEL }) }),
+            "Resize");
+    }
+
+    TEST(InferenceGraphTest, ASumOfTwoShapesWithOneCountIsRefused)
+    {
+        expect_refusal(plan_one(nn::Add {}, { floats({ 3, 4 }), floats({ 4, 3 }) }), "Add");
+        expect_refusal(plan_one(nn::Add {}, { floats({ 3, 4 }), floats({ 1, 4 }) }), "Add");
+        expect_refusal(plan_one(nn::Add {}, { floats({ 3, 4 }) }), "Add");
+    }
+
+    TEST(InferenceGraphTest, TheReasonNamesTheStepThatFailedAndNotTheFirst)
+    {
+        InferenceGraph graph;
+        auto value = graph.input(floats({ 4, 4 }));
+        value = graph.add(nn::Map {}, { value });
+        value = graph.add(nn::Map {}, { value });
+        graph.output(graph.add(nn::Slice { .axis = 9 }, { value }));
+        const auto plan = graph.plan(std::vector { floats({ 4, 4 }) });
+        ASSERT_FALSE(plan);
+        EXPECT_TRUE(plan.error().starts_with("step 2, Slice: ")) << plan.error();
+    }
+
+    TEST(InferenceGraphTest, OneGraphPlansEverySizeOfInputAsIfItWereTheFirst)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 1, 2, 0 }));
+        const auto wide = graph.add(nn::Conv1d { .c_in = 2, .c_out = 8, .kernel = 3 }, { in }, { graph.weight(nn::TensorRequirement { "w", { 8, 2, 3 } }) });
+        graph.output(graph.add(nn::Softmax { .axis = 1 }, { graph.add(nn::Normalize { .axis = 1, .affine = nn::NormAffine::None }, { wide }) }));
+
+        const auto small = graph.plan(std::vector { floats({ 1, 2, 5 }) });
+        const auto large = graph.plan(std::vector { floats({ 1, 2, 500 }) });
+        const auto again = graph.plan(std::vector { floats({ 1, 2, 5 }) });
+        EXPECT_FALSE(graph.plan(std::vector { floats({ 1, 2, 2 }) }));
+        ASSERT_TRUE(small && large && again);
+        EXPECT_EQ(large->values.back().shape, (Shape { 1, 8, 498 }));
+        EXPECT_GT(large->scratch, small->scratch);
+        EXPECT_EQ(again->scratch, small->scratch);
+        EXPECT_EQ(again->values.back().shape, small->values.back().shape);
+    }
+
+    TEST(InferenceGraphTest, AStepNobodyReadsTakesNothingFromTheOnesAfterIt)
+    {
+        const auto build = [](bool unread) {
+            InferenceGraph graph;
+            const auto in = graph.input(floats({ 8, 8 }));
+            const auto weight = graph.weight(nn::TensorRequirement { "w", { 8, 8 } });
+            const nn::Linear layer { .in = 8, .out = 8 };
+            if (unread) {
+                std::ignore = graph.add(layer, { in }, { weight });
+            }
+            graph.output(graph.add(layer, { graph.add(layer, { in }, { weight }) }, { weight }));
+            return graph.plan(std::vector { floats({ 8, 8 }) });
+        };
+        const auto without = build(false);
+        const auto with = build(true);
+        ASSERT_TRUE(without && with);
+        EXPECT_EQ(with->scratch, without->scratch);
+    }
+
+    TEST(InferenceGraphTest, AnInputThatIsAlsoAnOutputStaysTheInput)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 4 }));
+        graph.output(in);
+        graph.output(graph.add(nn::Map {}, { in }));
+        const auto plan = graph.plan(std::vector { floats({ 4 }) });
+        ASSERT_TRUE(plan) << plan.error();
+        EXPECT_EQ(plan->places[in.index].home, Home::Input);
+        EXPECT_EQ(plan->scratch, 0U);
+    }
+
+    /** Runs a plan with a tag for every float of scratch: which value wrote it last. */
+    void expect_no_value_is_lost(const InferenceGraph& graph, const InferencePlan& plan, uint32_t seed)
+    {
+        constexpr uint32_t nobody = std::numeric_limits<uint32_t>::max();
+        std::vector<uint32_t> tags(plan.scratch, nobody);
+        const auto count_of = [&](uint32_t value) { return *plan.values[value].element_count(); };
+        const auto range_of = [&](uint32_t value) {
+            return std::pair { plan.places[value].offset, plan.places[value].offset + count_of(value) };
+        };
+        const auto overlap = [](std::pair<size_t, size_t> a, std::pair<size_t, size_t> b) { return a.first < b.second && b.first < a.second; };
+
+        for (size_t i = 0; i < graph.steps().size(); ++i) {
+            const auto& step = graph.steps()[i];
+            const uint32_t result = step.result.index;
+            const bool in_scratch = plan.places[result].home == Home::Scratch;
+            const bool view = std::holds_alternative<nn::Reshape>(step.layer);
+            const bool may_overwrite = std::holds_alternative<nn::Add>(step.layer) || std::holds_alternative<nn::Map>(step.layer)
+                || std::holds_alternative<nn::Softmax>(step.layer) || std::holds_alternative<nn::Normalize>(step.layer);
+
+            for (const auto from : step.from) {
+                if (plan.places[from.index].home != Home::Scratch) {
+                    continue;
+                }
+                const auto range = range_of(from.index);
+                ASSERT_LE(range.second, plan.scratch);
+                for (size_t at = range.first; at < range.second; ++at) {
+                    ASSERT_EQ(tags[at], plan.places[from.index].root) << "seed " << seed << " step " << i << " reads value " << from.index;
+                }
+                if (in_scratch && !view && overlap(range, range_of(result))) {
+                    ASSERT_TRUE(may_overwrite && range == range_of(result)) << "seed " << seed << " step " << i;
+                }
+            }
+            if (const auto work = plan.steps[i].work) {
+                ASSERT_TRUE(std::holds_alternative<nn::Normalize>(step.layer));
+                const auto axis = std::get<nn::Normalize>(step.layer).axis;
+                const std::pair range { *work, *work + 2 * count_of(result) / plan.values[result].shape[axis] };
+                ASSERT_LE(range.second, plan.scratch);
+                ASSERT_FALSE(in_scratch && overlap(range, range_of(result))) << "seed " << seed << " step " << i;
+                std::fill(tags.begin() + static_cast<long>(range.first), tags.begin() + static_cast<long>(range.second), nobody);
+                for (const auto from : step.from) {
+                    ASSERT_FALSE(plan.places[from.index].home == Home::Scratch && overlap(range, range_of(from.index))) << "seed " << seed << " step " << i;
+                }
+            }
+            if (in_scratch && !view) {
+                const auto range = range_of(result);
+                ASSERT_LE(range.second, plan.scratch);
+                ASSERT_EQ(range.first % 4, 0U);
+                std::fill(tags.begin() + static_cast<long>(range.first), tags.begin() + static_cast<long>(range.second), result);
+            }
+        }
+    }
+
+    TEST(InferenceGraphTest, NoValueIsOverwrittenBeforeItsLastReaderInAnyBranchingGraph)
+    {
+        for (uint32_t seed = 0; seed < 400; ++seed) {
+            std::mt19937 engine(seed);
+            const auto pick = [&](size_t below) { return std::uniform_int_distribution<size_t>(0, below - 1)(engine); };
+
+            InferenceGraph graph;
+            const auto weight = [&](uint64_t out, uint64_t in) { return graph.weight(nn::TensorRequirement { "w", { out, in } }); };
+            const auto in = std::vector { floats({ 1 + pick(6), 1 + pick(7) }) };
+            std::vector<std::pair<InferenceGraph::Value, Shape>> made { { graph.input(in[0]), in[0].shape } };
+
+            const size_t steps = 1 + pick(30);
+            for (size_t i = 0; i < steps; ++i) {
+                const auto [value, shape] = made[pick(made.size())];
+                switch (pick(6)) {
+                case 0: {
+                    const uint64_t out = 1 + pick(9);
+                    made.emplace_back(graph.add(nn::Linear { .in = static_cast<uint32_t>(shape[0]), .out = static_cast<uint32_t>(out) },
+                                          { value }, { weight(out, shape[0]) }),
+                        Shape { out, shape[1] });
+                    break;
+                }
+                case 1: {
+                    std::vector<InferenceGraph::Value> alike;
+                    for (const auto& [other, its] : made) {
+                        if (its == shape) {
+                            alike.push_back(other);
+                        }
+                    }
+                    made.emplace_back(graph.add(nn::Add {}, { value, alike[pick(alike.size())] }), shape);
+                    break;
+                }
+                case 2:
+                    made.emplace_back(graph.add(nn::Softmax { .axis = static_cast<uint32_t>(pick(2)) }, { value }), shape);
+                    break;
+                case 3:
+                    made.emplace_back(graph.add(nn::Normalize { .axis = static_cast<uint32_t>(pick(2)), .affine = nn::NormAffine::None }, { value }), shape);
+                    break;
+                case 4:
+                    made.emplace_back(graph.add(nn::Reshape { { shape[1], shape[0] } }, { value }), Shape { shape[1], shape[0] });
+                    break;
+                default:
+                    made.emplace_back(graph.add(nn::Map {}, { value }), shape);
+                    break;
+                }
+                if (pick(8) == 0) {
+                    graph.keep(made.back().first);
+                }
+            }
+            graph.output(made.back().first);
+
+            const auto plan = graph.plan(in);
+            ASSERT_TRUE(plan) << "seed " << seed << ": " << plan.error();
+            ASSERT_NO_FATAL_FAILURE(expect_no_value_is_lost(graph, *plan, seed));
+        }
+    }
+
+} // namespace
+} // namespace MayaFlux::Test
