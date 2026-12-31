@@ -300,6 +300,36 @@ TEST_F(FormaWindowApiTest, AWindowReleasedWithItsSessionIsOpenedAgainAndOneOutsi
     sessions.release(session);
 }
 
+TEST_F(FormaWindowApiTest, ASessionIsShownInItsOneWindowAlsoWhenThatWindowIsItsOwn)
+{
+    const std::shared_ptr<Core::WindowManager> windows(&manager(), [](Core::WindowManager*) { });
+    const auto sessions = std::make_shared<Core::SessionManager>(frames.scheduler, events, nodes, buffer_manager, nullptr, windows);
+    const auto session = sessions->create_session();
+    EXPECT_EQ(Forma::inspect(sessions, nullptr), nullptr);
+    EXPECT_EQ(Forma::inspect(nullptr, session), nullptr);
+
+    sessions->open(session);
+    const auto view = Forma::inspect(sessions, session);
+    ASSERT_NE(view, nullptr);
+    EXPECT_EQ(Forma::inspect(sessions, session), view);
+    const auto window = expect_window("Session");
+    sessions->close(session);
+    frames.tick(4);
+    const auto has = [&view](std::string_view name) { return std::ranges::contains(view->tree().values, name, &Accessor::name); };
+    EXPECT_TRUE(has("windows"));
+    EXPECT_FALSE(has("graphics buffers")) << "those that draw the view are not shown";
+    EXPECT_FALSE(view->tree().stale()) << "what it draws with does not make it again";
+
+    sessions->open(session);
+    nodes->add_to_root(std::make_shared<Nodes::Constant>(1.0), Nodes::ProcessingToken::AUDIO_RATE, 0);
+    sessions->close(session);
+    frames.tick(4);
+    EXPECT_TRUE(has("nodes"));
+
+    sessions->release(session);
+    EXPECT_TRUE(window->should_close());
+}
+
 TEST_F(FormaWindowApiTest, OpeningFromTheGraphShowsTheWindowThatIsThere)
 {
     const auto constant = std::make_shared<Nodes::Constant>(1.0);
