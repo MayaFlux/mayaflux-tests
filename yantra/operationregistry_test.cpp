@@ -221,7 +221,7 @@ namespace {
 
         ASSERT_GT(registry.entries().size(), before);
         for (size_t i = before; i < registry.entries().size(); ++i) {
-            EXPECT_FALSE(registry.entries()[i].assets.empty()) << registry.entries()[i].name;
+            EXPECT_EQ(registry.entries()[i].assets.empty(), registry.entries()[i].name == "InferenceOperation") << registry.entries()[i].name;
         }
         ASSERT_NE(entry_of(registry, pitch), nullptr);
         EXPECT_EQ(entry_of(registry, pitch)->kind, OperationType::ANALYZER);

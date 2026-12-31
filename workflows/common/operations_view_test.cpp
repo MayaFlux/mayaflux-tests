@@ -278,16 +278,16 @@ namespace {
 
         bool models_began = false;
         for (size_t i = 0; i < offered.size(); ++i) {
-            const bool assets = view->needs_assets(i);
-            EXPECT_FALSE(models_began && !assets) << offered[i];
-            models_began = models_began || assets;
-            const bool model = offered[i].starts_with("Pitch") || offered[i].starts_with("Vad")
+            const bool fixed_weights = offered[i].starts_with("Pitch") || offered[i].starts_with("Vad")
                 || offered[i].starts_with("Phoneme") || offered[i].starts_with("Speech")
                 || offered[i] == "PoseAnalyzer";
-            EXPECT_EQ(assets, model) << offered[i];
+            const bool model = fixed_weights || offered[i] == "InferenceOperation";
+            EXPECT_FALSE(models_began && !model) << offered[i];
+            models_began = models_began || model;
+            EXPECT_EQ(view->needs_assets(i), fixed_weights) << offered[i];
         }
         for (const std::string name : { "PitchAnalyzer", "VadAnalyzer", "PhonemeAnalyzer", "PhonemeExtractor",
-                 "SpeechSegmenter", "PoseAnalyzer", "RegionKeySorter", "TensorConverter" }) {
+                 "SpeechSegmenter", "PoseAnalyzer", "InferenceOperation", "RegionKeySorter", "TensorConverter" }) {
             EXPECT_NE(std::ranges::find(offered, name), offered.end()) << name;
         }
     }
