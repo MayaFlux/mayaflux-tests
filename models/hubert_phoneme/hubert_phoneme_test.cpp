@@ -8,7 +8,7 @@
 
 #include "MayaFlux/IO/Tensor/SafetensorsFormat.hpp"
 #include "MayaFlux/Yantra/Analyzers/PhonemeAnalyzer.hpp"
-#include "MayaFlux/Yantra/Executors/Audio/HubertPhonemeModel.hpp"
+#include "MayaFlux/Yantra/Inference/Models/HubertPhonemeModel.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 

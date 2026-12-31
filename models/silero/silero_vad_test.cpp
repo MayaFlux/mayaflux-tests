@@ -8,7 +8,7 @@
 
 #include "MayaFlux/IO/Tensor/SafetensorsFormat.hpp"
 #include "MayaFlux/Yantra/Analyzers/VadAnalyzer.hpp"
-#include "MayaFlux/Yantra/Executors/Audio/SileroVadModel.hpp"
+#include "MayaFlux/Yantra/Inference/Models/SileroVadModel.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
