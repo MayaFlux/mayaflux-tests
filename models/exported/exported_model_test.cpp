@@ -107,7 +107,7 @@ namespace {
     MAYAFLUX_EXPORTED_GPU_TEST(EveryModelGivesTheNumbersPyTorchGives)
     {
         for (const std::string name : { "detector", "holds_length", "encoder", "vit", "residual", "sequence", "shared", "planes",
-                 "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked" }) {
+                 "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked", "by_hand", "made_masks", "products" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -118,7 +118,7 @@ namespace {
 
     MAYAFLUX_EXPORTED_GPU_TEST(ALengthTheFileLeavesFreeMayBeAnother)
     {
-        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks" }) {
+        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);

@@ -294,7 +294,69 @@ class Masks(nn.Module):
         return y.transpose(1, 2).reshape(1, t, 8) + z
 
 
-def write(name, model, example, free=None, longer=None, runs=True, training=False):
+class ByHand(nn.Module):
+    """Attention written out: a product, a stored triangle, a softmax and another product."""
+
+    def __init__(self):
+        super().__init__()
+        self.qkv = nn.Linear(16, 48)
+        self.out = nn.Linear(16, 16)
+        self.register_buffer('past', torch.tril(torch.ones(64, 64)).view(1, 1, 64, 64))
+
+    def forward(self, x):
+        b, t, c = x.shape
+        q, k, v = (part.view(b, t, 2, c // 2).transpose(1, 2) for part in self.qkv(x).split(16, dim=2))
+        scores = (q @ k.transpose(-2, -1)) * k.size(-1) ** -0.5
+        scores = scores.masked_fill(self.past[:, :, :t, :t] == 0, float('-inf'))
+        y = F.softmax(scores, -1) @ v
+        return x + self.out(y.transpose(1, 2).contiguous().view(b, t, c))
+
+
+class MadeMasks(nn.Module):
+    """Masks made while the model runs, as large as its input is long."""
+
+    def __init__(self):
+        super().__init__()
+        self.turn = nn.Parameter(torch.randn(16, 4))
+
+    def forward(self, x):
+        t = x.shape[1]
+        ahead = torch.triu(torch.ones(t, t, dtype=torch.bool), 1)
+        endless = torch.full((t, t), float('-inf')).triu(2)
+        at = torch.arange(t)
+        scores = torch.bmm(x * 0.25, x.transpose(1, 2)).masked_fill(ahead, -1e9) + endless
+        scores = torch.where(ahead, scores, scores * 0.5)
+        y = torch.softmax(scores, -1, dtype=x.dtype) @ x @ self.turn
+        loud = x.sum(-1) > 0
+        y = y * loud.unsqueeze(-1).to(x.dtype) + y * (~loud).to(x.dtype)[..., None] * 0.3
+        near = (at[:, None] - at[None]).abs() <= 2
+        y = y + (near & ~ahead).type_as(x) @ y
+        y = y + F.scaled_dot_product_attention(y * 0.1, y, y, attn_mask=near | (at[:, None] == at[None]))
+        return y + x.amax(-1, keepdim=True) - x.amin((1, 2), keepdim=True) + (at < 3).to(x.dtype)[:, None] * x.mean()
+
+
+class Products(nn.Module):
+    """Products of tensors whose rows and columns lie either way, with batches that repeat."""
+
+    def __init__(self):
+        super().__init__()
+        self.left = nn.Parameter(torch.randn(7, 6))
+        self.line = nn.Parameter(torch.randn(5))
+        self.stack = nn.Parameter(torch.randn(2, 5, 4))
+
+    def forward(self, x):
+        y = x.transpose(-2, -1)
+        a = x @ y
+        b = y @ x
+        c = (a @ x).sum((0, 1)) + (x @ b).sum((0, 1))
+        d = (self.left @ x).mean(-2) + torch.matmul(x, self.line).amax(-1, keepdim=True) * c
+        e = (x.unsqueeze(1) @ self.stack).sum(-1).mean((1, 2))
+        f = torch.matmul(torch.matmul(c, y), x[:, 0:1].expand(-1, 6, -1)).squeeze(1) if x.dim() == 3 else c
+        return d + e[:, None] + f.mean(1) + torch.where(d > 0, 1.0, d) + torch.where(d.ne(0.0), d, 2.0)
+
+
+def write(name, model, example, free=None, longer=None, runs=True, training=False, exact=False):
+    """Exports a model and runs it. exact runs it in double precision, where PyTorch's own rounding would hide ours."""
     model.train(training)
     shapes = ({free: Dim.AUTO},) if free is not None else None
     program = torch.export.export(model, (example,), dynamic_shapes=shapes)
@@ -303,7 +365,7 @@ def write(name, model, example, free=None, longer=None, runs=True, training=Fals
         if values is None or not runs:
             continue
         with torch.no_grad():
-            result = model(values)
+            result = model.double()(values.double()) if exact else model(values)
         values.numpy().astype('<f4').tofile(HERE / f'{name}{suffix}.in')
         result.contiguous().numpy().astype('<f4').tofile(HERE / f'{name}{suffix}.out')
 
@@ -329,3 +391,6 @@ write('functions', Functions(), 4.0 * torch.randn(3, 4, 37), 2, 30.0 * torch.ran
 write('broadcast', Broadcast(), torch.randn(2, 6, 5))
 write('pads', Pads(), torch.randn(1, 3, 9), 2, torch.randn(1, 3, 21))
 write('masks', Masks(), torch.randn(1, 9, 8), 1, torch.randn(1, 33, 8))
+write('by_hand', ByHand(), torch.randn(1, 7, 16), 1, torch.randn(1, 60, 16))
+write('made_masks', MadeMasks(), torch.randn(1, 7, 16), 1, torch.randn(1, 29, 16), exact=True)
+write('products', Products(), torch.randn(3, 6, 5))

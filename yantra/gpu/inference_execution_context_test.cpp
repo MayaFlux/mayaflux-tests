@@ -390,6 +390,9 @@ namespace {
             { Arithmetic::Divide, [](double a, double b) { return a / b; } },
             { Arithmetic::Larger, [](double a, double b) { return std::max(a, b); } },
             { Arithmetic::Smaller, [](double a, double b) { return std::min(a, b); } },
+            { Arithmetic::Equal, [](double a, double b) { return a == b ? 1.0 : 0.0; } },
+            { Arithmetic::Greater, [](double a, double b) { return a > b ? 1.0 : 0.0; } },
+            { Arithmetic::AtLeast, [](double a, double b) { return a >= b ? 1.0 : 0.0; } },
         };
         const std::vector<std::pair<Shape, Shape>> shapes {
             { { 3, 5, 7 }, { 3, 5, 7 } }, { { 3, 5, 7 }, { 5, 1 } }, { { 7 }, { 3, 5, 1 } }, { { 3, 1, 7 }, { 1, 5, 1 } },
@@ -420,6 +423,27 @@ namespace {
                 ASSERT_NO_FATAL_FAILURE(expect_near(got, want, 1.0e-6)) << static_cast<int>(op) << " " << a.size() << " " << b.size();
             }
         }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, EqualIsTrueOnlyOfTheSameNumberAndFillingLeavesTheRestAlone)
+    {
+        constexpr float endless = std::numeric_limits<float>::infinity();
+        const std::vector<float> a { 1.0F, -0.0F, endless, 0.5F, -endless, 3.0F };
+        const std::vector<float> b { 1.0F, 0.0F, endless, std::nextafter(0.5F, 1.0F), endless, 0.0F };
+        const Shape shape { 6 };
+        const std::vector inputs { std::pair { shape, a }, std::pair { shape, b } };
+        EXPECT_EQ(run_one(nn::Combine { .op = nn::Arithmetic::Equal }, inputs), (std::vector { 1.0F, 1.0F, 1.0F, 0.0F, 0.0F, 0.0F }));
+        EXPECT_EQ(run_one(nn::Combine { .op = nn::Arithmetic::AtLeast }, inputs), (std::vector { 1.0F, 1.0F, 1.0F, 0.0F, 0.0F, 1.0F }));
+        EXPECT_EQ(run_one(nn::Combine { .op = nn::Arithmetic::Fill, .value = -endless }, { { { 2, 3 }, a }, { { 3 }, { 0.0F, 1.0F, 0.0F } } }),
+            (std::vector { 1.0F, -endless, endless, 0.5F, -endless, 3.0F }));
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, PositionsCountAsFarAsAnotherValueIsLong)
+    {
+        const auto got = run_one(nn::Positions { .like = 1 }, { { { 2, 131 }, noise(262, 27) } });
+        std::vector<double> want(131);
+        std::iota(want.begin(), want.end(), 0.0);
+        expect_near(got, want, 0.0);
     }
 
     TYPED_TEST(InferenceExecutionContextTest, EveryEdgeOfAPaddedAxisHoldsWhatItSays)

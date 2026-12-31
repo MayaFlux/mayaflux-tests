@@ -502,6 +502,16 @@ namespace {
         expect_refusal(plan_one(nn::Pad { .axis = 3, .before = 1 }, in), "Pad");
     }
 
+    TEST(InferenceGraphTest, AReshapeKeepsTheAxesItNamesWhateverTheirLengths)
+    {
+        const nn::Reshape layer { { 1, nn::Reshape::as_axis(0), 1, nn::Reshape::as_axis(2) } };
+        expect_shape(plan_one(layer, { floats({ 5, 1, 7 }) }), { 1, 5, 1, 7 });
+        expect_shape(plan_one(layer, { floats({ 1, 1, 9 }) }), { 1, 1, 1, 9 });
+        expect_shape(plan_one(nn::Reshape { { nn::Reshape::as_axis(2), 0 } }, { floats({ 5, 2, 7 }) }), { 7, 10 });
+        expect_refusal(plan_one(layer, { floats({ 5, 2, 7 }) }), "Reshape");
+        expect_refusal(plan_one(layer, { floats({ 5, 7 }) }), "Reshape");
+    }
+
     TEST(InferenceGraphTest, ACutAsLongAsAnotherValueFollowsItAndStaysInside)
     {
         const nn::Slice layer { .axis = 0, .like = 1 };
