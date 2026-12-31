@@ -5,6 +5,7 @@
 
 #include "../../support/gpu_dispatch_test_support.hpp"
 
+#include "MayaFlux/Yantra/ComputeMatrix.hpp"
 #include "MayaFlux/Yantra/ComputePipeline.hpp"
 #include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
 #include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
@@ -547,6 +548,24 @@ namespace {
         EXPECT_EQ(first.data->get_data().spec().shape, (Shape { 3 }));
         EXPECT_EQ(*first.data->get_data().template to_vector<float>(), (std::vector<float> { 11, 22, 33 }));
         EXPECT_EQ(*second.data->get_data().template to_vector<float>(), (std::vector<float> { 10 }));
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AMatrixRunsAGraphByNameAndInAChain)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 0 }));
+        graph.output(graph.add(nn::Map { .scale = 2.0F, .shift = 1.0F }, { in }));
+        auto matrix = Yantra::ComputeMatrix::create();
+        ASSERT_TRUE(matrix->add_operation("model", std::make_shared<GpuTransformer<Tensor>>(std::make_shared<InferenceExecutionContext>(graph, TensorSet {}))));
+
+        const Datum<Tensor> input(std::make_shared<TensorContainer>(*TensorData::from_values<float>(std::vector<float> { 1, 2, 3 })));
+        const auto once = matrix->template execute_named<GpuTransformer<Tensor>, Tensor, Tensor>("model", input);
+        ASSERT_TRUE(once && once->data);
+        EXPECT_EQ(*once->data->get_data().template to_vector<float>(), (std::vector<float> { 3, 5, 7 }));
+
+        const Tensor twice = matrix->with(input).template then<GpuTransformer<Tensor>>("model").template then<GpuTransformer<Tensor>>("model").get();
+        ASSERT_NE(twice, nullptr);
+        EXPECT_EQ(*twice->get_data().template to_vector<float>(), (std::vector<float> { 7, 11, 15 }));
     }
 
     TYPED_TEST(InferenceExecutionContextTest, WhatCannotRunIsRefusedAndTheNextRunStillWorks)
