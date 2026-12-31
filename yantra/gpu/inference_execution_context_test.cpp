@@ -539,6 +539,7 @@ namespace {
             { Arithmetic::Equal, [](double a, double b) { return a == b ? 1.0 : 0.0; } },
             { Arithmetic::Greater, [](double a, double b) { return a > b ? 1.0 : 0.0; } },
             { Arithmetic::AtLeast, [](double a, double b) { return a >= b ? 1.0 : 0.0; } },
+            { Arithmetic::Angle, [](double a, double b) { return std::atan2(a, b); } },
         };
         const std::vector<std::pair<Shape, Shape>> shapes {
             { { 3, 5, 7 }, { 3, 5, 7 } }, { { 3, 5, 7 }, { 5, 1 } }, { { 7 }, { 3, 5, 1 } }, { { 3, 1, 7 }, { 1, 5, 1 } },

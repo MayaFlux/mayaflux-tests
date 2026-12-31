@@ -473,6 +473,52 @@ class Spreads(nn.Module):
             torch.std(x, (0, 2), correction=0)[None], x.std().expand(1, 4), x.var((1, 2))[:, None].expand(1, 4)], 1)
 
 
+class Listen(nn.Module):
+    """From sound to the logarithms of what each frame may be, as speech models begin and end."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer('window', torch.hann_window(50))
+        self.register_buffer('bands', torch.rand(26, 8))
+        self.gru = nn.GRU(8, 12, batch_first=True, bidirectional=True)
+        self.out = nn.Linear(24, 6)
+
+    def forward(self, x):
+        power = torch.stft(x, 50, 20, window=self.window, return_complex=True).abs() ** 2
+        x = torch.log((power.transpose(1, 2) @ self.bands).clamp(min=1e-5))
+        return torch.log_softmax(self.out(self.gru(x)[0]), -1)
+
+
+class Spectra(nn.Module):
+    """Every way of reading complex numbers, from transforms of even, odd and short windows.
+
+    The first frame is its own mirror image, so the sign of its phase is only rounding, and it is left out.
+    """
+
+    def forward(self, x):
+        z = torch.stft(x, 32, 8, window=torch.hann_window(32, dtype=x.dtype), return_complex=True)
+        odd = torch.stft(x[0], 25, 10, 16, torch.hamming_window(16, periodic=False, dtype=x.dtype), center=False, normalized=True, return_complex=True)
+        pair = torch.view_as_real(z)
+        turned = z * torch.view_as_complex(pair * 0.5).conj() * z.abs()
+        parts = [z.abs(), z.real, z.imag, pair.square().sum(-1), pair[..., 1], (z * z.conj()).real, turned.imag, turned.abs()]
+        far = (z.angle() * (z.abs() > 0.3))[..., 1:]
+        return torch.cat([p.flatten(1) for p in parts] + [far.flatten(1), odd.abs().flatten().expand(2, -1),
+            torch.log_softmax(1000.0 * z.real, 1).flatten(1) * 1e-3], 1)
+
+
+class MasksSpectrum(nn.Module):
+    """Sound to a spectrum, a mask over it, and back to sound, as separation by a mask does."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer('window', torch.hann_window(64))
+        self.mask = nn.Conv1d(33, 33, 3, padding=1)
+
+    def forward(self, x):
+        z = torch.stft(x, 64, 16, window=self.window, return_complex=True)
+        return torch.istft(z * torch.sigmoid(self.mask(z.abs())), 64, 16, window=self.window)
+
+
 def write(name, model, example, free=None, longer=None, runs=True, training=False, exact=False):
     """Exports a model and runs it. exact runs it in double precision, where PyTorch's own rounding would hide ours."""
     model.train(training)
@@ -527,3 +573,6 @@ torch.cat([part.flatten() for part in results]).numpy().astype('<f4').tofile(HER
 write('separate', Separate(), 3.0 * torch.randn(1, 2, 64) + 0.5, 2, 0.2 * torch.randn(1, 2, 400) - 1.0)
 write('up_planes', UpPlanes(), torch.randn(2, 3, 16, 24))
 write('spreads', Spreads(), torch.randn(1, 4, 9), 2, torch.randn(1, 4, 77))
+write('listen', Listen(), torch.randn(1, 400), 1, torch.randn(1, 1300))
+write('spectra', Spectra(), torch.randn(2, 120), exact=True)
+write('masks_spectrum', MasksSpectrum(), torch.randn(2, 400), 1, torch.randn(2, 960))
