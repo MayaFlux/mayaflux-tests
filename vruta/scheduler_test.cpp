@@ -1328,7 +1328,7 @@ TEST_P(TerminationBarrierTest, TerminationFromCallbackDuringOrdinaryDrainIsIgnor
 
     ASSERT_TRUE(scheduler->cancel_task("cancelled"));
     if (token == SchedToken::CONDITIONAL) {
-        ASSERT_TRUE(wait_until([&fired] { return fired->load() == 1; }));
+        ASSERT_TRUE(wait_until([&] { return fired->load() == 1 && !scheduler->get_task("cancelled"); }));
     } else {
         step(token, 1);
     }
@@ -1611,6 +1611,35 @@ TEST_F(SchedulerTest, OnDemandProcessorIsInvokedWithItsUnits)
     scheduler->process_token(SchedToken::ON_DEMAND, 4);
 
     EXPECT_EQ(seen_units, 4U);
+}
+
+TEST_F(SchedulerTest, ANameReplacedOnAWorkerCanBeReadThroughout)
+{
+    const auto add = [this](int index) {
+        scheduler->add_task(make_counting(SchedToken::CONDITIONAL, scheduler_make_count()),
+            { .name = "churn" + std::to_string(index % 4) });
+    };
+    for (int i = 0; i < 4; ++i) {
+        add(i);
+    }
+    ASSERT_TRUE(wait_until([this] { return scheduler->get_task("churn3") != nullptr; }));
+
+    int missing = 0;
+    for (int i = 0; i < 5000; ++i) {
+        add(i);
+        for (int read = 0; read < 50; ++read) {
+            if (!scheduler->get_task("churn3")) {
+                ++missing;
+            }
+        }
+    }
+    EXPECT_EQ(missing, 0);
+
+    ASSERT_TRUE(scheduler->cancel_task(scheduler->get_task("churn0")));
+    EXPECT_TRUE(wait_until([this] { return scheduler->get_task("churn0") == nullptr; }));
+
+    scheduler->terminate_all_tasks();
+    EXPECT_EQ(scheduler->get_task("churn3"), nullptr);
 }
 
 } // namespace MayaFlux::Test
