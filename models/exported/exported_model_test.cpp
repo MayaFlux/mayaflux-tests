@@ -1,0 +1,254 @@
+#include "gtest/gtest.h"
+#include "../../support/test_metadata.hpp"
+
+#include <filesystem>
+#include <fstream>
+
+#include "../../support/gpu_dispatch_test_support.hpp"
+
+#include "MayaFlux/IO/Tensor/ExportedProgram.hpp"
+#include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
+
+MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
+
+namespace MayaFlux::Test {
+namespace {
+
+    namespace fs = std::filesystem;
+
+    using namespace GpuDispatch;
+    using IO::ExportedProgramReader;
+    using Yantra::InferenceExecutionContext;
+    using Yantra::InferenceGraph;
+    using Yantra::read_exported_model;
+
+    const fs::path k_exported = "tests/models/exported";
+
+    std::string exported_path(const std::string& name) { return (k_exported / (name + ".pt2")).string(); }
+
+    std::string bytes_of(const fs::path& path)
+    {
+        std::ifstream file(path, std::ios::binary);
+        return { std::istreambuf_iterator<char>(file), {} };
+    }
+
+    std::vector<float> floats_of(const std::string& name)
+    {
+        const auto raw = bytes_of(k_exported / name);
+        std::vector<float> out(raw.size() / sizeof(float));
+        std::memcpy(out.data(), raw.data(), out.size() * sizeof(float));
+        return out;
+    }
+
+    void expect_same_numbers(const std::vector<float>& got, const std::vector<float>& want, float tolerance = 2.0e-6F)
+    {
+        ASSERT_FALSE(want.empty());
+        ASSERT_EQ(got.size(), want.size());
+        for (size_t i = 0; i < got.size(); ++i) {
+            ASSERT_NEAR(got[i], want[i], tolerance) << "element " << i;
+        }
+    }
+
+    /** A copy of a file with one text put in place of another as long. */
+    class Altered {
+    public:
+        Altered(const std::string& name, const std::string& from, const std::string& to)
+            : Altered(bytes_of(exported_path(name)))
+        {
+            const size_t at = m_bytes.find(from);
+            EXPECT_NE(at, std::string::npos) << from;
+            EXPECT_EQ(from.size(), to.size());
+            m_bytes.replace(at, from.size(), to);
+            write();
+        }
+
+        explicit Altered(std::string bytes)
+            : m_bytes(std::move(bytes))
+        {
+            static std::atomic<int> made { 0 };
+            m_path = fs::temp_directory_path() / std::format("mayaflux_exported_{}_{}.pt2", ::testing::UnitTest::GetInstance()->random_seed(), made++);
+            write();
+        }
+
+        Altered(const Altered&) = delete;
+        Altered& operator=(const Altered&) = delete;
+        ~Altered()
+        {
+            std::error_code ignored;
+            fs::remove(m_path, ignored);
+        }
+
+        [[nodiscard]] std::string path() const { return m_path.string(); }
+
+    private:
+        void write() const { std::ofstream(m_path, std::ios::binary) << m_bytes; }
+
+        std::string m_bytes;
+        fs::path m_path;
+    };
+
+    void expect_refused(const std::string& path, std::string_view reason)
+    {
+        const auto model = read_exported_model(path);
+        ASSERT_FALSE(model);
+        EXPECT_NE(model.error().find(reason), std::string::npos) << model.error();
+    }
+
+    template <typename Fixture>
+    class ExportedModelGpuTest : public Fixture { };
+
+    using HardwareOptions = ::testing::Types<GpuDispatchFixture<true>, GpuDispatchFixture<false>>;
+    TYPED_TEST_SUITE(ExportedModelGpuTest, HardwareOptions);
+
+#define MAYAFLUX_EXPORTED_GPU_TEST(Name)                                                                                                             \
+    MAYAFLUX_TEST_WITH(TYPED_TEST, ExportedModelGpuTest, Name,                                                                                       \
+        (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+
+    MAYAFLUX_EXPORTED_GPU_TEST(EveryModelGivesTheNumbersPyTorchGives)
+    {
+        for (const std::string name : { "detector", "holds_length", "encoder", "vit", "residual", "sequence", "shared", "planes" }) {
+            const auto model = read_exported_model(exported_path(name));
+            ASSERT_TRUE(model) << model.error();
+            InferenceExecutionContext context(*model);
+            SCOPED_TRACE(name);
+            ASSERT_NO_FATAL_FAILURE(expect_same_numbers(context.run(floats_of(name + ".in")), floats_of(name + ".out")));
+        }
+    }
+
+    MAYAFLUX_EXPORTED_GPU_TEST(ALengthTheFileLeavesFreeMayBeAnother)
+    {
+        for (const std::string name : { "detector", "encoder", "sequence" }) {
+            const auto model = read_exported_model(exported_path(name));
+            ASSERT_TRUE(model) << model.error();
+            InferenceExecutionContext context(*model);
+            SCOPED_TRACE(name);
+            ASSERT_NO_FATAL_FAILURE(expect_same_numbers(context.run(floats_of(name + ".longer.in")), floats_of(name + ".longer.out")));
+            ASSERT_NO_FATAL_FAILURE(expect_same_numbers(context.run(floats_of(name + ".in")), floats_of(name + ".out")));
+        }
+    }
+
+    MAYAFLUX_EXPORTED_GPU_TEST(AModelCutToItsExamplesLengthRefusesAnother)
+    {
+        const auto model = read_exported_model(exported_path("holds_length"));
+        ASSERT_TRUE(model) << model.error();
+        InferenceExecutionContext context(*model);
+        EXPECT_THROW(std::ignore = context.run(floats_of("holds_length.longer.in")), std::invalid_argument);
+    }
+
+    MAYAFLUX_EXPORTED_GPU_TEST(StateStartsFreshAsInPyTorchUnlessItIsCarried)
+    {
+        const auto in = floats_of("detector.in");
+        const auto fresh = read_exported_model(exported_path("detector"));
+        ASSERT_TRUE(fresh) << fresh.error();
+        InferenceExecutionContext every(*fresh);
+        const auto first = every.run(in);
+        EXPECT_EQ(every.run(in), first);
+
+        const auto carried = read_exported_model(exported_path("detector"), InferenceGraph::StateUse::Carried);
+        ASSERT_TRUE(carried) << carried.error();
+        InferenceExecutionContext stream(*carried);
+        EXPECT_EQ(stream.run(in), first);
+        EXPECT_NE(stream.run(in), first);
+        stream.reset_state();
+        EXPECT_EQ(stream.run(in), first);
+    }
+
+    TEST(ExportedModelTest, ADeepModelMovesItsAxesOnlyOnTheWayInAndOut)
+    {
+        const auto model = read_exported_model(exported_path("encoder"));
+        ASSERT_TRUE(model) << model.error();
+        const auto moves = std::ranges::count_if(model->graph.steps(),
+            [](const auto& step) { return std::holds_alternative<Yantra::TensorKernels::Permute>(step.layer); });
+        EXPECT_LE(moves, 3);
+    }
+
+    TEST(ExportedModelTest, ATensorWithTwoNamesIsHeldOnce)
+    {
+        const auto model = read_exported_model(exported_path("shared"));
+        ASSERT_TRUE(model) << model.error();
+        EXPECT_EQ(model->weights.tensors.size(), 2U) << "the shared one and the one stored transposed";
+        const auto dense = std::ranges::count_if(model->graph.steps(),
+            [](const auto& step) { return std::holds_alternative<Yantra::TensorKernels::Linear>(step.layer); });
+        EXPECT_EQ(dense, 3);
+    }
+
+    TEST(ExportedModelTest, EveryStepThatCannotRunIsNamedWithItsLineOfPython)
+    {
+        const auto model = read_exported_model(exported_path("unknown"));
+        ASSERT_FALSE(model);
+        EXPECT_NE(model.error().find("tanh.default"), std::string::npos) << model.error();
+        EXPECT_NE(model.error().find("hardswish.default"), std::string::npos) << model.error();
+        EXPECT_NE(model.error().find("return torch.tanh(x) + F.hardswish(x + 1.0)"), std::string::npos) << model.error();
+        EXPECT_NE(model.error().find("2 of the model's 4 steps"), std::string::npos) << model.error();
+    }
+
+    TEST(ExportedModelTest, WhatWouldGiveOtherNumbersIsRefused)
+    {
+        expect_refused(exported_path("masked"), "a mask is not supported");
+        expect_refused(exported_path("last_state"), "last state of an LSTM");
+        expect_refused(exported_path("training"), "call eval()");
+        expect_refused(exported_path("tokens"), "input x does not hold float32");
+        expect_refused(exported_path("writes_over_view"), "views of");
+    }
+
+    TEST(ExportedModelTest, AnArgumentNobodyHandlesIsRefusedAndNotDropped)
+    {
+        const Altered altered("vit", R"("name": "stride")", R"("name": "strode")");
+        expect_refused(altered.path(), "its argument strode is not supported");
+    }
+
+    TEST(ExportedModelTest, AnotherSchemaIsRefusedWithBothVersions)
+    {
+        const Altered altered("detector", R"("major": 8)", R"("major": 9)");
+        expect_refused(altered.path(), "schema version 9 of PyTorch 2.16.0 is not the 8");
+    }
+
+    TEST(ExportedModelTest, AFileThatIsDamagedOrIsSomethingElseIsRefused)
+    {
+        const auto whole = bytes_of(exported_path("detector"));
+        ASSERT_FALSE(whole.empty());
+        for (const size_t kept : { size_t { 0 }, size_t { 1 }, size_t { 100 }, whole.size() / 2, whole.size() - 30 }) {
+            const Altered altered(whole.substr(0, kept));
+            EXPECT_FALSE(read_exported_model(altered.path())) << kept;
+        }
+        EXPECT_FALSE(read_exported_model((k_exported / "nowhere.pt2").string()));
+        EXPECT_FALSE(read_exported_model((k_exported / "detector.in").string()));
+        const Altered lost("detector", R"("path_name": "weight_0")", R"("path_name": "weight_x")");
+        expect_refused(lost.path(), "are missing from the archive");
+        const Altered pickled("detector", R"("use_pickle": false)", R"("use_pickle":  true)");
+        expect_refused(pickled.path(), "is not in the file");
+    }
+
+    TEST(ExportedProgramReaderTest, StridedAndSharedTensorsReadAsPyTorchSeesThem)
+    {
+        ExportedProgramReader reader;
+        ASSERT_TRUE(reader.open(exported_path("shared"))) << reader.get_last_error();
+        const auto a = reader.read("a.weight");
+        const auto b = reader.read("b.weight");
+        const auto c = reader.read("c");
+        ASSERT_TRUE(a && b && c);
+        EXPECT_EQ(a->to_vector<float>(), b->to_vector<float>());
+        EXPECT_EQ(c->spec().shape, (std::vector<uint64_t> { 4, 6 }));
+        EXPECT_TRUE(c->spec().is_contiguous());
+        EXPECT_FALSE(reader.read("nothing"));
+    }
+
+    TEST(ExportedProgramReaderTest, TheGraphSaysWhichExtentsAreFree)
+    {
+        ExportedProgramReader reader;
+        ASSERT_TRUE(reader.open(exported_path("encoder"))) << reader.get_last_error();
+        const auto& program = reader.program();
+        ASSERT_EQ(program.inputs.size(), 1U);
+        const auto& shape = program.shapes.at(program.inputs.front());
+        ASSERT_EQ(shape.size(), 3U);
+        EXPECT_FALSE(shape[0].free);
+        EXPECT_TRUE(shape[1].free);
+        EXPECT_EQ(shape[1].size, 9U);
+        EXPECT_FALSE(program.holds_example);
+
+        ASSERT_TRUE(reader.open(exported_path("detector")));
+        EXPECT_TRUE(reader.program().holds_example);
+    }
+
+} // namespace
+} // namespace MayaFlux::Test
