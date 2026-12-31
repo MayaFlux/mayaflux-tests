@@ -601,6 +601,117 @@ namespace {
         EXPECT_EQ(cycles, (std::vector<uint32_t> { 0, 3, 6 }));
     }
 
+    class PipelineGateTest : public BufferPipelineTest, public ::testing::WithParamInterface<ExecutionStrategy> {
+    protected:
+        std::shared_ptr<BufferPipeline> make_gated()
+        {
+            auto pipeline = make_pipeline();
+            pipeline->with_strategy(GetParam());
+            return pipeline;
+        }
+
+        BufferOperation noting(std::vector<uint32_t>& cycles)
+        {
+            return BufferOperation::dispatch_to([&cycles](uint32_t cycle) { cycles.push_back(cycle); });
+        }
+    };
+
+    TEST_P(PipelineGateTest, NothingAfterAFalseConditionRunsInThatCycleAndAllBeforeItDoes)
+    {
+        const auto pipeline = make_gated();
+        std::vector<uint32_t> captured;
+        std::vector<uint32_t> asked;
+        std::vector<uint32_t> before;
+        std::vector<uint32_t> after;
+        std::vector<uint32_t> last;
+        *pipeline
+            >> BufferOperation::capture_from(source).on_data_ready([&](DataVariant&, uint32_t cycle) { captured.push_back(cycle); })
+            >> noting(before)
+            >> BufferOperation::when([&](uint32_t cycle) { asked.push_back(cycle); return cycle % 2 == 0; })
+            >> noting(after)
+            >> noting(last);
+        pipeline->execute_for_cycles(5);
+        run(pipeline);
+
+        const std::vector<uint32_t> every { 0, 1, 2, 3, 4 };
+        const std::vector<uint32_t> open { 0, 2, 4 };
+        EXPECT_EQ(captured, every);
+        EXPECT_EQ(before, every);
+        EXPECT_EQ(asked, every) << "once a cycle";
+        EXPECT_EQ(after, open);
+        EXPECT_EQ(last, open);
+    }
+
+    TEST_P(PipelineGateTest, SeveralConditionsAllHaveToHoldAndNoneIsAskedPastAShutOne)
+    {
+        const auto pipeline = make_gated();
+        std::vector<uint32_t> second;
+        std::vector<uint32_t> after;
+        *pipeline
+            >> BufferOperation::capture_from(source)
+            >> BufferOperation::when([](uint32_t cycle) { return cycle >= 2; })
+            >> BufferOperation::when([&](uint32_t cycle) { second.push_back(cycle); return cycle != 3; })
+            >> noting(after);
+        pipeline->execute_for_cycles(5);
+        run(pipeline);
+
+        EXPECT_EQ(second, (std::vector<uint32_t> { 2, 3, 4 }));
+        EXPECT_EQ(after, (std::vector<uint32_t> { 2, 4 }));
+    }
+
+    TEST_P(PipelineGateTest, AConditionThatIsNotDueOrHasNoFunctionLetsEverythingRun)
+    {
+        const auto pipeline = make_gated();
+        auto seldom = BufferOperation::when([](uint32_t) { return false; });
+        seldom.every_n_cycles(3);
+        std::vector<uint32_t> after;
+        *pipeline
+            >> BufferOperation::capture_from(source)
+            >> BufferOperation::when({})
+            >> std::move(seldom)
+            >> noting(after);
+        pipeline->execute_for_cycles(6);
+        run(pipeline);
+
+        EXPECT_EQ(after, (std::vector<uint32_t> { 1, 2, 4, 5 }));
+    }
+
+    TEST_P(PipelineGateTest, ACaptureAfterTheConditionIsHeardButItsRouteWritesOnlyWhileOpenAndNothingTwice)
+    {
+        const auto pipeline = make_gated();
+        const auto stream = std::make_shared<DynamicSoundStream>(k_buffer_pipeline_rate, 1);
+        int heard = 0;
+        *pipeline
+            >> BufferOperation::when([](uint32_t cycle) { return cycle != 1; })
+            >> BufferOperation::capture_from(source).for_cycles(2).on_data_ready([&](DataVariant&, uint32_t) {
+                   ++heard;
+                   set_source_block(++next_block);
+               })
+            >> BufferOperation::route_to_container(stream);
+        pipeline->execute_for_cycles(3);
+        run(pipeline);
+
+        EXPECT_EQ(heard, 6);
+        EXPECT_EQ(stream->get_num_frames(), 4 * block) << "two blocks in each of the two open cycles";
+    }
+
+    TEST_P(PipelineGateTest, ShutForGoodItStillEndsByItsCount)
+    {
+        const auto pipeline = make_gated();
+        std::vector<uint32_t> after;
+        *pipeline >> BufferOperation::when([](uint32_t) { return false; }) >> noting(after);
+        pipeline->execute_for_cycles(4);
+        run(pipeline);
+
+        EXPECT_TRUE(after.empty());
+        EXPECT_FALSE(pipeline->is_running());
+        EXPECT_EQ(pipeline->get_current_cycle(), 4U);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Strategies, PipelineGateTest,
+        ::testing::Values(ExecutionStrategy::PHASED, ExecutionStrategy::STREAMING),
+        [](const ::testing::TestParamInfo<ExecutionStrategy>& info) { return info.param == ExecutionStrategy::PHASED ? "Phased" : "Streaming"; });
+
     TEST_F(BufferPipelineTest, AStreamingModifierActsOnTheBufferWhileRunningAndLetsGoAfterwards)
     {
         const auto target = make_buffer();
@@ -1021,6 +1132,9 @@ namespace {
                           } },
             FailurePoint { "CycleEnd", [](BufferPipeline& pipeline) {
                               pipeline.with_lifecycle({}, [](uint32_t) { throw std::runtime_error("end"); });
+                          } },
+            FailurePoint { "When", [](BufferPipeline& pipeline) {
+                              pipeline >> BufferOperation::when([](uint32_t) -> bool { throw std::runtime_error("when"); });
                           } },
             FailurePoint { "BranchCondition", [](BufferPipeline& pipeline) {
                               pipeline.branch_if([](uint32_t) -> bool { throw std::runtime_error("condition"); },

@@ -94,6 +94,47 @@ namespace {
         EXPECT_EQ(pipeline->dropped_samples(), 0U);
     }
 
+    TEST_F(BufferPipelineCadenceTest, AConditionHoldsBackTheFrameSideAndTheCaptureGoesOn)
+    {
+        std::vector<uint32_t> after;
+        collect_into_pipeline();
+        *pipeline
+            >> BufferOperation::when([](uint32_t cycle) { return cycle == 1; })
+            >> BufferOperation::dispatch_to([&after](uint32_t cycle) { after.push_back(cycle); });
+        pipeline->execute_capture_to_frame();
+        start();
+        next = 0;
+        for (int i = 0; i < 3; ++i) {
+            hear();
+            frame();
+        }
+
+        EXPECT_EQ(seen.size(), 3 * block());
+        EXPECT_TRUE(counts_up_from_zero());
+        EXPECT_EQ(after, std::vector<uint32_t> { 1 });
+    }
+
+    TEST_F(BufferPipelineCadenceTest, AConditionHoldsBackAPipelineOfFramesUnderBothStrategies)
+    {
+        for (const auto strategy : { Kriya::ExecutionStrategy::PHASED, Kriya::ExecutionStrategy::STREAMING }) {
+            const auto framed = BufferPipeline::create(frames.scheduler);
+            std::vector<uint32_t> before;
+            std::vector<uint32_t> after;
+            framed->with_strategy(strategy);
+            *framed
+                >> BufferOperation::dispatch_to([&before](uint32_t cycle) { before.push_back(cycle); })
+                >> BufferOperation::when([](uint32_t cycle) { return cycle % 2 == 1; })
+                >> BufferOperation::dispatch_to([&after](uint32_t cycle) { after.push_back(cycle); });
+            framed->execute_frame_rate(4);
+            for (int i = 0; i < 12; ++i) {
+                frame();
+            }
+            EXPECT_EQ(before, (std::vector<uint32_t> { 0, 1, 2, 3 }));
+            EXPECT_EQ(after, (std::vector<uint32_t> { 1, 3 }));
+            framed->end();
+        }
+    }
+
     TEST_F(BufferPipelineCadenceTest, AFrameWithNothingNewRunsNothingAndSpendsNoCycle)
     {
         collect_into_pipeline();

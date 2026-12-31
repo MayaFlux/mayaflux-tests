@@ -204,6 +204,27 @@ TEST_F(PipelineTreeTest, OnlyWhatRanInTheLastCycleIsMarkedAndNothingOnceItEnded)
     EXPECT_TRUE(marked_in(diagram).empty());
 }
 
+TEST_F(PipelineTreeTest, WhatAConditionHoldsBackIsJoinedToItAndIsMarkedOnlyWhileItIsOpen)
+{
+    const auto pipeline = make_pipeline();
+    bool open = true;
+    *pipeline
+        >> BufferOperation::capture_from(make_buffer())
+        >> BufferOperation::when([&open](uint32_t) { return open; })
+        >> passing()
+        >> BufferOperation::dispatch_to([](uint32_t) { });
+    const auto diagram = Forma::pipeline_diagram(pipeline);
+    EXPECT_EQ(joins_of(diagram),
+        (Joins { { "AudioBuffer", "CAPTURE" }, { "CAPTURE", "CONDITION" }, { "CONDITION", "DISPATCH" }, { "CONDITION", "TRANSFORM" } }));
+
+    pipeline->execute_continuous();
+    tick(4);
+    EXPECT_EQ(marked_in(diagram), (Names { "CAPTURE", "CONDITION", "TRANSFORM", "DISPATCH" }));
+    open = false;
+    tick(2);
+    EXPECT_EQ(marked_in(diagram), Names { "CAPTURE" });
+}
+
 TEST_F(PipelineTreeTest, ABranchIsATreeOfItsOwnAndAddingOneMakesTheTreeStale)
 {
     const auto pipeline = make_pipeline();
