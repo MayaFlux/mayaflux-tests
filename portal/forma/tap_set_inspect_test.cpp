@@ -19,13 +19,13 @@ namespace {
     using Names = std::vector<std::string>;
     using Joins = std::vector<std::pair<std::string, std::string>>;
 
-    std::string text_of(const AccessorTree& tree, std::string_view name)
+    std::string tap_set_text(const AccessorTree& tree, std::string_view name)
     {
         const auto found = std::ranges::find(tree.values, name, &Accessor::name);
         return found == tree.values.end() ? "(absent)" : found->text();
     }
 
-    Names marked_in(const AccessorTree& tree)
+    Names tap_set_marks(const AccessorTree& tree)
     {
         Names out;
         const auto diagram = tree.values.front().as<Forma::Diagram>()->read();
@@ -96,35 +96,35 @@ TEST_F(TapSetTreeTest, ATapWaitsUntilItsOwnEntryInWhateverOrderTheyWereDeclared)
 {
     taps = builder().tap().enters_after(seconds(20)).tap().tap().enters_after(seconds(6)).start();
     const auto tree = Forma::taps_tree(taps.watch());
-    const auto now = [&tree](size_t tap) { return text_of(tree.trees[tap], "now"); };
+    const auto now = [&tree](size_t tap) { return tap_set_text(tree.trees[tap], "now"); };
     tick(2);
     EXPECT_EQ(now(0), "waits to enter");
     EXPECT_EQ(now(1), "sounds");
     EXPECT_EQ(now(2), "waits to enter");
-    EXPECT_EQ(text_of(tree.trees[0], "at"), "-");
-    EXPECT_EQ(marked_in(tree), Names { "tap 1" });
+    EXPECT_EQ(tap_set_text(tree.trees[0], "at"), "-");
+    EXPECT_EQ(tap_set_marks(tree), Names { "tap 1" });
 
     tick(8);
     EXPECT_EQ(now(0), "waits to enter");
     EXPECT_EQ(now(2), "sounds");
     tick(16);
     EXPECT_EQ(now(0), "sounds");
-    EXPECT_EQ(marked_in(tree).size(), 3U);
+    EXPECT_EQ(tap_set_marks(tree).size(), 3U);
 }
 
 TEST_F(TapSetTreeTest, TheSpeedIsTheRatioItWasGivenAndFollowsAChange)
 {
     taps = builder().tap().speed(0.75).level(0.4).tap().speed(2.0).backward().tap().lag(0.01).start();
     const auto tree = Forma::taps_tree(taps.watch());
-    EXPECT_EQ(text_of(tree.trees[0], "speed"), "0.75");
-    EXPECT_EQ(text_of(tree.trees[0], "level"), "0.4");
-    EXPECT_EQ(text_of(tree.trees[1], "speed"), "-2");
-    EXPECT_EQ(text_of(tree.trees[2], "speed"), "by its lag");
+    EXPECT_EQ(tap_set_text(tree.trees[0], "speed"), "0.75");
+    EXPECT_EQ(tap_set_text(tree.trees[0], "level"), "0.4");
+    EXPECT_EQ(tap_set_text(tree.trees[1], "speed"), "-2");
+    EXPECT_EQ(tap_set_text(tree.trees[2], "speed"), "by its lag");
 
     taps.speed(0, -1.5);
     taps.level(0, 0.1);
-    EXPECT_EQ(text_of(tree.trees[0], "speed"), "-1.5");
-    EXPECT_EQ(text_of(tree.trees[0], "level"), "0.1");
+    EXPECT_EQ(tap_set_text(tree.trees[0], "speed"), "-1.5");
+    EXPECT_EQ(tap_set_text(tree.trees[0], "level"), "0.1");
 }
 
 TEST_F(TapSetTreeTest, StoppedBeforeItEnteredATapIsSilentAndDoesNotWait)
@@ -133,10 +133,10 @@ TEST_F(TapSetTreeTest, StoppedBeforeItEnteredATapIsSilentAndDoesNotWait)
     const auto copy = taps;
     const auto tree = Forma::taps_tree(copy.watch());
     tick(1);
-    EXPECT_EQ(text_of(tree.trees[0], "now"), "waits to enter");
+    EXPECT_EQ(tap_set_text(tree.trees[0], "now"), "waits to enter");
     taps.stop();
-    EXPECT_EQ(text_of(tree.trees[0], "now"), "is silent");
-    EXPECT_EQ(text_of(Forma::taps_tree(taps.watch()).trees[0], "now"), "is silent");
+    EXPECT_EQ(tap_set_text(tree.trees[0], "now"), "is silent");
+    EXPECT_EQ(tap_set_text(Forma::taps_tree(taps.watch()).trees[0], "now"), "is silent");
 }
 
 TEST_F(TapSetTreeTest, WatchingDoesNotKeepTheTapsAndAnEmptySetHasNothing)
@@ -151,7 +151,7 @@ TEST_F(TapSetTreeTest, WatchingDoesNotKeepTheTapsAndAnEmptySetHasNothing)
     set = {};
     scheduler->terminate_all_tasks();
     EXPECT_TRUE(sampler.expired());
-    EXPECT_EQ(text_of(tree.trees[0], "now"), "");
+    EXPECT_EQ(tap_set_text(tree.trees[0], "now"), "");
 }
 
 }

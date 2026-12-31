@@ -47,7 +47,7 @@ namespace {
         return found == tree.values.end() ? nullptr : &*found;
     }
 
-    const AccessorTree* below(const AccessorTree& tree, std::string_view name)
+    const AccessorTree* network_below(const AccessorTree& tree, std::string_view name)
     {
         const auto found = std::ranges::find(tree.trees, name, &AccessorTree::name);
         return found == tree.trees.end() ? nullptr : &*found;
@@ -112,15 +112,15 @@ TEST(NetworkTreeTest, SlotsAreJoinedByTheirOperatorsUpToTheOutputs)
     network->process_batch(16);
     EXPECT_EQ(value(tree, "last block")->as<std::vector<double>>()->read()->size(), 16U);
     EXPECT_NE(value(tree, "last block")->facets.get<Forma::Live>(), nullptr);
-    ASSERT_NE(below(tree, "RelationSlot"), nullptr);
-    EXPECT_EQ(below(tree, "RelationSlot")->trees.front().name, "low");
-    EXPECT_NE(value(below(tree, "RelationSlot")->trees.front(), "level"), nullptr);
-    EXPECT_EQ(value(below(tree, "RelationSlot")->trees.front(), "block"), nullptr) << "it is written as it sounds";
-    ASSERT_NE(below(tree, "nodes"), nullptr);
-    EXPECT_EQ(below(tree, "nodes")->trees.front().name, "Sine");
-    const auto& operators = below(tree, "operators")->trees;
+    ASSERT_NE(network_below(tree, "RelationSlot"), nullptr);
+    EXPECT_EQ(network_below(tree, "RelationSlot")->trees.front().name, "low");
+    EXPECT_NE(value(network_below(tree, "RelationSlot")->trees.front(), "level"), nullptr);
+    EXPECT_EQ(value(network_below(tree, "RelationSlot")->trees.front(), "block"), nullptr) << "it is written as it sounds";
+    ASSERT_NE(network_below(tree, "nodes"), nullptr);
+    EXPECT_EQ(network_below(tree, "nodes")->trees.front().name, "Sine");
+    const auto& operators = network_below(tree, "operators")->trees;
     ASSERT_EQ(operators.size(), 3U);
-    const auto* weights = below(operators[2], "Weights");
+    const auto* weights = network_below(operators[2], "Weights");
     ASSERT_NE(weights, nullptr);
     EXPECT_EQ(weights->trees[1].name, "high");
     combine->weight(1, 0) = 0.75;
@@ -137,7 +137,7 @@ TEST(NetworkTreeTest, AMeshHasItsPartsUnderTheirParentsAndNoPlotOfThem)
     const auto tree = Forma::network_tree(network);
     EXPECT_EQ(value(tree, "across its elements"), nullptr);
     EXPECT_EQ(value(tree, "last block"), nullptr);
-    EXPECT_EQ(value(below(tree, "MeshSlot")->trees.back(), "parent_index")->text(), "0");
+    EXPECT_EQ(value(network_below(tree, "MeshSlot")->trees.back(), "parent_index")->text(), "0");
 }
 
 TEST(NetworkTreeTest, ADuctNamesItsEndsAndShowsThePressureAlongIt)
@@ -149,10 +149,10 @@ TEST(NetworkTreeTest, ADuctNamesItsEndsAndShowsThePressureAlongIt)
     network->process_batch(64);
     const auto tree = Forma::network_tree(network);
     EXPECT_EQ(value(tree, "across its elements")->as<std::vector<double>>()->read()->size(), network->pressure_field().size());
-    ASSERT_NE(below(tree, "DuctControls"), nullptr);
-    EXPECT_EQ(value(*below(tree, "DuctControls"), "length")->text(), "0.5");
-    ASSERT_NE(below(*below(tree, "operators"), "0: Reed"), nullptr);
-    EXPECT_NE(below(*below(*below(tree, "operators"), "0: Reed"), "ReedControls"), nullptr);
+    ASSERT_NE(network_below(tree, "DuctControls"), nullptr);
+    EXPECT_EQ(value(*network_below(tree, "DuctControls"), "length")->text(), "0.5");
+    ASSERT_NE(network_below(*network_below(tree, "operators"), "0: Reed"), nullptr);
+    EXPECT_NE(network_below(*network_below(*network_below(tree, "operators"), "0: Reed"), "ReedControls"), nullptr);
 }
 
 TEST(NetworkTreeTest, ControlsShowTheirValueAsItChangesAndTheNetworkIsNotKept)
@@ -162,7 +162,7 @@ TEST(NetworkTreeTest, ControlsShowTheirValueAsItChangesAndTheNetworkIsNotKept)
     const auto damping = network->add<ModalDampingOperator>();
     const auto tree = Forma::network_tree(network);
 
-    const auto* controls = below(tree, "ModalControls");
+    const auto* controls = network_below(tree, "ModalControls");
     ASSERT_NE(controls, nullptr);
     EXPECT_TRUE(std::ranges::none_of(controls->values, &Accessor::writable));
     EXPECT_EQ(value(*controls, "scale")->text(), "1");
@@ -177,7 +177,7 @@ TEST(NetworkTreeTest, ControlsShowTheirValueAsItChangesAndTheNetworkIsNotKept)
     tree.refresh();
     EXPECT_EQ(value(*controls, "scale")->text(), "0.25");
     EXPECT_EQ(value(*controls, "amplitude")->text(), "0.5") << "one that was empty when the tree was made";
-    const auto* of_damping = below(below(tree, "operators")->trees.front(), "ModalDampingControls");
+    const auto* of_damping = network_below(network_below(tree, "operators")->trees.front(), "ModalDampingControls");
     ASSERT_NE(of_damping, nullptr);
     EXPECT_EQ(value(*of_damping, "quiet_seconds")->text(), "2.5");
 
@@ -213,7 +213,7 @@ TEST(NetworkTreeTest, AnythingJoinedLaterMakesItStale)
     EXPECT_TRUE(changed());
     network->get_operator_chain()->clear();
     EXPECT_TRUE(changed());
-    EXPECT_EQ(below(tree, "operators"), nullptr);
+    EXPECT_EQ(network_below(tree, "operators"), nullptr);
 }
 
 TEST(NetworkTreeTest, AReplacedMainOperatorIsLeftAloneAndItsVerticesAreGone)
@@ -226,15 +226,15 @@ TEST(NetworkTreeTest, AReplacedMainOperatorIsLeftAloneAndItsVerticesAreGone)
     EXPECT_EQ(wires(Forma::network_diagram(network)), (Wires { "Field --> ParticleNetwork", "Physics --> Field" }));
 
     const auto tree = Forma::network_tree(network);
-    const auto& physics = below(tree, "operators")->trees.front();
+    const auto& physics = network_below(tree, "operators")->trees.front();
     EXPECT_EQ(physics.name, "0: Physics");
-    ASSERT_NE(below(physics, "PhysicsControls"), nullptr);
-    EXPECT_NE(value(*below(physics, "PhysicsControls"), "drag")->text(), "not set");
-    EXPECT_EQ(below(physics, Reflect::short_type_name<Kakshya::Vertex>())->trees.size(), 6U);
+    ASSERT_NE(network_below(physics, "PhysicsControls"), nullptr);
+    EXPECT_NE(value(*network_below(physics, "PhysicsControls"), "drag")->text(), "not set");
+    EXPECT_EQ(network_below(physics, Reflect::short_type_name<Kakshya::Vertex>())->trees.size(), 6U);
 
     network->create_operator<FieldOperator>();
     EXPECT_TRUE(tree.stale());
-    EXPECT_EQ(value(*below(physics, "PhysicsControls"), "drag")->text(), "not set") << "it is not read once it is gone";
+    EXPECT_EQ(value(*network_below(physics, "PhysicsControls"), "drag")->text(), "not set") << "it is not read once it is gone";
 }
 
 TEST(NetworkTreeTest, ThePathsOfAnOperatorAreNodesAndOneAddedMakesItStale)
@@ -244,9 +244,9 @@ TEST(NetworkTreeTest, ThePathsOfAnOperatorAreNodesAndOneAddedMakesItStale)
     const std::vector<Nodes::LineVertex> points(4);
     path->initialize(points);
     const auto tree = Forma::network_tree(network);
-    const auto& first = below(tree, "operators")->trees.front();
-    ASSERT_NE(below(first, "PathGeneratorNode"), nullptr);
-    EXPECT_EQ(value(*below(first, "PathGeneratorNode"), "control points")->text(), "4");
+    const auto& first = network_below(tree, "operators")->trees.front();
+    ASSERT_NE(network_below(first, "PathGeneratorNode"), nullptr);
+    EXPECT_EQ(value(*network_below(first, "PathGeneratorNode"), "control points")->text(), "4");
     EXPECT_FALSE(tree.stale());
     path->add_path(points, Kinesis::InterpolationMode::CATMULL_ROM);
     EXPECT_TRUE(tree.stale());
@@ -263,11 +263,11 @@ TEST(NetworkTreeTest, AWalkHasItsStepsAsWeightsAndAsWires)
     EXPECT_EQ(wires(Forma::element_diagram(network)),
         (Wires { "here -Walk-> there", "there -Walk 0.25-> here", "there -Walk 0.75-> there" }));
     const auto tree = Forma::network_tree(network);
-    const auto& walk = below(tree, "operators")->trees.front();
-    ASSERT_NE(below(walk, "Weights"), nullptr);
-    EXPECT_EQ(value(below(walk, "Weights")->trees.back(), "0")->text(), "0.25");
-    ASSERT_NE(below(walk, "WalkControls"), nullptr);
-    EXPECT_EQ(value(*below(walk, "WalkControls"), "current")->text(), "0");
+    const auto& walk = network_below(tree, "operators")->trees.front();
+    ASSERT_NE(network_below(walk, "Weights"), nullptr);
+    EXPECT_EQ(value(network_below(walk, "Weights")->trees.back(), "0")->text(), "0.25");
+    ASSERT_NE(network_below(walk, "WalkControls"), nullptr);
+    EXPECT_EQ(value(*network_below(walk, "WalkControls"), "current")->text(), "0");
 }
 
 TEST(NetworkTreeTest, ATopologyIsANodeWithItsPointsAndConnections)
@@ -275,9 +275,9 @@ TEST(NetworkTreeTest, ATopologyIsANodeWithItsPointsAndConnections)
     const auto network = std::make_shared<PointCloudNetwork>(5, glm::vec3(-1.F), glm::vec3(1.F));
     network->create_operator<TopologyOperator>();
     const auto tree = Forma::network_tree(network);
-    const auto& topology = below(tree, "operators")->trees.front();
-    ASSERT_NE(below(topology, "TopologyGeneratorNode"), nullptr);
-    EXPECT_EQ(value(*below(topology, "TopologyGeneratorNode"), "points")->text(), "5");
+    const auto& topology = network_below(tree, "operators")->trees.front();
+    ASSERT_NE(network_below(topology, "TopologyGeneratorNode"), nullptr);
+    EXPECT_EQ(value(*network_below(topology, "TopologyGeneratorNode"), "points")->text(), "5");
 }
 
 TEST(NodeGraphTreeTest, EverythingIsJoinedUpToItsChannelsAndWhatIsSharedIsOneBox)
@@ -315,18 +315,18 @@ TEST(NodeGraphTreeTest, NodesAndNetworksAreListedByTokenAndFollowed)
     tree = tree.remake();
     EXPECT_FALSE(tree.stale());
 
-    const auto* audio = below(tree, "AUDIO_RATE");
+    const auto* audio = network_below(tree, "AUDIO_RATE");
     ASSERT_NE(audio, nullptr);
     EXPECT_EQ(value(*audio, "nodes")->text(), "2");
-    const auto& nodes = below(*audio, "nodes")->trees;
+    const auto& nodes = network_below(*audio, "nodes")->trees;
     ASSERT_EQ(nodes.size(), 2U);
     EXPECT_EQ(nodes[0].name, "Sine");
     EXPECT_EQ(nodes[1].name, "Sine (2)");
     EXPECT_EQ(value(nodes[0], "channels")->text(), "0, 1");
     ASSERT_EQ(nodes[0].actions.size(), 1U);
     EXPECT_TRUE(nodes[0].actions.front().ready());
-    ASSERT_NE(below(tree, "VISUAL_RATE"), nullptr);
-    EXPECT_NE(below(*below(tree, "VISUAL_RATE"), "networks"), nullptr);
+    ASSERT_NE(network_below(tree, "VISUAL_RATE"), nullptr);
+    EXPECT_NE(network_below(*network_below(tree, "VISUAL_RATE"), "networks"), nullptr);
 
     const std::weak_ptr<Nodes::NodeGraphManager> gone = graph;
     graph.reset();
@@ -426,7 +426,7 @@ MAYAFLUX_TEST_WITH(TEST_F, FormaNetworkInspectTest, NothingOfANetworksControlsIs
     const auto network = std::make_shared<ModalNetwork>(3, 220.0);
     const auto view = Forma::present(Forma::network_tree(network), *surface, Forma::node_inspect_options());
     frames.tick(2);
-    const auto* controls = below(view->tree(), "ModalControls");
+    const auto* controls = network_below(view->tree(), "ModalControls");
     ASSERT_NE(controls, nullptr);
     for (const auto& one : controls->values) {
         EXPECT_FALSE(one.writable()) << one.name;

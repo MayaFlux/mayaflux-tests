@@ -26,7 +26,7 @@ namespace {
 
     using Names = std::vector<std::string>;
 
-    std::string text_of(const AccessorTree& tree, std::string_view name)
+    std::string course_text(const AccessorTree& tree, std::string_view name)
     {
         const auto found = std::ranges::find(tree.values, name, &Accessor::name);
         return found == tree.values.end() ? "(absent)" : found->text();
@@ -62,7 +62,7 @@ namespace {
         };
     }
 
-    Names marked_in(const Forma::Diagram& diagram)
+    Names course_marks(const Forma::Diagram& diagram)
     {
         Names out;
         for (const auto& box : diagram.boxes) {
@@ -79,25 +79,25 @@ TEST(CourseTreeTest, SaysWhatItDoesWhicheverWayItIsMadeToGoBackwards)
     const auto forth = course_over(1.0, CourseEdge::PingPong);
     const auto tree = Forma::course_tree(forth);
     step(*forth, 3);
-    EXPECT_EQ(text_of(tree, "now"), "runs");
+    EXPECT_EQ(course_text(tree, "now"), "runs");
     step(*forth, 8);
-    EXPECT_EQ(text_of(tree, "now"), "runs backwards") << "the way back of a ping-pong";
+    EXPECT_EQ(course_text(tree, "now"), "runs backwards") << "the way back of a ping-pong";
 
     const auto back = course_over(1.0, CourseEdge::Loop, -1.0);
     step(*back, 3);
-    EXPECT_EQ(text_of(Forma::course_tree(back), "now"), "runs backwards");
+    EXPECT_EQ(course_text(Forma::course_tree(back), "now"), "runs backwards");
     back->speed(0.0);
-    EXPECT_EQ(text_of(Forma::course_tree(back), "now"), "held");
+    EXPECT_EQ(course_text(Forma::course_tree(back), "now"), "held");
 
     const auto once = course_over(1.0, CourseEdge::Once);
     const auto of_once = Forma::course_tree(once);
     once->pause();
     step(*once, 1);
-    EXPECT_EQ(text_of(of_once, "now"), "paused");
+    EXPECT_EQ(course_text(of_once, "now"), "paused");
     once->start();
     step(*once, 12);
-    EXPECT_EQ(text_of(of_once, "now"), "finished");
-    EXPECT_EQ(text_of(of_once, "time"), "1.000 s, from 0 to 1");
+    EXPECT_EQ(course_text(of_once, "now"), "finished");
+    EXPECT_EQ(course_text(of_once, "time"), "1.000 s, from 0 to 1");
 }
 
 TEST(CourseTreeTest, TheTraceHasTheTimesSeenAndNoneTwiceWhileItStands)
@@ -139,19 +139,19 @@ TEST(CourseTreeTest, AMarkerOrALeaderMakesItStaleAndIsThereAfterwards)
     const auto course = course_over(4.0, CourseEdge::Loop);
     const auto tree = Forma::course_tree(course);
     EXPECT_FALSE(tree.stale());
-    EXPECT_EQ(text_of(tree, "follows"), "(absent)");
+    EXPECT_EQ(course_text(tree, "follows"), "(absent)");
 
     const auto id = course->add_marker("half", 2.0);
     EXPECT_TRUE(tree.stale());
     const auto marked = tree.remake();
     ASSERT_EQ(marked.trees.front().name, "markers");
-    EXPECT_EQ(text_of(marked.trees.front(), "half"), "2 s");
+    EXPECT_EQ(course_text(marked.trees.front(), "half"), "2 s");
     course->remove_marker(*id);
     EXPECT_TRUE(marked.stale());
 
     course->follow(leader, -0.5);
     const auto following = marked.remake();
-    EXPECT_EQ(text_of(following, "follows"), "Course -0.5 s");
+    EXPECT_EQ(course_text(following, "follows"), "Course -0.5 s");
     course->unfollow();
     EXPECT_TRUE(following.stale());
 }
@@ -169,7 +169,7 @@ TEST(CourseTreeTest, ItIsNotKeptAliveAndReadsNothingOnceGone)
     for (const auto& value : tree.values)
         EXPECT_EQ(value.text(), "") << value.name;
     EXPECT_FALSE(tree.stale());
-    EXPECT_TRUE(marked_in(diagram).empty());
+    EXPECT_TRUE(course_marks(diagram).empty());
     EXPECT_TRUE(diagram.boxes.front().values().empty());
     EXPECT_TRUE(Forma::course_tree(nullptr).values.empty());
 }
@@ -234,9 +234,9 @@ TEST(ReflowTreeTest, OnlyWhatMovesAndCountsIsMarked)
         step(*course, 1);
 
     const auto diagram = Forma::reflow_diagram(ReflowState { .courses = { paused, runs, silent } });
-    EXPECT_EQ(marked_in(diagram), Names { "Course (2)" });
+    EXPECT_EQ(course_marks(diagram), Names { "Course (2)" });
     silent->weight(0.5);
-    EXPECT_EQ(marked_in(diagram), (Names { "Course (2)", "Course (3)" }));
+    EXPECT_EQ(course_marks(diagram), (Names { "Course (2)", "Course (3)" }));
 }
 
 TEST(ReflowTreeTest, CountsFollowAndACourseAddedMakesItStale)
@@ -246,9 +246,9 @@ TEST(ReflowTreeTest, CountsFollowAndACourseAddedMakesItStale)
     const auto tree = Forma::reflow_tree(reading(reflow));
     for (int i = 0; i < 10; ++i)
         reflow->advance();
-    EXPECT_EQ(text_of(tree, "cycle"), "10");
-    EXPECT_EQ(text_of(tree, "writes"), std::to_string(reflow->writes()));
-    EXPECT_EQ(text_of(tree, "skips"), std::to_string(reflow->skips()));
+    EXPECT_EQ(course_text(tree, "cycle"), "10");
+    EXPECT_EQ(course_text(tree, "writes"), std::to_string(reflow->writes()));
+    EXPECT_EQ(course_text(tree, "skips"), std::to_string(reflow->skips()));
     EXPECT_FALSE(tree.stale());
 
     const auto added = reflow->add_course({ .in = 0.0, .out = 0.5 });
@@ -268,7 +268,7 @@ TEST(ReflowTreeTest, CountsFollowAndACourseAddedMakesItStale)
     const std::weak_ptr<Kriya::Reflow<int>> weak = reflow;
     reflow.reset();
     EXPECT_TRUE(weak.expired());
-    EXPECT_EQ(text_of(tree, "cycle"), "");
+    EXPECT_EQ(course_text(tree, "cycle"), "");
     EXPECT_FALSE(tree.stale());
     EXPECT_TRUE(tree.remake().values.empty());
 }
@@ -283,7 +283,7 @@ TEST(ReflowTreeTest, AStartedReflowIsListedByItsTaskAndLeavesWithIt)
     const auto tree = Forma::tasks_tree(frames.scheduler);
     ASSERT_EQ(tree.trees.size(), 1U);
     EXPECT_EQ(tree.trees.front().name, "Reflow of int");
-    EXPECT_EQ(text_of(tree.trees.front(), "cycle"), std::to_string(reflow->cycle()));
+    EXPECT_EQ(course_text(tree.trees.front(), "cycle"), std::to_string(reflow->cycle()));
     EXPECT_GT(reflow->cycle(), 0U);
 
     reflow->stop();

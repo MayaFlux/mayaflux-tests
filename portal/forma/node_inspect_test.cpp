@@ -28,7 +28,7 @@ namespace {
         return found->as<std::vector<double>>()->read().value_or(std::vector<double> {});
     }
 
-    std::string text_of(const AccessorTree& tree, std::string_view name)
+    std::string node_text(const AccessorTree& tree, std::string_view name)
     {
         return std::ranges::find(tree.values, name, &Accessor::name)->text();
     }
@@ -128,14 +128,14 @@ TEST(NodeTreeTest, EachModulatorHasATreeNamedByItsRoleAndTheNodeIsNotKept)
     EXPECT_EQ(tree.trees[0].name, "freq: Sine");
     EXPECT_EQ(tree.trees[1].name, "amp: Sine");
     ASSERT_EQ(tree.trees[0].trees.size(), 1U);
-    EXPECT_EQ(text_of(tree, "modulators"), "2");
-    EXPECT_EQ(text_of(tree, "channels"), "none");
+    EXPECT_EQ(node_text(tree, "modulators"), "2");
+    EXPECT_EQ(node_text(tree, "channels"), "none");
     EXPECT_TRUE(std::ranges::none_of(tree.values, &Accessor::writable));
 
     node->register_channel_usage(1);
     node->register_channel_usage(3);
-    EXPECT_EQ(text_of(tree, "channels"), "1 3");
-    EXPECT_EQ(text_of(tree.trees[0].trees[0], "channels"), "1 3") << "a modulator is on the channels of what it modulates";
+    EXPECT_EQ(node_text(tree, "channels"), "1 3");
+    EXPECT_EQ(node_text(tree.trees[0].trees[0], "channels"), "1 3") << "a modulator is on the channels of what it modulates";
     (void)node->process_sample();
     EXPECT_EQ(samples_of(tree), std::vector { node->get_last_output() });
     EXPECT_EQ(samples_of(tree.trees[1]).size(), 1U) << "used twice, it runs and is recorded once";
@@ -144,7 +144,7 @@ TEST(NodeTreeTest, EachModulatorHasATreeNamedByItsRoleAndTheNodeIsNotKept)
     node.reset();
     EXPECT_TRUE(gone.expired());
     EXPECT_TRUE(samples_of(tree).empty());
-    EXPECT_EQ(text_of(tree, "value"), "");
+    EXPECT_EQ(node_text(tree, "value"), "");
     EXPECT_FALSE(tree.stale());
     EXPECT_TRUE(Forma::node_tree(nullptr).values.empty());
 }
@@ -190,18 +190,18 @@ TEST(NodeTreeTest, AGraphicsNodeShowsWhatItHoldsAndIsNeitherRunNorTakenForUpload
     EXPECT_FALSE(names(tree).contains("output"));
     EXPECT_FALSE(names(tree).contains("value"));
     EXPECT_FALSE(names(tree).contains("size"));
-    EXPECT_EQ(text_of(tree, "vertices"), "0") << "looking does not compute the frame";
+    EXPECT_EQ(node_text(tree, "vertices"), "0") << "looking does not compute the frame";
     points->compute_frame();
-    EXPECT_EQ(text_of(tree, "vertices"), "3");
-    EXPECT_EQ(text_of(tree, "topology"), "POINT_LIST");
-    EXPECT_EQ(text_of(tree, "vertex bytes"), "72");
-    EXPECT_NE(text_of(tree, "vertex holds").find("position"), std::string::npos);
-    EXPECT_EQ(text_of(tree, "waits for upload"), "true");
+    EXPECT_EQ(node_text(tree, "vertices"), "3");
+    EXPECT_EQ(node_text(tree, "topology"), "POINT_LIST");
+    EXPECT_EQ(node_text(tree, "vertex bytes"), "72");
+    EXPECT_NE(node_text(tree, "vertex holds").find("position"), std::string::npos);
+    EXPECT_EQ(node_text(tree, "waits for upload"), "true");
     EXPECT_TRUE(points->needs_gpu_update()) << "what uploads it still has to";
     points->clear_gpu_update_flag();
-    EXPECT_EQ(text_of(tree, "waits for upload"), "false");
+    EXPECT_EQ(node_text(tree, "waits for upload"), "false");
     points.reset();
-    EXPECT_EQ(text_of(tree, "vertices"), "");
+    EXPECT_EQ(node_text(tree, "vertices"), "");
 
     int drawn = 0;
     const auto texture = std::make_shared<ProceduralTextureNode>(8, 4, [&drawn](uint32_t, uint32_t, uint32_t, uint32_t) {
@@ -209,8 +209,8 @@ TEST(NodeTreeTest, AGraphicsNodeShowsWhatItHoldsAndIsNeitherRunNorTakenForUpload
         return glm::vec4(1.F);
     });
     const auto picture = Forma::node_tree(texture);
-    EXPECT_EQ(text_of(picture, "size"), "8 x 4");
-    EXPECT_EQ(text_of(picture, "pixel bytes"), "512");
+    EXPECT_EQ(node_text(picture, "size"), "8 x 4");
+    EXPECT_EQ(node_text(picture, "pixel bytes"), "512");
     EXPECT_FALSE(names(picture).contains("vertices"));
     EXPECT_EQ(drawn, 0);
 
@@ -218,16 +218,16 @@ TEST(NodeTreeTest, AGraphicsNodeShowsWhatItHoldsAndIsNeitherRunNorTakenForUpload
     mesh->set_mesh(std::vector<Nodes::MeshVertex>(4), std::vector<uint32_t> { 0, 1, 2, 0, 2, 3 });
     mesh->compute_frame();
     const auto of_mesh = Forma::node_tree(mesh);
-    EXPECT_EQ(text_of(of_mesh, "vertices"), "4");
-    EXPECT_EQ(text_of(of_mesh, "indices"), "6");
-    EXPECT_EQ(text_of(of_mesh, "faces"), "2");
-    EXPECT_EQ(text_of(of_mesh, "topology"), "TRIANGLE_LIST");
+    EXPECT_EQ(node_text(of_mesh, "vertices"), "4");
+    EXPECT_EQ(node_text(of_mesh, "indices"), "6");
+    EXPECT_EQ(node_text(of_mesh, "faces"), "2");
+    EXPECT_EQ(node_text(of_mesh, "topology"), "TRIANGLE_LIST");
 
     const auto lines = std::make_shared<TopologyGeneratorNode>();
     lines->set_points({ {}, { .position = { 1.F, 0.F, 0.F } }, { .position = { 1.F, 1.F, 0.F } } });
     const auto of_lines = Forma::node_tree(lines);
-    EXPECT_EQ(text_of(of_lines, "points"), "3");
-    EXPECT_EQ(text_of(of_lines, "connections"), std::to_string(lines->get_connection_count()));
+    EXPECT_EQ(node_text(of_lines, "points"), "3");
+    EXPECT_EQ(node_text(of_lines, "connections"), std::to_string(lines->get_connection_count()));
 }
 
 TEST(NodeTreeTest, GeometryHasItsVerticesAndLetsGoOfTheNode)
@@ -238,9 +238,9 @@ TEST(NodeTreeTest, GeometryHasItsVerticesAndLetsGoOfTheNode)
     const auto tree = Forma::node_tree(points);
     const auto& data = tree.trees.front();
     EXPECT_EQ(data.trees.size(), 6U);
-    EXPECT_EQ(text_of(data.trees.front(), "size"), std::format("{:.3g}", Nodes::PointVertex {}.size));
+    EXPECT_EQ(node_text(data.trees.front(), "size"), std::format("{:.3g}", Nodes::PointVertex {}.size));
     points.reset();
-    EXPECT_EQ(text_of(data.trees.front(), "size"), "");
+    EXPECT_EQ(node_text(data.trees.front(), "size"), "");
 }
 
 class FormaNodeInspectTest : public FormaRigTest {

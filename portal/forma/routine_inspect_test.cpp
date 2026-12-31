@@ -18,13 +18,13 @@ namespace {
     using Token = Vruta::ProcessingToken;
     using Names = std::vector<std::string>;
 
-    std::string text_of(const AccessorTree& tree, std::string_view name)
+    std::string routine_text(const AccessorTree& tree, std::string_view name)
     {
         const auto found = std::ranges::find(tree.values, name, &Accessor::name);
         return found == tree.values.end() ? "(absent)" : found->text();
     }
 
-    Names names_of(const Forma::Diagram& diagram)
+    Names routine_names(const Forma::Diagram& diagram)
     {
         Names out;
         for (const auto& box : diagram.boxes)
@@ -33,7 +33,7 @@ namespace {
     }
 
     /** The boxes that say they are marked now. */
-    std::vector<size_t> marked_in(const Forma::Diagram& diagram)
+    std::vector<size_t> routine_marks(const Forma::Diagram& diagram)
     {
         std::vector<size_t> out;
         for (size_t i = 0; i < diagram.boxes.size(); ++i) {
@@ -43,7 +43,7 @@ namespace {
         return out;
     }
 
-    std::vector<std::pair<size_t, size_t>> joins_of(const Forma::Diagram& diagram)
+    std::vector<std::pair<size_t, size_t>> routine_joins(const Forma::Diagram& diagram)
     {
         std::vector<std::pair<size_t, size_t>> out;
         for (const auto& wire : diagram.wires)
@@ -68,21 +68,21 @@ TEST_F(RoutineTreeTest, AChainIsItsStepsWithTheOneItIsAtMarked)
     chain.then([] { }, 0.01).when([&open] { return open; }, [] { }).then([] { }).then([] { }, 0.5).start();
 
     const auto diagram = Forma::routine_diagram(chain.routine());
-    EXPECT_EQ(names_of(diagram), (Names { "0.01 s", "waits", "at once", "0.5 s" }));
-    EXPECT_EQ(joins_of(diagram), (std::vector<std::pair<size_t, size_t>> { { 0, 1 }, { 1, 2 }, { 2, 3 } }));
+    EXPECT_EQ(routine_names(diagram), (Names { "0.01 s", "waits", "at once", "0.5 s" }));
+    EXPECT_EQ(routine_joins(diagram), (std::vector<std::pair<size_t, size_t>> { { 0, 1 }, { 1, 2 }, { 2, 3 } }));
     EXPECT_FALSE(diagram.down);
 
     run_seconds(0.001);
-    EXPECT_EQ(marked_in(diagram), std::vector<size_t> { 0 });
+    EXPECT_EQ(routine_marks(diagram), std::vector<size_t> { 0 });
     run_seconds(0.02);
-    EXPECT_EQ(marked_in(diagram), std::vector<size_t> { 1 });
+    EXPECT_EQ(routine_marks(diagram), std::vector<size_t> { 1 });
     open = true;
     run_seconds(0.01);
-    EXPECT_EQ(marked_in(diagram), std::vector<size_t> { 3 });
+    EXPECT_EQ(routine_marks(diagram), std::vector<size_t> { 3 });
 
     chain.cancel();
-    EXPECT_TRUE(marked_in(diagram).empty());
-    EXPECT_EQ(text_of(Forma::routine_tree(chain.routine()), "step"), "ended");
+    EXPECT_TRUE(routine_marks(diagram).empty());
+    EXPECT_EQ(routine_text(Forma::routine_tree(chain.routine()), "step"), "ended");
 }
 
 TEST_F(RoutineTreeTest, LanesLeaveTheirStepAndMeetWhereTheChainWaitsForThem)
@@ -96,19 +96,19 @@ TEST_F(RoutineTreeTest, LanesLeaveTheirStepAndMeetWhereTheChainWaitsForThem)
     run_seconds(0.15);
 
     const auto diagram = Forma::routine_diagram(chain.routine());
-    EXPECT_EQ(names_of(diagram), (Names { "at once", "0.1 s", "0.2 s", "0.3 s", "waits", "1 s" }));
-    EXPECT_EQ(joins_of(diagram), (std::vector<std::pair<size_t, size_t>> { { 0, 1 }, { 0, 3 }, { 1, 2 }, { 2, 4 }, { 3, 4 }, { 4, 5 } }));
-    EXPECT_EQ(marked_in(diagram), (std::vector<size_t> { 2, 3, 4 })) << "both lanes, and the wait for them";
+    EXPECT_EQ(routine_names(diagram), (Names { "at once", "0.1 s", "0.2 s", "0.3 s", "waits", "1 s" }));
+    EXPECT_EQ(routine_joins(diagram), (std::vector<std::pair<size_t, size_t>> { { 0, 1 }, { 0, 3 }, { 1, 2 }, { 2, 4 }, { 3, 4 }, { 4, 5 } }));
+    EXPECT_EQ(routine_marks(diagram), (std::vector<size_t> { 2, 3, 4 })) << "both lanes, and the wait for them";
 }
 
 TEST_F(RoutineTreeTest, LanesAreThereFromTheirFirstStartOn)
 {
     Kriya::EventChain chain(scheduler);
     chain.then([] { }, 0.05).parallel({ [](Kriya::EventChain& lane) { lane.then([] { }, 0.1); } }).start();
-    EXPECT_EQ(names_of(Forma::routine_diagram(chain.routine())), (Names { "0.05 s", "at once", "waits" }));
+    EXPECT_EQ(routine_names(Forma::routine_diagram(chain.routine())), (Names { "0.05 s", "at once", "waits" }));
 
     run_seconds(0.1);
-    EXPECT_EQ(names_of(Forma::routine_diagram(chain.routine())), (Names { "0.05 s", "at once", "0.1 s", "waits" }));
+    EXPECT_EQ(routine_names(Forma::routine_diagram(chain.routine())), (Names { "0.05 s", "at once", "0.1 s", "waits" }));
 }
 
 TEST_F(RoutineTreeTest, TheLanesOfAForkDoNotComeBack)
@@ -118,8 +118,8 @@ TEST_F(RoutineTreeTest, TheLanesOfAForkDoNotComeBack)
     run_seconds(0.1);
 
     const auto diagram = Forma::routine_diagram(chain.routine());
-    EXPECT_EQ(names_of(diagram), (Names { "at once", "0.5 s", "1 s" }));
-    EXPECT_EQ(joins_of(diagram), (std::vector<std::pair<size_t, size_t>> { { 0, 1 }, { 0, 2 } }));
+    EXPECT_EQ(routine_names(diagram), (Names { "at once", "0.5 s", "1 s" }));
+    EXPECT_EQ(routine_joins(diagram), (std::vector<std::pair<size_t, size_t>> { { 0, 1 }, { 0, 2 } }));
 }
 
 TEST_F(RoutineTreeTest, AChainOfVeryManyStepsIsCutAndGoesDown)
@@ -135,7 +135,7 @@ TEST_F(RoutineTreeTest, APatternHasItsGapsWithTheOneItWaitsMarkedAndTheValuesSee
 {
     const auto routine = Kriya::pattern([](uint64_t index) { return static_cast<int>(index) * 10; }, [](int) { },
         std::vector<double> { 0.25, 0.25, 0.5 });
-    EXPECT_TRUE(marked_in(Forma::routine_diagram(routine)).empty()) << "it has not begun";
+    EXPECT_TRUE(routine_marks(Forma::routine_diagram(routine)).empty()) << "it has not begun";
     scheduler->add_task(routine);
     run_seconds(0.1);
 
@@ -146,11 +146,11 @@ TEST_F(RoutineTreeTest, APatternHasItsGapsWithTheOneItWaitsMarkedAndTheValuesSee
     run_seconds(0.5);
 
     const auto diagram = Forma::routine_diagram(routine);
-    EXPECT_EQ(names_of(diagram), (Names { "0.25 s", "0.25 s", "0.5 s" }));
-    EXPECT_EQ(marked_in(diagram), std::vector<size_t> { 2 });
-    EXPECT_EQ(text_of(tree, "step"), "3");
-    EXPECT_EQ(text_of(tree, "value"), "20");
-    EXPECT_EQ(text_of(tree, "wait"), "0.5 s");
+    EXPECT_EQ(routine_names(diagram), (Names { "0.25 s", "0.25 s", "0.5 s" }));
+    EXPECT_EQ(routine_marks(diagram), std::vector<size_t> { 2 });
+    EXPECT_EQ(routine_text(tree, "step"), "3");
+    EXPECT_EQ(routine_text(tree, "value"), "20");
+    EXPECT_EQ(routine_text(tree, "wait"), "0.5 s");
     EXPECT_EQ(trace->numbers(), (std::vector<std::vector<double>> { { 0.0, 20.0 } })) << "only what was looked at";
 }
 
@@ -162,16 +162,16 @@ TEST_F(RoutineTreeTest, APatternWithNothingToDrawHasNoPlotAndIsRemadeOnceItHas)
     run_seconds(0.01);
 
     const auto tree = Forma::routine_tree(routine);
-    EXPECT_EQ(text_of(tree, "values"), "(absent)");
-    EXPECT_EQ(text_of(tree, "gaps"), "(absent)");
+    EXPECT_EQ(routine_text(tree, "values"), "(absent)");
+    EXPECT_EQ(routine_text(tree, "gaps"), "(absent)");
     EXPECT_FALSE(tree.stale());
 
     ready = true;
     run_seconds(0.001);
     ready = false;
     EXPECT_TRUE(tree.stale());
-    EXPECT_NE(text_of(tree.remake(), "values"), "(absent)");
-    EXPECT_EQ(text_of(tree, "wait"), "for its condition");
+    EXPECT_NE(routine_text(tree.remake(), "values"), "(absent)");
+    EXPECT_EQ(routine_text(tree, "wait"), "for its condition");
 }
 
 TEST_F(RoutineTreeTest, TheSchedulerListsWhatKeepsSomethingAndNoLaneTwice)
@@ -192,7 +192,7 @@ TEST_F(RoutineTreeTest, TheSchedulerListsWhatKeepsSomethingAndNoLaneTwice)
     }
     std::ranges::sort(names);
     EXPECT_EQ(names, (Names { "EventChain", "PatternState", "SoundRoutine" })) << "a metro keeps nothing";
-    EXPECT_EQ(text_of(tree, "SAMPLE_ACCURATE"), "5") << "the metro and the lane are counted";
+    EXPECT_EQ(routine_text(tree, "SAMPLE_ACCURATE"), "5") << "the metro and the lane are counted";
     EXPECT_FALSE(tree.stale());
 
     chain.cancel();
@@ -227,9 +227,9 @@ TEST_F(RoutineTreeTest, NothingIsHeldAndNothingIsReadOnceItIsGone)
     routine.reset();
 
     EXPECT_TRUE(weak.expired());
-    EXPECT_EQ(text_of(tree, "step"), "");
+    EXPECT_EQ(routine_text(tree, "step"), "");
     EXPECT_FALSE(tree.stale());
-    EXPECT_TRUE(marked_in(diagram).empty());
+    EXPECT_TRUE(routine_marks(diagram).empty());
     EXPECT_TRUE(tree.remake().values.empty());
     EXPECT_TRUE(Forma::routine_diagram(nullptr).boxes.empty());
     EXPECT_TRUE(Forma::tasks_tree(nullptr).values.empty());

@@ -23,7 +23,7 @@ namespace {
     using NodeToken = Nodes::ProcessingToken;
     using BufferToken = Buffers::ProcessingToken;
     using Names = std::vector<std::string>;
-    using Joins = std::vector<std::tuple<std::string, std::string, std::string>>;
+    using SessionJoins = std::vector<std::tuple<std::string, std::string, std::string>>;
 
     struct InspectedPlain {
         int value { 1 };
@@ -36,19 +36,19 @@ namespace {
         [[nodiscard]] size_t get_node_count() const override { return 3; }
     };
 
-    std::string text_of(const AccessorTree& tree, std::string_view name)
+    std::string session_text(const AccessorTree& tree, std::string_view name)
     {
         const auto found = std::ranges::find(tree.values, name, &Accessor::name);
         return found == tree.values.end() ? "(absent)" : found->text();
     }
 
-    const AccessorTree* below(const AccessorTree& tree, std::string_view name)
+    const AccessorTree* session_below(const AccessorTree& tree, std::string_view name)
     {
         const auto found = std::ranges::find(tree.trees, name, &AccessorTree::name);
         return found == tree.trees.end() ? nullptr : &*found;
     }
 
-    Names names_of(const AccessorTree* tree)
+    Names session_names(const AccessorTree* tree)
     {
         Names out;
         for (const auto& one : tree ? tree->trees : std::vector<AccessorTree> {})
@@ -56,9 +56,9 @@ namespace {
         return out;
     }
 
-    Joins joins_of(const Forma::Diagram& diagram)
+    SessionJoins session_joins(const Forma::Diagram& diagram)
     {
-        Joins out;
+        SessionJoins out;
         for (const auto& wire : diagram.wires)
             out.emplace_back(diagram.boxes[wire.from].name, diagram.boxes[wire.to].name, wire.name);
         std::ranges::sort(out);
@@ -100,8 +100,8 @@ TEST_F(SessionTreeTest, ASessionWithNothingSaysSoAndNothingMore)
     add_node();
     const auto tree = tree_of(session);
     EXPECT_EQ(tree.name, "Session") << "its name is not shown";
-    EXPECT_EQ(text_of(tree, "takes what is registered"), "no, it is closed");
-    EXPECT_EQ(text_of(tree, "code"), "none");
+    EXPECT_EQ(session_text(tree, "takes what is registered"), "no, it is closed");
+    EXPECT_EQ(session_text(tree, "code"), "none");
     EXPECT_EQ(tree.values.size(), 3U) << "no kind it has none of";
     EXPECT_TRUE(tree.trees.empty()) << "what is outside is not its own";
 
@@ -128,22 +128,22 @@ TEST_F(SessionTreeTest, ItHasWhatItRegisteredByKindAndListsWhatCanBeOpened)
     sessions->close(session);
 
     const auto tree = tree_of(session);
-    EXPECT_EQ(text_of(tree, "nodes"), "2") << "once, though it is on two channels";
-    EXPECT_EQ(text_of(tree, "networks"), "1");
-    EXPECT_EQ(text_of(tree, "audio buffers"), "1");
-    EXPECT_EQ(text_of(tree, "tasks"), "2");
-    EXPECT_EQ(text_of(tree, "stored"), "1");
-    EXPECT_EQ(text_of(tree, "states"), "2");
-    EXPECT_EQ(text_of(tree, "events"), "(absent)");
+    EXPECT_EQ(session_text(tree, "nodes"), "2") << "once, though it is on two channels";
+    EXPECT_EQ(session_text(tree, "networks"), "1");
+    EXPECT_EQ(session_text(tree, "audio buffers"), "1");
+    EXPECT_EQ(session_text(tree, "tasks"), "2");
+    EXPECT_EQ(session_text(tree, "stored"), "1");
+    EXPECT_EQ(session_text(tree, "states"), "2");
+    EXPECT_EQ(session_text(tree, "events"), "(absent)");
 
-    EXPECT_EQ(names_of(below(tree, "nodes")), (Names { "Constant", "Constant (2)" }));
-    EXPECT_EQ(names_of(below(tree, "networks")), (Names { "InspectedNetwork" }));
-    EXPECT_EQ(names_of(below(tree, "tasks")), (Names { "EventChain" })) << "the other keeps nothing";
-    EXPECT_EQ(names_of(below(tree, "states")), (Names { "FacetFromSettings" })) << "the other is not described";
-    ASSERT_EQ(names_of(below(tree, "audio buffers")), (Names { "AudioBuffer" }));
-    EXPECT_EQ(text_of(below(tree, "audio buffers")->trees.front(), "channel 0"), "whole");
+    EXPECT_EQ(session_names(session_below(tree, "nodes")), (Names { "Constant", "Constant (2)" }));
+    EXPECT_EQ(session_names(session_below(tree, "networks")), (Names { "InspectedNetwork" }));
+    EXPECT_EQ(session_names(session_below(tree, "tasks")), (Names { "EventChain" })) << "the other keeps nothing";
+    EXPECT_EQ(session_names(session_below(tree, "states")), (Names { "FacetFromSettings" })) << "the other is not described";
+    ASSERT_EQ(session_names(session_below(tree, "audio buffers")), (Names { "AudioBuffer" }));
+    EXPECT_EQ(session_text(session_below(tree, "audio buffers")->trees.front(), "channel 0"), "whole");
     for (const auto* kind : { "nodes", "networks", "tasks", "audio buffers" }) {
-        for (const auto& one : below(tree, kind)->trees)
+        for (const auto& one : session_below(tree, kind)->trees)
             EXPECT_EQ(one.actions.size(), 1U) << kind;
     }
 }
@@ -159,9 +159,9 @@ TEST_F(SessionTreeTest, TheDiagramGoesFromWhatFillsABufferToItsChannel)
     sessions->close(session);
     add_buffer(std::make_shared<Buffers::AudioBuffer>(0, 64));
 
-    EXPECT_EQ(joins_of(Forma::session_diagram(sessions->registered(session))),
-        (Joins { { "Constant", "NodeBuffer", "" }, { "InspectedNetwork", "channel 0", "" }, { "NodeBuffer", "channel 1", "" } }));
-    EXPECT_EQ(joins_of(Forma::session_diagram(sessions->outside())), (Joins { { "AudioBuffer", "channel 0", "" } }));
+    EXPECT_EQ(session_joins(Forma::session_diagram(sessions->registered(session))),
+        (SessionJoins { { "Constant", "NodeBuffer", "" }, { "InspectedNetwork", "channel 0", "" }, { "NodeBuffer", "channel 1", "" } }));
+    EXPECT_EQ(session_joins(Forma::session_diagram(sessions->outside())), (SessionJoins { { "AudioBuffer", "channel 0", "" } }));
 }
 
 TEST_F(SessionTreeTest, ItSaysWhetherItIsOpenAndHowMuchOfItsCodeHasRun)
@@ -170,16 +170,16 @@ TEST_F(SessionTreeTest, ItSaysWhetherItIsOpenAndHowMuchOfItsCodeHasRun)
     sessions->run(session);
     session->add([] { });
     const auto tree = tree_of(session);
-    EXPECT_EQ(text_of(tree, "code"), "1 of 2 run");
+    EXPECT_EQ(session_text(tree, "code"), "1 of 2 run");
 
     sessions->open(session);
-    EXPECT_EQ(text_of(tree, "takes what is registered"), "yes");
+    EXPECT_EQ(session_text(tree, "takes what is registered"), "yes");
     const auto inner = sessions->create_session();
     sessions->open(inner);
-    EXPECT_EQ(text_of(tree, "takes what is registered"), "once the one opened after it is closed");
+    EXPECT_EQ(session_text(tree, "takes what is registered"), "once the one opened after it is closed");
     sessions->close(inner);
     sessions->close(session);
-    EXPECT_EQ(text_of(tree, "takes what is registered"), "no, it is closed");
+    EXPECT_EQ(session_text(tree, "takes what is registered"), "no, it is closed");
 }
 
 TEST_F(SessionTreeTest, ItIsMadeAgainWhenSomethingListedComesOrGoes)
@@ -193,7 +193,7 @@ TEST_F(SessionTreeTest, ItIsMadeAgainWhenSomethingListedComesOrGoes)
     ASSERT_TRUE(tree.stale()) << "while it is open";
     const auto again = tree.remake();
     EXPECT_FALSE(again.stale());
-    EXPECT_EQ(names_of(below(again, "nodes")).size(), 2U);
+    EXPECT_EQ(session_names(session_below(again, "nodes")).size(), 2U);
 
     sessions->release(session);
     ASSERT_TRUE(again.stale());
@@ -210,7 +210,7 @@ TEST_F(SessionTreeTest, ItsEventsAreListedByWhatTheyListenTo)
     sessions->open(session);
     bind(IO::Keys::B);
     const auto tree = tree_of(session);
-    const auto* listed = below(tree, "events");
+    const auto* listed = session_below(tree, "events");
     ASSERT_NE(listed, nullptr);
     ASSERT_EQ(listed->trees.size(), 1U);
     ASSERT_EQ(listed->trees.front().values.size(), 1U) << "only its own";
@@ -228,7 +228,7 @@ TEST_F(SessionTreeTest, NeitherTheSessionNorItsManagerIsKept)
     session.reset();
     EXPECT_TRUE(gone.expired());
     EXPECT_FALSE(tree.stale());
-    EXPECT_EQ(text_of(tree, "code"), "");
+    EXPECT_EQ(session_text(tree, "code"), "");
     EXPECT_TRUE(tree.remake().name.empty());
 }
 

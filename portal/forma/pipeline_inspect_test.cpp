@@ -28,13 +28,13 @@ namespace {
     using Names = std::vector<std::string>;
     using Joins = std::vector<std::pair<std::string, std::string>>;
 
-    std::string text_of(const AccessorTree& tree, std::string_view name)
+    std::string pipeline_text(const AccessorTree& tree, std::string_view name)
     {
         const auto found = std::ranges::find(tree.values, name, &Accessor::name);
         return found == tree.values.end() ? "(absent)" : found->text();
     }
 
-    Joins joins_of(const Forma::Diagram& diagram)
+    Joins pipeline_joins(const Forma::Diagram& diagram)
     {
         Joins out;
         for (const auto& wire : diagram.wires)
@@ -43,7 +43,7 @@ namespace {
         return out;
     }
 
-    Names marked_in(const Forma::Diagram& diagram)
+    Names pipeline_marks(const Forma::Diagram& diagram)
     {
         Names out;
         for (const auto& box : diagram.boxes) {
@@ -109,7 +109,7 @@ TEST_F(PipelineTreeTest, DataIsJoinedFromTheNearestOperationThatLeftSomeAndNotFr
         >> passing()
         >> BufferOperation::route_to_container(make_stream(1));
 
-    EXPECT_EQ(joins_of(Forma::pipeline_diagram(pipeline)),
+    EXPECT_EQ(pipeline_joins(Forma::pipeline_diagram(pipeline)),
         (Joins {
             { "AudioBuffer", "CAPTURE, 4 blocks" },
             { "CAPTURE, 4 blocks", "DISPATCH" },
@@ -149,7 +149,7 @@ TEST_F(PipelineTreeTest, AHandlerOfTheCycleAloneIsGivenNoData)
     const auto pipeline = make_pipeline();
     *pipeline >> BufferOperation::capture_from(make_buffer()) >> BufferOperation::dispatch_to([](uint32_t) { });
     EXPECT_FALSE(pipeline->operations()[1].takes_data());
-    EXPECT_EQ(joins_of(Forma::pipeline_diagram(pipeline)), (Joins { { "AudioBuffer", "CAPTURE" } }));
+    EXPECT_EQ(pipeline_joins(Forma::pipeline_diagram(pipeline)), (Joins { { "AudioBuffer", "CAPTURE" } }));
 }
 
 TEST_F(PipelineTreeTest, ABufferReadAndWrittenIsOneBox)
@@ -160,7 +160,7 @@ TEST_F(PipelineTreeTest, ABufferReadAndWrittenIsOneBox)
 
     const auto diagram = Forma::pipeline_diagram(pipeline);
     EXPECT_EQ(std::ranges::count(diagram.boxes, static_cast<const void*>(buffer.get()), &Forma::Diagram::Box::of), 1);
-    EXPECT_EQ(joins_of(diagram), (Joins { { "AudioBuffer", "CAPTURE" }, { "CAPTURE", "ROUTE" }, { "ROUTE", "AudioBuffer" } }));
+    EXPECT_EQ(pipeline_joins(diagram), (Joins { { "AudioBuffer", "CAPTURE" }, { "CAPTURE", "ROUTE" }, { "ROUTE", "AudioBuffer" } }));
     EXPECT_EQ(Forma::pipeline_tree(pipeline).trees.size(), 1U);
 }
 
@@ -185,23 +185,23 @@ TEST_F(PipelineTreeTest, OnlyWhatRanInTheLastCycleIsMarkedAndNothingOnceItEnded)
     *pipeline >> BufferOperation::capture_from(make_buffer()) >> std::move(seldom) >> BufferOperation::route_to_container(make_stream(1));
     const auto diagram = Forma::pipeline_diagram(pipeline);
     const auto tree = Forma::pipeline_tree(pipeline);
-    EXPECT_TRUE(marked_in(diagram).empty());
-    EXPECT_EQ(text_of(tree, "now"), "does not run");
+    EXPECT_TRUE(pipeline_marks(diagram).empty());
+    EXPECT_EQ(pipeline_text(tree, "now"), "does not run");
 
     pipeline->execute_continuous();
     tick(5);
-    EXPECT_EQ(marked_in(diagram), (Names { "CAPTURE", "ROUTE" }));
+    EXPECT_EQ(pipeline_marks(diagram), (Names { "CAPTURE", "ROUTE" }));
     EXPECT_FALSE(pipeline->ran(1));
     EXPECT_FALSE(pipeline->ran(99));
-    EXPECT_EQ(text_of(tree, "now"), "runs");
-    EXPECT_EQ(text_of(tree, "strategy"), "PHASED");
+    EXPECT_EQ(pipeline_text(tree, "now"), "runs");
+    EXPECT_EQ(pipeline_text(tree, "strategy"), "PHASED");
     for (int i = 0; i < 6; ++i) {
         tick(1);
-        EXPECT_EQ(marked_in(diagram).size(), 2U) << "whenever it is looked at, " << i;
+        EXPECT_EQ(pipeline_marks(diagram).size(), 2U) << "whenever it is looked at, " << i;
     }
 
     pipeline->end();
-    EXPECT_TRUE(marked_in(diagram).empty());
+    EXPECT_TRUE(pipeline_marks(diagram).empty());
 }
 
 TEST_F(PipelineTreeTest, WhatAConditionHoldsBackIsJoinedToItAndIsMarkedOnlyWhileItIsOpen)
@@ -214,15 +214,15 @@ TEST_F(PipelineTreeTest, WhatAConditionHoldsBackIsJoinedToItAndIsMarkedOnlyWhile
         >> passing()
         >> BufferOperation::dispatch_to([](uint32_t) { });
     const auto diagram = Forma::pipeline_diagram(pipeline);
-    EXPECT_EQ(joins_of(diagram),
+    EXPECT_EQ(pipeline_joins(diagram),
         (Joins { { "AudioBuffer", "CAPTURE" }, { "CAPTURE", "CONDITION" }, { "CONDITION", "DISPATCH" }, { "CONDITION", "TRANSFORM" } }));
 
     pipeline->execute_continuous();
     tick(4);
-    EXPECT_EQ(marked_in(diagram), (Names { "CAPTURE", "CONDITION", "TRANSFORM", "DISPATCH" }));
+    EXPECT_EQ(pipeline_marks(diagram), (Names { "CAPTURE", "CONDITION", "TRANSFORM", "DISPATCH" }));
     open = false;
     tick(2);
-    EXPECT_EQ(marked_in(diagram), Names { "CAPTURE" });
+    EXPECT_EQ(pipeline_marks(diagram), Names { "CAPTURE" });
 }
 
 TEST_F(PipelineTreeTest, ABranchIsATreeOfItsOwnAndAddingOneMakesTheTreeStale)
@@ -270,9 +270,9 @@ TEST_F(PipelineTreeTest, ThePipelineIsNotKeptAlive)
     pipeline.reset();
 
     EXPECT_TRUE(weak.expired());
-    EXPECT_EQ(text_of(tree, "cycle"), "");
+    EXPECT_EQ(pipeline_text(tree, "cycle"), "");
     EXPECT_FALSE(tree.stale());
-    EXPECT_TRUE(marked_in(diagram).empty());
+    EXPECT_TRUE(pipeline_marks(diagram).empty());
     EXPECT_TRUE(Forma::pipeline_tree(nullptr).values.empty());
 }
 
@@ -287,22 +287,22 @@ TEST_F(PipelineTreeTest, TheVoicesOfASamplerSayWhereTheyRead)
     ASSERT_EQ(voices.name, "StreamSliceProcessor");
     ASSERT_EQ(voices.trees.size(), 1U);
     const auto& voice = voices.trees.front();
-    EXPECT_EQ(text_of(voice, "now"), "silent");
+    EXPECT_EQ(pipeline_text(voice, "now"), "silent");
     EXPECT_EQ(voices.values.front().numbers(), (std::vector<std::vector<double>> { { 0.0 } }));
 
     sampler->play(0);
     tick(3);
-    EXPECT_EQ(text_of(voice, "now"), "sounds");
-    EXPECT_EQ(text_of(voice, "from"), std::to_string(block));
-    EXPECT_EQ(text_of(voice, "to"), std::to_string(5 * block));
-    EXPECT_EQ(text_of(voice, "at"), std::to_string(*sampler->position(0)));
+    EXPECT_EQ(pipeline_text(voice, "now"), "sounds");
+    EXPECT_EQ(pipeline_text(voice, "from"), std::to_string(block));
+    EXPECT_EQ(pipeline_text(voice, "to"), std::to_string(5 * block));
+    EXPECT_EQ(pipeline_text(voice, "at"), std::to_string(*sampler->position(0)));
     const double along = voices.values.front().numbers()->front().front();
     EXPECT_GT(along, 0.0);
     EXPECT_LT(along, 1.0);
     EXPECT_FALSE(tree.stale());
 
     sampler->slice(0).looping = true;
-    EXPECT_EQ(text_of(voice, "loops"), "yes");
+    EXPECT_EQ(pipeline_text(voice, "loops"), "yes");
     sampler->pipeline().end();
 }
 
@@ -318,7 +318,7 @@ TEST_F(PipelineTreeTest, ASlotSkippedOverIsAVoiceWithNothingToSay)
     ASSERT_EQ(voices.trees.size(), 3U);
     for (const auto& value : voices.trees.front().values)
         EXPECT_EQ(value.text(), "-") << value.name;
-    EXPECT_EQ(text_of(voices.trees.back(), "now"), "silent");
+    EXPECT_EQ(pipeline_text(voices.trees.back(), "now"), "silent");
     EXPECT_EQ(voices.values.front().numbers()->front().size(), 3U);
 }
 

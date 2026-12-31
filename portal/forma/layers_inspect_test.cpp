@@ -33,20 +33,20 @@ namespace {
     using Joins = std::vector<std::pair<std::string, std::string>>;
     using HeardInput = Yantra::Datum<std::vector<Kakshya::DataVariant>>;
 
-    std::string text_of(const AccessorTree& tree, std::string_view name)
+    std::string layers_text(const AccessorTree& tree, std::string_view name)
     {
         const auto found = std::ranges::find(tree.values, name, &Accessor::name);
         return found == tree.values.end() ? "(absent)" : found->text();
     }
 
-    const AccessorTree& below(const AccessorTree& tree, std::string_view name)
+    const AccessorTree& layers_below(const AccessorTree& tree, std::string_view name)
     {
         static const AccessorTree none { .name = "(absent)" };
         const auto found = std::ranges::find(tree.trees, name, &AccessorTree::name);
         return found == tree.trees.end() ? none : *found;
     }
 
-    Joins joins_of(const Forma::Diagram& diagram)
+    Joins layers_joins(const Forma::Diagram& diagram)
     {
         Joins out;
         for (const auto& wire : diagram.wires)
@@ -56,7 +56,7 @@ namespace {
     }
 
     /** The marked boxes of the first diagram in a tree. */
-    Names marked_in(const AccessorTree& tree)
+    Names layers_marks(const AccessorTree& tree)
     {
         Names out;
         for (const auto& value : tree.values) {
@@ -164,7 +164,7 @@ TEST_F(ChimeraTreeTest, ASourceOfSeveralLayersIsOneBoxAndEveryLayerGoesToTheBuff
     const auto ring = make_ring(20);
     const auto set = builder(3).layer().from(ring).layer().from(ring).lag(0.1).layer().from(still(1)).start();
     ASSERT_TRUE(set.state());
-    EXPECT_EQ(joins_of(Forma::chimera_diagram(*set.state())),
+    EXPECT_EQ(layers_joins(Forma::chimera_diagram(*set.state())),
         (Joins {
             { "DynamicVideoStream", "layer 0" },
             { "DynamicVideoStream", "layer 1" },
@@ -181,17 +181,17 @@ TEST_F(ChimeraTreeTest, ALayerWaitsForItsDelayThenShowsAndIsMarked)
     const auto tree = tree_of_task();
     ASSERT_EQ(tree.name, "Chimera");
     frames.tick(5);
-    EXPECT_EQ(text_of(below(tree, "layer 0"), "now"), "shows");
-    EXPECT_EQ(text_of(below(tree, "layer 1"), "now"), "waits");
-    EXPECT_EQ(marked_in(tree), Names { "layer 0" });
+    EXPECT_EQ(layers_text(layers_below(tree, "layer 0"), "now"), "shows");
+    EXPECT_EQ(layers_text(layers_below(tree, "layer 1"), "now"), "waits");
+    EXPECT_EQ(layers_marks(tree), Names { "layer 0" });
 
     frames.tick(12);
-    EXPECT_EQ(text_of(below(tree, "layer 1"), "now"), "shows");
-    EXPECT_EQ(marked_in(tree), (Names { "layer 0", "layer 1" }));
+    EXPECT_EQ(layers_text(layers_below(tree, "layer 1"), "now"), "shows");
+    EXPECT_EQ(layers_marks(tree), (Names { "layer 0", "layer 1" }));
 
     pipeline->end();
-    EXPECT_TRUE(marked_in(tree).empty());
-    EXPECT_EQ(text_of(tree, "now"), "holds its last frames");
+    EXPECT_TRUE(layers_marks(tree).empty());
+    EXPECT_EQ(layers_text(tree, "now"), "holds its last frames");
 }
 
 TEST_F(ChimeraTreeTest, ALayerPastWhatIsKeptSaysThatItHolds)
@@ -200,10 +200,10 @@ TEST_F(ChimeraTreeTest, ALayerPastWhatIsKeptSaysThatItHolds)
     const auto set = builder(2).layer().from(ring).lag(150.0 / rate).layer().from(ring).lag(10.0 / rate).start();
     const auto tree = tree_of_task();
     frames.tick(4);
-    EXPECT_EQ(text_of(below(tree, "layer 0"), "now"), "holds, its moment is not there");
-    EXPECT_EQ(text_of(below(tree, "layer 1"), "now"), "shows");
-    EXPECT_EQ(text_of(below(tree, "layer 1"), "reads"), std::format("{:.3g} s behind", 10.0 / rate));
-    EXPECT_EQ(text_of(below(tree, "layer 1"), "frame"), "190.0 of 200");
+    EXPECT_EQ(layers_text(layers_below(tree, "layer 0"), "now"), "holds, its moment is not there");
+    EXPECT_EQ(layers_text(layers_below(tree, "layer 1"), "now"), "shows");
+    EXPECT_EQ(layers_text(layers_below(tree, "layer 1"), "reads"), std::format("{:.3g} s behind", 10.0 / rate));
+    EXPECT_EQ(layers_text(layers_below(tree, "layer 1"), "frame"), "190.0 of 200");
 }
 
 TEST_F(ChimeraTreeTest, WhatTheProgramChangesIsFollowed)
@@ -211,16 +211,16 @@ TEST_F(ChimeraTreeTest, WhatTheProgramChangesIsFollowed)
     auto set = builder(1).layer().from(make_ring(20)).level(0.5).start();
     const auto tree = tree_of_task();
     frames.tick(3);
-    const auto& layer = below(tree, "layer 0");
-    EXPECT_EQ(text_of(layer, "level"), "0.5");
-    EXPECT_EQ(text_of(layer, "reads"), "speed 1");
+    const auto& layer = layers_below(tree, "layer 0");
+    EXPECT_EQ(layers_text(layer, "level"), "0.5");
+    EXPECT_EQ(layers_text(layer, "reads"), "speed 1");
 
     set.level(0, 0.25);
     set.speed(0, -2.0);
-    EXPECT_EQ(text_of(layer, "level"), "0.25");
-    EXPECT_EQ(text_of(layer, "reads"), "speed -2");
+    EXPECT_EQ(layers_text(layer, "level"), "0.25");
+    EXPECT_EQ(layers_text(layer, "reads"), "speed -2");
     set.set(0, still(3));
-    EXPECT_EQ(text_of(layer, "from"), "still");
+    EXPECT_EQ(layers_text(layer, "from"), "still");
     EXPECT_NO_THROW(set.level(99, 1.0));
 }
 
@@ -242,7 +242,7 @@ TEST_F(EarshotTreeTest, EveryCutGoesFromItsBuffersToItsRecordAndToAllThatIsGiven
 
     const auto state = earshot->state();
     EXPECT_FALSE(state.listening);
-    EXPECT_EQ(joins_of(Forma::earshot_diagram(state)),
+    EXPECT_EQ(layers_joins(Forma::earshot_diagram(state)),
         (Joins {
             { "AudioBuffer", "cut 0: CAPTURE, window 1024, overlap 0.5" },
             { "AudioBuffer", "cut 1: CAPTURE" },
@@ -272,24 +272,24 @@ TEST_F(EarshotTreeTest, ABusyConsumerIsMarkedAndSaysHowManyWaitAndWhatWasDropped
     const auto consumer = std::make_shared<Stepped>();
     earshot->hook(consumer, [](int) { });
     const auto tree = Forma::earshot_tree([this] { return std::optional(earshot->state()); });
-    EXPECT_EQ(text_of(tree, "now"), "does not listen");
+    EXPECT_EQ(layers_text(tree, "now"), "does not listen");
     start();
-    EXPECT_EQ(text_of(tree, "now"), "listens");
-    const auto& hook = below(tree, "Stepped");
-    EXPECT_EQ(text_of(hook, "now"), "is free");
-    EXPECT_TRUE(marked_in(tree).empty());
+    EXPECT_EQ(layers_text(tree, "now"), "listens");
+    const auto& hook = layers_below(tree, "Stepped");
+    EXPECT_EQ(layers_text(hook, "now"), "is free");
+    EXPECT_TRUE(layers_marks(tree).empty());
 
     hear(5);
-    EXPECT_EQ(text_of(hook, "now"), "runs");
-    EXPECT_EQ(marked_in(tree), Names { "Stepped" });
+    EXPECT_EQ(layers_text(hook, "now"), "runs");
+    EXPECT_EQ(layers_marks(tree), Names { "Stepped" });
     const auto waiting = earshot->state().hooks.front().waiting;
     EXPECT_GT(waiting, 0U);
-    EXPECT_EQ(text_of(hook, "waiting"), std::format("{} of 8", waiting));
+    EXPECT_EQ(layers_text(hook, "waiting"), std::format("{} of 8", waiting));
 
     hear(12);
-    EXPECT_EQ(text_of(hook, "waiting"), "8 of 8");
+    EXPECT_EQ(layers_text(hook, "waiting"), "8 of 8");
     EXPECT_GT(earshot->dropped(), 0U);
-    EXPECT_EQ(text_of(tree, "dropped"), std::format("{} deliveries, 0 samples", earshot->dropped()));
+    EXPECT_EQ(layers_text(tree, "dropped"), std::format("{} deliveries, 0 samples", earshot->dropped()));
 }
 
 TEST_F(EarshotTreeTest, ASpanIsOpenWhileItsConditionHolds)
@@ -300,15 +300,15 @@ TEST_F(EarshotTreeTest, ASpanIsOpenWhileItsConditionHolds)
     const auto tree = Forma::earshot_tree([this] { return std::optional(earshot->state()); });
     start();
     hear(2);
-    EXPECT_EQ(text_of(tree, "span"), "none open");
+    EXPECT_EQ(layers_text(tree, "span"), "none open");
     loud = true;
     hear(10);
     const double open = earshot->state().open_seconds;
     EXPECT_GT(open, 0.0);
-    EXPECT_EQ(text_of(tree, "span"), std::format("open for {:.2f} s", open));
+    EXPECT_EQ(layers_text(tree, "span"), std::format("open for {:.2f} s", open));
     loud = false;
     hear(2);
-    EXPECT_EQ(text_of(tree, "span"), "none open");
+    EXPECT_EQ(layers_text(tree, "span"), "none open");
 }
 
 TEST_F(EarshotTreeTest, TheSchedulerListsItBesideItsPipelineAndLetsItGo)
@@ -321,10 +321,10 @@ TEST_F(EarshotTreeTest, TheSchedulerListsItBesideItsPipelineAndLetsItGo)
         names.push_back(one.name);
     std::ranges::sort(names);
     EXPECT_EQ(names, (Names { "BufferPipeline", "Earshot" }));
-    EXPECT_EQ(text_of(below(tree, "Earshot"), "now"), "listens");
+    EXPECT_EQ(layers_text(layers_below(tree, "Earshot"), "now"), "listens");
 
     earshot->stop();
-    EXPECT_EQ(text_of(below(tree, "Earshot"), "now"), "does not listen");
+    EXPECT_EQ(layers_text(layers_below(tree, "Earshot"), "now"), "does not listen");
     frames.tick(2);
     EXPECT_TRUE(tree.stale());
 }
@@ -335,7 +335,7 @@ TEST_F(EarshotTreeTest, AHookAddedBeforeItStartsIsFollowed)
     EXPECT_FALSE(tree.stale());
     earshot->hook(std::make_shared<Stepped>(), [](int) { });
     ASSERT_TRUE(tree.stale());
-    EXPECT_EQ(below(tree.remake(), "Stepped").name, "Stepped");
+    EXPECT_EQ(layers_below(tree.remake(), "Stepped").name, "Stepped");
 }
 
 }

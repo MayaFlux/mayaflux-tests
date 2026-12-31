@@ -1,4 +1,5 @@
 #include "gtest/gtest.h"
+#include "../support/main_thread_support.hpp"
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Core/SessionManager.hpp"
@@ -35,7 +36,7 @@ namespace {
             if (predicate()) {
                 return true;
             }
-            std::this_thread::sleep_for(2ms);
+            service_main_queue();
         }
         return predicate();
     }
@@ -44,6 +45,7 @@ namespace {
      * @brief Run @p work on its own thread and abort the process if it outlives the deadline.
      *
      * A deadlocked End() would otherwise hang the whole test binary, including its exit.
+     * The main queue is served meanwhile, as an application's main loop does.
      */
     template <typename Work>
     void run_or_abort(Work work, const char* what)
@@ -55,10 +57,14 @@ namespace {
             done->set_value();
         }).detach();
 
-        if (finished.wait_for(k_end_deadline) != std::future_status::ready) {
-            std::cerr << "core_test: " << what << " did not finish within the deadline, aborting\n"
-                      << std::flush;
-            std::_Exit(EXIT_FAILURE);
+        const auto deadline = std::chrono::steady_clock::now() + k_end_deadline;
+        while (finished.wait_for(0s) != std::future_status::ready) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                std::cerr << "core_test: " << what << " did not finish within the deadline, aborting\n"
+                          << std::flush;
+                std::_Exit(EXIT_FAILURE);
+            }
+            service_main_queue();
         }
     }
 
