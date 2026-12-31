@@ -382,6 +382,18 @@ namespace {
             "Conv2d");
     }
 
+    TEST(InferenceGraphTest, ATransposedConvolutionUndoesTheSizeOfAStridedOneOrIsRefused)
+    {
+        const nn::ConvTranspose sequence { .c_in = 4, .c_out = 6, .groups = 2, .width = { .kernel = 8, .stride = 4, .pad = 2, .extra = 1 } };
+        expect_shape(plan_one(sequence, { floats({ 1, 4, 9 }) }, { { 4, 3, 8 }, { 6 } }), { 1, 6, 37 });
+        const nn::ConvTranspose plane { .c_in = 3, .c_out = 2, .width = { .kernel = 4, .stride = 3, .dilation = 2 }, .height = { .kernel = 3, .stride = 2, .pad = 1 } };
+        expect_shape(plan_one(plane, { floats({ 2, 3, 5, 6 }) }, { { 3, 2, 3, 4 } }), { 2, 2, 9, 22 });
+        expect_refusal(plan_one(sequence, { floats({ 1, 4, 9 }) }, { { 6, 2, 8 } }), "ConvTranspose");
+        expect_refusal(plan_one(plane, { floats({ 3, 5, 6 }) }, { { 3, 2, 3, 4 } }), "ConvTranspose");
+        expect_refusal(plan_one(nn::ConvTranspose { .c_in = 1, .c_out = 1, .width = { .kernel = 2, .pad = 1 } }, { floats({ 1, 1, 1 }) }, { { 1, 1, 2 } }), "ConvTranspose");
+        expect_refusal(plan_one(nn::ConvTranspose { .c_in = 1, .c_out = 1, .width = { .kernel = 2, .stride = 0 } }, { floats({ 1, 1, 5 }) }, { { 1, 1, 2 } }), "ConvTranspose");
+    }
+
     TEST(InferenceGraphTest, DeformableAttentionTakesOnlyValuesThatFitItsLevelsAndPlaces)
     {
         nn::DeformAttention layer { .heads = 2, .dim = 4, .queries = 5, .points = 3, .levels = 2, .widths = { 4, 2 }, .heights = { 3, 1 } };

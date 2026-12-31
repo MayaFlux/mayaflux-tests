@@ -210,6 +210,58 @@ namespace {
         }
     }
 
+    TYPED_TEST(InferenceExecutionContextTest, ATransposedConvolutionSpreadsEveryInputAsTheHostDoes)
+    {
+        struct Case {
+            nn::ConvTranspose layer;
+            Shape in;
+        };
+        const std::vector<Case> cases {
+            { { .c_in = 2, .c_out = 3, .width = { .kernel = 5 } }, { 2, 2, 1, 7 } },
+            { { .c_in = 4, .c_out = 6, .groups = 2, .width = { .kernel = 8, .stride = 4, .pad = 2, .extra = 3 } }, { 1, 4, 1, 9 } },
+            { { .c_in = 3, .c_out = 2, .width = { .kernel = 2, .stride = 5 }, .height = { .kernel = 3, .stride = 2, .pad = 1, .dilation = 3 } }, { 2, 3, 4, 5 } },
+            { { .c_in = 6, .c_out = 6, .groups = 6, .width = { .kernel = 3, .stride = 2, .pad = 2, .dilation = 2, .extra = 1 }, .height = { .kernel = 4, .stride = 3, .pad = 3 } }, { 1, 6, 5, 6 } },
+        };
+        for (const auto& [layer, in] : cases) {
+            InferenceGraph graph;
+            Checkpoint weights;
+            const auto x = graph.input(floats(in));
+            const uint64_t each = layer.c_out / layer.groups;
+            const auto out = graph.add(layer, { x }, { weights.add(graph, { layer.c_in, each, layer.height.kernel, layer.width.kernel }), weights.add(graph, { layer.c_out }) });
+            graph.output(out);
+            InferenceExecutionContext context(graph, weights.set);
+            const auto values = noise(count_of(in), 41);
+            context.set(x, in, values);
+            context.record();
+
+            const auto taps = weights.values(0);
+            const auto bias = weights.values(1);
+            const Shape shape = context.spec(out)->shape;
+            std::vector<double> want(count_of(shape));
+            for (size_t i = 0; i < want.size(); ++i) {
+                want[i] = bias[i / (shape[2] * shape[3]) % shape[1]];
+            }
+            for (size_t i = 0; i < values.size(); ++i) {
+                const size_t w = i % in[3];
+                const size_t h = i / in[3] % in[2];
+                const size_t c = i / (in[3] * in[2]) % in[1];
+                const size_t n = i / (in[3] * in[2] * in[1]);
+                for (size_t tap = 0; tap < each * layer.height.kernel * layer.width.kernel; ++tap) {
+                    const size_t kw = tap % layer.width.kernel;
+                    const size_t kh = tap / layer.width.kernel % layer.height.kernel;
+                    const size_t channel = tap / (layer.width.kernel * layer.height.kernel) + c / (in[1] / layer.groups) * each;
+                    const auto to_w = static_cast<int64_t>(w * layer.width.stride + kw * layer.width.dilation) - layer.width.pad;
+                    const auto to_h = static_cast<int64_t>(h * layer.height.stride + kh * layer.height.dilation) - layer.height.pad;
+                    if (to_w >= 0 && to_h >= 0 && to_w < static_cast<int64_t>(shape[3]) && to_h < static_cast<int64_t>(shape[2])) {
+                        want[((n * shape[1] + channel) * shape[2] + static_cast<size_t>(to_h)) * shape[3] + static_cast<size_t>(to_w)]
+                            += static_cast<double>(values[i]) * taps[c * each * layer.height.kernel * layer.width.kernel + tap];
+                    }
+                }
+            }
+            ASSERT_NO_FATAL_FAILURE(expect_near(context.read(out), want, 2.0e-6)) << layer.c_in << " to " << layer.c_out;
+        }
+    }
+
     /** One LSTM or GRU in double on the host, over sequences one after another. kept is its state, changed as it runs. */
     std::vector<double> host_cell(bool gru, bool reverse, const std::vector<float>& x, size_t sequences, size_t width, size_t hidden,
         const std::vector<std::vector<float>>& weights, std::vector<double>& kept)

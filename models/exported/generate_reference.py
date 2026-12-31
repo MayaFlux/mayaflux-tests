@@ -431,6 +431,48 @@ class Projected(nn.Module):
         return self.lstm(x)[0]
 
 
+class Separate(nn.Module):
+    """Down and back up again over a signal brought to one scale, as Demucs does it."""
+
+    def __init__(self):
+        super().__init__()
+        self.down = nn.Conv1d(2, 8, 8, 4, 2)
+        self.norm = nn.GroupNorm(2, 8)
+        self.wide = nn.Conv1d(8, 16, 1)
+        self.lstm = nn.LSTM(8, 8, 1, bidirectional=True, batch_first=True)
+        self.join = nn.Linear(16, 8)
+        self.up = nn.ConvTranspose1d(8, 2, 8, 4, 2)
+
+    def forward(self, x):
+        mean = x.mean((1, 2), keepdim=True)
+        size = x.std((1, 2), keepdim=True)
+        y = (x - mean) / (size + 1e-5)
+        skip = F.glu(self.wide(F.gelu(self.norm(self.down(y)))), 1)
+        y = self.join(self.lstm(skip.transpose(1, 2))[0]).transpose(1, 2)
+        return self.up(y + skip) * size + mean
+
+
+class UpPlanes(nn.Module):
+    """Transposed convolutions over planes: groups, dilation, sizes that differ by axis, and longer ends."""
+
+    def __init__(self):
+        super().__init__()
+        self.a = nn.Conv2d(3, 8, 3, 2, 1)
+        self.b = nn.Conv2d(8, 12, 3, 2, 1)
+        self.up = nn.ConvTranspose2d(12, 8, 3, 2, 1, output_padding=1, groups=4)
+        self.odd = nn.ConvTranspose2d(16, 4, (3, 4), (2, 3), (1, 0), dilation=(1, 2), bias=False)
+
+    def forward(self, x):
+        a = F.elu(self.a(x))
+        return self.odd(torch.cat([a, F.softplus(self.up(self.b(a)))], 1))
+
+
+class Spreads(nn.Module):
+    def forward(self, x):
+        return torch.cat([x.std(-1), x.var(-1, correction=2), x.std(2, unbiased=False),
+            torch.std(x, (0, 2), correction=0)[None], x.std().expand(1, 4), x.var((1, 2))[:, None].expand(1, 4)], 1)
+
+
 def write(name, model, example, free=None, longer=None, runs=True, training=False, exact=False):
     """Exports a model and runs it. exact runs it in double precision, where PyTorch's own rounding would hide ours."""
     model.train(training)
@@ -482,3 +524,6 @@ with torch.no_grad():
     results = stream(*given)
 torch.cat([part.flatten() for part in given]).numpy().astype('<f4').tofile(HERE / 'stream.in')
 torch.cat([part.flatten() for part in results]).numpy().astype('<f4').tofile(HERE / 'stream.out')
+write('separate', Separate(), 3.0 * torch.randn(1, 2, 64) + 0.5, 2, 0.2 * torch.randn(1, 2, 400) - 1.0)
+write('up_planes', UpPlanes(), torch.randn(2, 3, 16, 24))
+write('spreads', Spreads(), torch.randn(1, 4, 9), 2, torch.randn(1, 4, 77))
