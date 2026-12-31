@@ -5,6 +5,7 @@
 #include "MayaFlux/Buffers/Node/NodeBuffer.hpp"
 #include "MayaFlux/Core/SessionManager.hpp"
 #include "MayaFlux/Kriya/Chain.hpp"
+#include "MayaFlux/Kriya/InputEvents.hpp"
 #include "MayaFlux/Kriya/Tasks.hpp"
 #include "MayaFlux/Nodes/Conduit/Constant.hpp"
 #include "MayaFlux/Nodes/Network/NodeNetwork.hpp"
@@ -199,6 +200,23 @@ TEST_F(SessionTreeTest, ItIsMadeAgainWhenSomethingListedComesOrGoes)
     const auto empty = again.remake();
     EXPECT_EQ(empty.values.size(), 3U);
     EXPECT_TRUE(empty.trees.empty());
+}
+
+TEST_F(SessionTreeTest, ItsEventsAreListedByWhatTheyListenTo)
+{
+    const auto window = std::make_shared<ScriptedWindow>(640, 480);
+    const auto bind = [&](IO::Keys key) { events->add_event(std::make_shared<Vruta::Event>(Kriya::key_pressed(window, key, [] { }))); };
+    bind(IO::Keys::A);
+    sessions->open(session);
+    bind(IO::Keys::B);
+    const auto tree = tree_of(session);
+    const auto* listed = below(tree, "events");
+    ASSERT_NE(listed, nullptr);
+    ASSERT_EQ(listed->trees.size(), 1U);
+    ASSERT_EQ(listed->trees.front().values.size(), 1U) << "only its own";
+    EXPECT_EQ(listed->trees.front().values.front().text(), "B");
+    bind(IO::Keys::C);
+    EXPECT_TRUE(tree.stale());
 }
 
 TEST_F(SessionTreeTest, NeitherTheSessionNorItsManagerIsKept)
