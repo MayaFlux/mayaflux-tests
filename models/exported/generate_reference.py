@@ -519,6 +519,54 @@ class MasksSpectrum(nn.Module):
         return torch.istft(z * torch.sigmoid(self.mask(z.abs())), 64, 16, window=self.window)
 
 
+class Ends(nn.Module):
+    """Cuts counted from the end of a length that varies."""
+
+    def forward(self, x):
+        return torch.cat([x[:, :, :-1].mean(-1), x[:, :, 1:-2].amax(-1), x[:, :, -1], x[:, :, -4], x[:, :, -3:].flatten(1), x[:, :, -5:-2].flatten(1), x[..., 2:].sum(-1)], 1)
+
+
+class Sizes(nn.Module):
+    """interpolate by sizes and by factors that are not whole, on what is computed and on what is stored."""
+
+    def __init__(self):
+        super().__init__()
+        self.table = nn.Parameter(torch.randn(1, 2, 7, 7))
+
+    def forward(self, x):
+        parts = [F.interpolate(x, size=(9, 17), mode='bilinear'), F.interpolate(x, scale_factor=(2.05, 1.7), mode='bilinear'),
+            F.interpolate(x, size=(4, 5), mode='bicubic'), F.interpolate(x, scale_factor=2.09, mode='nearest'), F.interpolate(x, size=(11, 13), mode='nearest'),
+            F.interpolate(x, size=(12, 20), mode='bilinear', align_corners=True), F.interpolate(x, scale_factor=2, mode='bicubic', align_corners=True),
+            F.interpolate(self.table, scale_factor=((9 + 0.1) / 7, (5 + 0.1) / 7), mode='bicubic'), F.interpolate(x[:, 0], size=23, mode='linear')]
+        return torch.cat([part.flatten() for part in parts])
+
+
+class Letters(nn.Module):
+    """einsum over stored and computed tensors: contractions, batches, sums, and products with nothing summed."""
+
+    def __init__(self):
+        super().__init__()
+        self.a = nn.Parameter(torch.randn(4, 3, 5))
+
+    def forward(self, x):
+        parts = [torch.einsum('bhtd,bhsd->bhts', x, x), torch.einsum('bhtd,hde->bteh', x, self.a[:2]),
+            torch.einsum('bhtd->bd', x), torch.einsum('ijk,k->ji', self.a, torch.linspace(-1.0, 2.0, 5)), torch.einsum('bhtd,bhtd->bt', x, x),
+            torch.einsum('bhtd,ijk->bi', x, self.a), torch.einsum('bt,bh->bht', x[:, 0, :, 0], x[:, :, 0, 0])]
+        return torch.cat([part.expand_as(part).flatten() for part in parts])
+
+
+class Trims(nn.Module):
+    """Complex numbers cut and turned before they are read, and a spectrum brought to a scale by its largest value."""
+
+    def forward(self, x):
+        z = torch.stft(x, 32, 8, window=torch.hann_window(32, dtype=x.dtype), return_complex=True)
+        loud = z[..., :-1].abs().square().clamp(min=0.1).log10()
+        loud = torch.maximum(loud, loud.max() - 1.5)
+        parts = [loud, z[:, 3:9].transpose(1, 2)[:, 1:].abs(), z.permute(2, 0, 1)[2:5].real.permute(1, 2, 0), z[:, -2].imag, z.unsqueeze(1).squeeze(1)[:, :4].abs(),
+            torch.log2(x.abs() + 1.0), torch.log1p(x.abs()), x.max(1, keepdim=True)[0], x.min(-1).values[:, None], torch.min(x, 0.5 * x)]
+        return torch.cat([part.flatten(1) for part in parts], 1)
+
+
 def write(name, model, example, free=None, longer=None, runs=True, training=False, exact=False):
     """Exports a model and runs it. exact runs it in double precision, where PyTorch's own rounding would hide ours."""
     model.train(training)
@@ -576,3 +624,7 @@ write('spreads', Spreads(), torch.randn(1, 4, 9), 2, torch.randn(1, 4, 77))
 write('listen', Listen(), torch.randn(1, 400), 1, torch.randn(1, 1300))
 write('spectra', Spectra(), torch.randn(2, 120), exact=True)
 write('masks_spectrum', MasksSpectrum(), torch.randn(2, 400), 1, torch.randn(2, 960))
+write('ends', Ends(), torch.randn(2, 3, 9), 2, torch.randn(2, 3, 40))
+write('sizes', Sizes(), torch.randn(1, 2, 6, 10))
+write('letters', Letters(), torch.randn(2, 2, 6, 3))
+write('trims', Trims(), torch.randn(2, 100), 1, torch.randn(2, 333), exact=True)

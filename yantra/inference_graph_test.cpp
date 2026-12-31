@@ -544,6 +544,14 @@ namespace {
         expect_shape(plan_one(layer, { floats({ 9, 2 }), floats({ 3, 9 }) }), { 9, 2 });
         expect_refusal(plan_one(layer, { floats({ 9, 2 }), floats({ 3, 10 }) }), "Slice");
         expect_refusal(plan_one(layer, { floats({ 9, 2 }), floats({ 3 }) }), "Slice");
+        const std::vector in { floats({ 9, 2 }) };
+        expect_shape(plan_one(nn::Slice { .axis = 0, .first = 1, .count = 1, .from_end = true }, in), { 1, 2 });
+        expect_shape(plan_one(nn::Slice { .axis = 0, .first = 9, .from_end = true }, in), { 9, 2 });
+        expect_shape(plan_one(nn::Slice { .axis = 0, .first = 2, .leave = 6 }, in), { 1, 2 });
+        expect_refusal(plan_one(nn::Slice { .axis = 0, .first = 2, .leave = 7 }, in), "Slice");
+        expect_refusal(plan_one(nn::Slice { .axis = 0, .first = 0, .from_end = true }, in), "Slice");
+        expect_refusal(plan_one(nn::Slice { .axis = 0, .first = 10, .from_end = true }, in), "Slice");
+        expect_refusal(plan_one(nn::Slice { .axis = 0, .first = 2, .count = 3, .from_end = true }, in), "Slice");
         expect_refusal(plan_one(nn::Slice { .axis = 0, .count = 2, .like = 1 }, { floats({ 9, 2 }), floats({ 3, 7 }) }), "Slice");
     }
 
