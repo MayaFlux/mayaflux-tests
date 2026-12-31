@@ -438,6 +438,30 @@ namespace {
             (std::vector { 1.0F, -endless, endless, 0.5F, -endless, 3.0F }));
     }
 
+    TYPED_TEST(InferenceExecutionContextTest, ANumberPicksItsRowAndOneThatNamesNoneIsNotANumber)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 2, 3 }));
+        const auto table = noise(5 * 7, 28);
+        const auto out = graph.add(nn::Lookup { .rows = 5, .width = 7 }, { in }, { graph.weight(*TensorData::from_values<float>(table, { 5, 7 })) });
+        graph.output(out);
+        InferenceExecutionContext context(graph, TensorSet {});
+        const std::vector picks { 4.0F, 0.0F, 5.0F, -1.0F, 2.0F, 4.0F };
+        context.set(in, { 2, 3 }, picks);
+        context.record();
+        EXPECT_EQ(context.spec(out)->shape, (Shape { 7, 2, 3 }));
+        const auto got = context.read(out);
+        ASSERT_EQ(got.size(), 42U);
+        for (size_t i = 0; i < got.size(); ++i) {
+            const float pick = picks[i % 6];
+            if (pick < 0.0F || pick >= 5.0F) {
+                EXPECT_TRUE(std::isnan(got[i])) << i;
+            } else {
+                EXPECT_EQ(got[i], table[static_cast<size_t>(pick) * 7 + i / 6]) << i;
+            }
+        }
+    }
+
     TYPED_TEST(InferenceExecutionContextTest, PositionsCountAsFarAsAnotherValueIsLong)
     {
         const auto got = run_one(nn::Positions { .like = 1 }, { { { 2, 131 }, noise(262, 27) } });

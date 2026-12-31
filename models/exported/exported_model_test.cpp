@@ -107,7 +107,7 @@ namespace {
     MAYAFLUX_EXPORTED_GPU_TEST(EveryModelGivesTheNumbersPyTorchGives)
     {
         for (const std::string name : { "detector", "holds_length", "encoder", "vit", "residual", "sequence", "shared", "planes",
-                 "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked", "by_hand", "made_masks", "products" }) {
+                 "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked", "by_hand", "made_masks", "products", "tokens", "language", "views" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -118,7 +118,7 @@ namespace {
 
     MAYAFLUX_EXPORTED_GPU_TEST(ALengthTheFileLeavesFreeMayBeAnother)
     {
-        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks" }) {
+        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -196,8 +196,26 @@ namespace {
     {
         expect_refused(exported_path("last_state"), "last state of an LSTM");
         expect_refused(exported_path("training"), "call eval()");
-        expect_refused(exported_path("tokens"), "input x does not hold float32");
         expect_refused(exported_path("writes_over_view"), "views of");
+    }
+
+    TEST(ExportedModelTest, AnInputThatWouldBeRoundedIsRefused)
+    {
+        ExportedProgramReader reader;
+        ASSERT_TRUE(reader.open(exported_path("shared")));
+        auto program = reader.program();
+        program.dtypes.at(program.inputs.front()) = Kakshya::TensorDType::of<double>();
+        const auto model = Yantra::translate_exported(program, [&](std::string_view name) { return reader.read(name); });
+        ASSERT_FALSE(model);
+        EXPECT_NE(model.error().find("holds neither float32 nor whole numbers"), std::string::npos) << model.error();
+    }
+
+    TEST(ExportedModelTest, ATableThatAlsoScoresIsHeldOnce)
+    {
+        const auto model = read_exported_model(exported_path("language"));
+        ASSERT_TRUE(model) << model.error();
+        const auto tables = std::ranges::count_if(model->weights.tensors, [](const auto& tensor) { return tensor.spec().shape == std::vector<uint64_t> { 40, 16 }; });
+        EXPECT_EQ(tables, 1);
     }
 
     TEST(ExportedModelTest, AnArgumentNobodyHandlesIsRefusedAndNotDropped)

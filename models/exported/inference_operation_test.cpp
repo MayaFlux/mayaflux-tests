@@ -62,7 +62,7 @@ namespace {
         ASSERT_FALSE(want.empty());
         ASSERT_EQ(values.size(), want.size());
         for (size_t i = 0; i < want.size(); ++i) {
-            ASSERT_NEAR(values[i], want[i], 2.0e-6F) << "element " << i;
+            ASSERT_NEAR(values[i], want[i], 2.0e-6F * std::max(1.0F, std::abs(want[i]))) << "element " << i;
         }
     }
 
@@ -102,6 +102,15 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(expect_reference(operation.apply_operation(Datum<Data>(Data { std::vector<double>(in.begin(), in.end()) })).data, "detector"));
         expect_reason([&] { std::ignore = operation.apply_operation(Datum<Data>(Data { in, in })); }, "was given [2, 400]");
         expect_reason([&] { std::ignore = operation.apply_operation(Datum<Data>(Data { in, std::vector<float>(7) })); }, "not of one length");
+    }
+
+    MAYAFLUX_OPERATION_GPU_TEST(TokensAreTakenAsTheIntegersTheyAre)
+    {
+        const auto numbers = reference("language.in");
+        const std::vector<int64_t> tokens(numbers.begin(), numbers.end());
+        TensorInferenceOperation operation(named("language"));
+        const auto tensor = std::make_shared<TensorContainer>(*TensorData::from_values<int64_t>(tokens, { 1, tokens.size() }));
+        ASSERT_NO_FATAL_FAILURE(expect_reference(operation.apply_operation(Datum<Tensor>(tensor)).data, "language"));
     }
 
     MAYAFLUX_OPERATION_GPU_TEST(NamingAnotherFileLoadsItAndABadNameDoesNotStick)

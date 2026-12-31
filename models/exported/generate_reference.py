@@ -355,6 +355,40 @@ class Products(nn.Module):
         return d + e[:, None] + f.mean(1) + torch.where(d > 0, 1.0, d) + torch.where(d.ne(0.0), d, 2.0)
 
 
+class Language(nn.Module):
+    """Tokens and their positions through two blocks, to scores whose weights are those of the tokens."""
+
+    def __init__(self):
+        super().__init__()
+        self.tokens = nn.Embedding(40, 16)
+        self.positions = nn.Embedding(64, 16)
+        self.blocks = nn.ModuleList([ByHand(), Gpt()])
+        self.norm = nn.LayerNorm(16)
+        self.score = nn.Linear(16, 40, bias=False)
+        self.score.weight = self.tokens.weight
+
+    def forward(self, x):
+        y = self.tokens(x) + self.positions(torch.arange(x.shape[1], device=x.device))
+        for block in self.blocks:
+            y = block(y)
+        return self.score(self.norm(y))
+
+
+class Views(nn.Module):
+    """Weights seen transposed, cut, repeated and reshaped, one of them after another."""
+
+    def __init__(self):
+        super().__init__()
+        self.table = nn.Parameter(torch.randn(6, 4, 5))
+
+    def forward(self, x):
+        a = self.table.permute(2, 0, 1)[1:4, 2:]
+        b = a.transpose(0, 1)[:, 1].reshape(2, 8)
+        c = self.table[:1, :, 2:3].expand(3, -1, 7)[1:].flatten(1)
+        d = self.table[3].t().unsqueeze(1).expand(-1, 2, -1)[..., 1:]
+        return x @ b + (x @ c)[:, 20:28] + F.linear(x, b.t()) * d[2, 1, 1] + d.transpose(0, 1)[1, :2].sum()
+
+
 def write(name, model, example, free=None, longer=None, runs=True, training=False, exact=False):
     """Exports a model and runs it. exact runs it in double precision, where PyTorch's own rounding would hide ours."""
     model.train(training)
@@ -382,7 +416,7 @@ write('writes_over_view', WritesOverView(), torch.randn(3, 4), runs=False)
 write('unknown', Unknown(), torch.randn(3, 4), runs=False)
 write('masked', Masked(), torch.randn(1, 2, 5, 4))
 write('last_state', LastState(), torch.randn(1, 5, 4), runs=False)
-write('tokens', Tokens(), torch.randint(0, 10, (1, 5)), runs=False)
+write('tokens', Tokens(), torch.randint(0, 10, (1, 5)))
 write('training', nn.Sequential(nn.Linear(4, 4), nn.Dropout(0.5)), torch.randn(3, 4), runs=False, training=True)
 write('gpt', Gpt(), torch.randn(1, 7, 16), 1, torch.randn(1, 70, 16))
 write('mobile', Mobile(), torch.randn(2, 3, 9, 14))
@@ -394,3 +428,5 @@ write('masks', Masks(), torch.randn(1, 9, 8), 1, torch.randn(1, 33, 8))
 write('by_hand', ByHand(), torch.randn(1, 7, 16), 1, torch.randn(1, 60, 16))
 write('made_masks', MadeMasks(), torch.randn(1, 7, 16), 1, torch.randn(1, 29, 16), exact=True)
 write('products', Products(), torch.randn(3, 6, 5))
+write('language', Language(), torch.randint(0, 40, (1, 7)), 1, torch.randint(0, 40, (1, 50)))
+write('views', Views(), torch.randn(3, 2))
