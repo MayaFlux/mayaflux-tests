@@ -1,6 +1,8 @@
 #include "gtest/gtest.h"
 #include "../support/test_metadata.hpp"
 
+#include "MayaFlux/Transitive/Facet/Accessor.hpp"
+
 #include "MayaFlux/IO/Keys.hpp"
 #include "MayaFlux/Kriya/Awaiters/EventAwaiter.hpp"
 #include "MayaFlux/Kriya/Awaiters/GetPromise.hpp"
@@ -184,18 +186,23 @@ TEST(EventCoroutineTest, CancelledHandlerRunsOnceMoreOnTheNextMatchingInput)
     EXPECT_TRUE(handler.is_active());
 }
 
-TEST(EventCoroutineTest, StateDictionaryStoresTypedValues)
+TEST(EventCoroutineTest, AStructOfStateFollowsAMovedEvent)
 {
+    struct Count {
+        int value {};
+    };
+
     Vruta::WindowEventSource source;
     Log log;
     auto handler = one_shot(source, &log);
+    handler.set_state(Count { 3 });
 
-    handler.set_state("count", 3);
+    const Vruta::Event moved = std::move(handler);
 
-    const int* count = handler.get_state<int>("count");
-    ASSERT_NE(count, nullptr);
-    EXPECT_EQ(*count, 3);
-    EXPECT_EQ(handler.get_state<float>("count"), nullptr);
+    ASSERT_NE(moved.get_state<Count>(), nullptr);
+    EXPECT_EQ(moved.get_state<Count>()->value, 3);
+    EXPECT_EQ(handler.get_state<Count>(), nullptr);
+    EXPECT_TRUE(handler.described_states().empty());
 }
 
 TEST(EventCoroutineTest, UnaddedHandlerStaysAtItsKickAndDoesNotReceiveEvents)

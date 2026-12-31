@@ -1715,4 +1715,90 @@ TEST_F(PatternTest, ACompletionCanStartTheNextPhrase)
     EXPECT_FALSE(second->is_active());
 }
 
+//-----------------------------------------------------------------------------
+// PatternState
+//-----------------------------------------------------------------------------
+
+TEST_F(PatternTest, TheStateHasTheGapsBeforeAnyStepAndGoesRoundThem)
+{
+    auto routine = Kriya::pattern(
+        [](uint64_t index) { return static_cast<int>(index) * 10; }, [](int) { }, std::vector<double> { 0.25, 0.5 });
+    const auto* at = routine->get_state<Kriya::PatternState>();
+    ASSERT_NE(at, nullptr);
+    EXPECT_EQ(at->step, 0U);
+    EXPECT_TRUE(at->value.empty());
+    EXPECT_EQ(at->gaps, (std::vector<double> { 0.25, 0.5 }));
+
+    scheduler->add_task(routine);
+    run_seconds(0.1);
+    EXPECT_EQ(at->step, 1U);
+    EXPECT_EQ(at->gap, 0U);
+
+    run_seconds(1.0);
+    EXPECT_EQ(at->step, 4U);
+    EXPECT_EQ(at->value, std::vector<double> { 30.0 });
+    EXPECT_EQ(at->gap, 1U);
+    EXPECT_EQ(at->wait, 0.5);
+    EXPECT_EQ(at->pass, 1U);
+}
+
+TEST_F(PatternTest, TheStateHasTheArrayTheFunctionReturnedLast)
+{
+    auto routine = Kriya::pattern(
+        [](uint64_t index) { return index; }, [](uint64_t) { },
+        [](uint64_t pass) { return pass == 0 ? std::vector<double> { 0.1 } : std::vector<double> { 0.2, 0.3 }; });
+    const auto* at = routine->get_state<Kriya::PatternState>();
+    ASSERT_NE(at, nullptr);
+    scheduler->add_task(routine);
+
+    run_seconds(0.05);
+    EXPECT_EQ(at->gaps, std::vector<double> { 0.1 });
+    run_seconds(0.3);
+    EXPECT_EQ(at->gaps, (std::vector<double> { 0.2, 0.3 }));
+    EXPECT_EQ(at->gap, 1U);
+    EXPECT_EQ(at->pass, 1U);
+}
+
+TEST_F(PatternTest, TheStateKeepsNumbersOutOfVectorsAndAnyAndNothingOfOtherTypes)
+{
+    const auto value_of = [this](auto generator, auto callback) {
+        auto routine = Kriya::pattern(generator, callback, std::vector<double> { 1.0 });
+        scheduler->add_task(routine);
+        run_seconds(0.01);
+        const auto* at = routine->template get_state<Kriya::PatternState>();
+        EXPECT_EQ(at->step, 1U);
+        return at->value;
+    };
+
+    EXPECT_EQ(value_of([](uint64_t) { return glm::vec2(1.F, 2.F); }, [](glm::vec2) { }), (std::vector<double> { 1.0, 2.0 }));
+    EXPECT_EQ(value_of([](uint64_t) { return std::any(0.5F); }, [](const std::any&) { }), std::vector<double> { 0.5 });
+    EXPECT_TRUE(value_of([](uint64_t) { return std::any(std::string("a")); }, [](const std::any&) { }).empty());
+    EXPECT_TRUE(value_of([](uint64_t) { return std::string("a"); }, [](const std::string&) { }).empty());
+}
+
+TEST_F(PatternTest, ValuesThatCanOnlyBeMovedStillReachTheCallback)
+{
+    auto seen = std::make_shared<PatternLog<int>>();
+    auto routine = Kriya::pattern(
+        [](uint64_t) { return std::make_unique<int>(7); },
+        [seen](std::unique_ptr<int> value) { seen->add(*value); }, std::vector<double> { 1.0 });
+    scheduler->add_task(routine);
+    run_seconds(0.01);
+
+    EXPECT_EQ(seen->items(), std::vector<int> { 7 });
+}
+
+TEST_F(PatternTest, ARangeGivesItsElementsByReference)
+{
+    std::vector<const int*> places;
+    auto routine = Kriya::pattern(
+        Kriya::recurring(std::vector<int> { 5 }), [&places](const int& value) { places.push_back(&value); },
+        std::vector<double> { 0.01 });
+    scheduler->add_task(routine);
+    run_seconds(0.015);
+
+    ASSERT_EQ(places.size(), 2U);
+    EXPECT_EQ(places[0], places[1]);
+}
+
 } // namespace MayaFlux::Test

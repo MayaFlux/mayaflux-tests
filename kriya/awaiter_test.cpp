@@ -191,18 +191,22 @@ namespace {
         ++*ticks;
     }
 
+    struct Tag {
+        int value {};
+    };
+
     Vruta::SoundRoutine get_audio(uint64_t* seen_next)
     {
         auto& promise = co_await Kriya::GetAudioPromise {};
         *seen_next = promise.next_sample;
-        promise.set_state<int>("tag", 42);
+        promise.set_state(Tag { 42 });
     }
 
     Vruta::GraphicsRoutine get_graphics(uint64_t* seen_frame)
     {
         auto& promise = co_await Kriya::GetGraphicsPromise {};
         *seen_frame = promise.next_frame;
-        promise.set_state<int>("tag", 42);
+        promise.set_state(Tag { 42 });
     }
 
     Vruta::CrossRoutine get_cross(uint64_t* seen_sample, uint64_t* seen_frame)
@@ -210,7 +214,7 @@ namespace {
         auto& promise = co_await Kriya::GetCrossPromise {};
         *seen_sample = promise.next_sample.load();
         *seen_frame = promise.next_frame.load();
-        promise.set_state<int>("tag", 42);
+        promise.set_state(Tag { 42 });
     }
 
     template <typename Awaitable, typename Handle>
@@ -824,9 +828,9 @@ TEST(GetPromiseAwaiterTest, AudioResumeHandsOverTheRoutinesOwnPromise)
     EXPECT_EQ(seen, 7U);
     EXPECT_FALSE(routine.is_active());
 
-    const int* tag = routine.get_state<int>("tag");
+    const auto* tag = routine.get_state<Tag>();
     ASSERT_NE(tag, nullptr);
-    EXPECT_EQ(*tag, 42);
+    EXPECT_EQ(tag->value, 42);
 }
 
 TEST(GetPromiseAwaiterTest, AudioResumesOnAnyNonNoneContext)
@@ -847,7 +851,7 @@ TEST(GetPromiseAwaiterTest, AudioNoneContextDoesNotRelease)
     EXPECT_TRUE(routine.is_active());
     EXPECT_EQ(routine.get_delay_context(), Vruta::DelayContext::AWAIT);
     EXPECT_EQ(seen, 999U);
-    EXPECT_EQ(routine.get_state<int>("tag"), nullptr);
+    EXPECT_EQ(routine.get_state<Tag>(), nullptr);
 }
 
 TEST(GetPromiseAwaiterTest, GraphicsResumeHandsOverTheFrameAndPromise)
@@ -860,9 +864,9 @@ TEST(GetPromiseAwaiterTest, GraphicsResumeHandsOverTheFrameAndPromise)
     EXPECT_EQ(seen, 9U);
     EXPECT_FALSE(routine.is_active());
 
-    const int* tag = routine.get_state<int>("tag");
+    const auto* tag = routine.get_state<Tag>();
     ASSERT_NE(tag, nullptr);
-    EXPECT_EQ(*tag, 42);
+    EXPECT_EQ(tag->value, 42);
 }
 
 TEST(GetPromiseAwaiterTest, GraphicsNoneContextDoesNotRelease)
@@ -887,9 +891,9 @@ TEST(GetPromiseAwaiterTest, CrossResumeHandsOverBothClocksAndPromise)
     EXPECT_EQ(seen_frame, 6U);
     EXPECT_FALSE(routine.is_active());
 
-    const int* tag = routine.get_state<int>("tag");
+    const auto* tag = routine.get_state<Tag>();
     ASSERT_NE(tag, nullptr);
-    EXPECT_EQ(*tag, 42);
+    EXPECT_EQ(tag->value, 42);
 }
 
 TEST(GetPromiseAwaiterTest, CrossNoneContextDoesNotRelease)

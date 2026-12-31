@@ -371,34 +371,71 @@ TEST_P(RoutineContractTest, RestartRearmsAndResumesASuspendedRoutine)
     routine->set_auto_resume(false);
     EXPECT_TRUE(routine->restart());
     EXPECT_TRUE(routine->get_auto_resume());
-    const bool* flag = routine->get_state<bool>("restart");
-    ASSERT_NE(flag, nullptr);
-    EXPECT_TRUE(*flag);
     EXPECT_EQ(probe.ticks, 2);
 
     EXPECT_FALSE(routine->restart());
 }
 
-TEST_P(RoutineContractTest, StateDictionaryStoresTypedValues)
+TEST_P(RoutineContractTest, AStructOfStateIsFoundByItsTypeAlone)
 {
+    struct Tempo {
+        float value {};
+    };
+    struct Bar {
+        float value {};
+    };
+
+    Probe probe;
+    auto routine = make_once(GetParam(), &probe);
+    auto other = make_once(GetParam(), &probe);
+
+    EXPECT_EQ(routine->get_state<Tempo>(), nullptr);
+    routine->set_state(Tempo { 2.F });
+    routine->set_state(Bar { 3.F });
+
+    ASSERT_NE(routine->get_state<Tempo>(), nullptr);
+    EXPECT_EQ(routine->get_state<Tempo>()->value, 2.F);
+    EXPECT_EQ(routine->get_state<Bar>()->value, 3.F);
+    EXPECT_EQ(other->get_state<Tempo>(), nullptr);
+}
+
+TEST_P(RoutineContractTest, AStructOfStateStaysWhereItIsWhenOthersAreAddedOrItIsSetAgain)
+{
+    struct Kept {
+        std::vector<int> values;
+    };
+    struct A { };
+    struct B { };
+    struct C { };
+
     Probe probe;
     auto routine = make_once(GetParam(), &probe);
 
-    routine->set_state("count", 7);
-    routine->update_params("scale", 2.5, "label", std::string("wave"));
+    auto* kept = routine->set_state(Kept { { 1 } });
+    ASSERT_NE(kept, nullptr);
+    routine->set_state(A {});
+    routine->set_state(B {});
+    routine->set_state(C {});
+    EXPECT_EQ(routine->set_state(Kept { { 2, 3 } }), kept);
 
-    const int* count = routine->get_state<int>("count");
-    ASSERT_NE(count, nullptr);
-    EXPECT_EQ(*count, 7);
-    const double* scale = routine->get_state<double>("scale");
-    ASSERT_NE(scale, nullptr);
-    EXPECT_EQ(*scale, 2.5);
-    const std::string* label = routine->get_state<std::string>("label");
-    ASSERT_NE(label, nullptr);
-    EXPECT_EQ(*label, "wave");
+    EXPECT_EQ(routine->get_state<Kept>(), kept);
+    EXPECT_EQ(kept->values, (std::vector<int> { 2, 3 }));
+}
 
-    EXPECT_EQ(routine->get_state<float>("count"), nullptr);
-    EXPECT_EQ(routine->get_state<int>("missing"), nullptr);
+TEST_P(RoutineContractTest, AStructOfStateGoesWithTheRoutine)
+{
+    struct Holder {
+        std::shared_ptr<int> held;
+    };
+
+    Probe probe;
+    auto held = std::make_shared<int>(1);
+    auto routine = make_once(GetParam(), &probe);
+    routine->set_state(Holder { held });
+    EXPECT_EQ(held.use_count(), 2);
+
+    routine.reset();
+    EXPECT_EQ(held.use_count(), 1);
 }
 
 TEST_P(RoutineContractTest, DestroyingTheRoutineDestroysItsFrame)

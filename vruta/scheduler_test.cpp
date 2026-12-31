@@ -437,7 +437,6 @@ TEST_F(SchedulerTest, NullAndUnknownLookupsAreHarmless)
 
     EXPECT_TRUE(scheduler->get_task_names().empty());
     EXPECT_EQ(scheduler->get_task("does_not_exist"), nullptr);
-    EXPECT_EQ(scheduler->get_task_state<float>("does_not_exist", "value"), nullptr);
 }
 
 //-----------------------------------------------------------------------------
@@ -1492,14 +1491,14 @@ TEST_F(SchedulerTest, RestartTaskReturnsALineToItsStart)
 
     scheduler->process_token(SchedToken::SAMPLE_ACCURATE, scheduler->seconds_to_samples(0.1) + 1);
 
-    auto* value = scheduler->get_task_state<float>("ramp", "current_value");
-    ASSERT_NE(value, nullptr);
-    EXPECT_NEAR(*value, 1.0F, 0.001F);
+    const auto* ramp = line->get_state<Kriya::LineState>();
+    ASSERT_NE(ramp, nullptr);
+    EXPECT_NEAR(ramp->value, 1.0F, 0.001F);
 
     scheduler->restart_task("ramp");
     scheduler->process_token(SchedToken::SAMPLE_ACCURATE, 1);
 
-    EXPECT_NEAR(*value, 0.0F, 0.02F);
+    EXPECT_NEAR(ramp->value, 0.0F, 0.02F);
 }
 
 TEST_F(SchedulerTest, RestartOfAnUnknownNameDoesNothing)
@@ -1551,27 +1550,6 @@ INSTANTIATE_TEST_SUITE_P(
     ActivityTest,
     ::testing::Values(SchedToken::SAMPLE_ACCURATE, SchedToken::FRAME_ACCURATE, SchedToken::MULTI_RATE),
     [](const ::testing::TestParamInfo<SchedToken>& info) { return token_label(info.param); });
-
-TEST_F(SchedulerTest, TaskStateIsReadableByName)
-{
-    auto line = std::make_shared<Vruta::SoundRoutine>(Kriya::line(0.0F, 10.0F, 0.1F, 5, false));
-    scheduler->add_task(line, { .name = "state_test", .initialize = true });
-    EXPECT_EQ(scheduler->get_task_state<float>("state_test", "current_value"), nullptr);
-
-    scheduler->process_token(SchedToken::SAMPLE_ACCURATE, 1);
-
-    auto* value = scheduler->get_task_state<float>("state_test", "current_value");
-    ASSERT_NE(value, nullptr);
-    EXPECT_FLOAT_EQ(*value, 0.0F);
-
-    auto accessor = scheduler->create_value_accessor<float>("state_test", "current_value");
-    EXPECT_FLOAT_EQ(accessor(), 0.0F);
-
-    scheduler->process_token(SchedToken::SAMPLE_ACCURATE, scheduler->seconds_to_samples(0.05));
-
-    EXPECT_GT(accessor(), 0.0F);
-    EXPECT_LT(accessor(), 10.0F);
-}
 
 //-----------------------------------------------------------------------------
 // Token processors

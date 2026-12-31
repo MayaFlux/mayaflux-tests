@@ -415,17 +415,17 @@ TEST_P(LineTest, StartsAtTheStartAndEndsAtTheEnd)
         Kriya::line(param.start, param.end, param.duration, param.step, param.restartable));
     scheduler->add_task(routine, { .initialize = true });
 
-    auto value = routine->get_state<float>("current_value");
-    ASSERT_NE(value, nullptr);
-    EXPECT_FLOAT_EQ(*value, param.start);
+    const auto* line = routine->get_state<Kriya::LineState>();
+    ASSERT_NE(line, nullptr);
+    EXPECT_FLOAT_EQ(line->value, param.start);
 
     run_seconds(param.duration / 2);
 
-    EXPECT_NEAR(*value, (param.start + param.end) / 2, 0.1F * range);
+    EXPECT_NEAR(line->value, (param.start + param.end) / 2, 0.1F * range);
 
     run_seconds(param.duration / 2);
 
-    EXPECT_NEAR(*value, param.end, 0.001F * range);
+    EXPECT_NEAR(line->value, param.end, 0.001F * range);
 }
 
 TEST_P(LineTest, StateSurvivesBetweenSteps)
@@ -438,15 +438,31 @@ TEST_P(LineTest, StateSurvivesBetweenSteps)
 
     run_seconds(param.duration / 2);
 
-    auto value = routine->get_state<float>("current_value");
-    ASSERT_NE(value, nullptr);
+    const auto* line = routine->get_state<Kriya::LineState>();
+    ASSERT_NE(line, nullptr);
 
     const float lower = std::min(param.start, param.end);
     const float upper = std::max(param.start, param.end);
-    EXPECT_GT(*value, lower);
-    EXPECT_LT(*value, upper);
+    EXPECT_GT(line->value, lower);
+    EXPECT_LT(line->value, upper);
 
     EXPECT_TRUE(scheduler->cancel_task("persistent_line"));
+}
+
+TEST_P(LineTest, FollowsAnEndWrittenWhileItRuns)
+{
+    const auto& param = GetParam();
+    auto routine = std::make_shared<Vruta::SoundRoutine>(
+        Kriya::line(param.start, param.end, param.duration, param.step, param.restartable));
+    scheduler->add_task(routine, { .initialize = true });
+
+    auto* line = routine->get_state<Kriya::LineState>();
+    ASSERT_NE(line, nullptr);
+    const float middle = (param.start + param.end) / 2;
+    line->end = middle;
+    run_seconds(param.duration);
+
+    EXPECT_FLOAT_EQ(line->value, middle);
 }
 
 TEST_P(LineTest, RestartReturnsToTheStart)
@@ -463,17 +479,17 @@ TEST_P(LineTest, RestartReturnsToTheStart)
 
     run_seconds(param.duration);
 
-    auto value = routine->get_state<float>("current_value");
-    ASSERT_NE(value, nullptr);
-    EXPECT_NEAR(*value, param.end, 0.001F * range);
+    const auto* line = routine->get_state<Kriya::LineState>();
+    ASSERT_NE(line, nullptr);
+    EXPECT_NEAR(line->value, param.end, 0.001F * range);
 
     routine->restart();
     run_samples(1);
 
-    EXPECT_NEAR(*value, param.start, 0.02F * range);
+    EXPECT_NEAR(line->value, param.start, 0.02F * range);
 
     run_seconds(param.duration / 2);
-    EXPECT_NEAR(*value, (param.start + param.end) / 2, 0.05F * range);
+    EXPECT_NEAR(line->value, (param.start + param.end) / 2, 0.05F * range);
 }
 
 INSTANTIATE_TEST_SUITE_P(

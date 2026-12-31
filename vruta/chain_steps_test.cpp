@@ -2,6 +2,7 @@
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Kriya/Chain.hpp"
+#include "MayaFlux/Transitive/Facet/Accessor.hpp"
 #include "MayaFlux/Vruta/BroadcastSource.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 
@@ -498,6 +499,75 @@ TEST_F(ChainStepsTest, LanesDoNotKeepTheirSchedulerAlive)
 
     EXPECT_TRUE(watched.expired());
     EXPECT_EQ(held.use_count(), 1);
+}
+
+//-----------------------------------------------------------------------------
+// ChainState
+//-----------------------------------------------------------------------------
+
+TEST_F(ChainStepsTest, TheStateSaysWhatTheStepsAreBeforeAnyRan)
+{
+    bool open = false;
+    Kriya::EventChain chain(scheduler);
+    chain.then([] { }, 0.01).when([&open] { return open; }, [] { }).times(3).start();
+
+    const auto* at = chain.routine()->get_state<Kriya::ChainState>();
+    ASSERT_NE(at, nullptr);
+    ASSERT_EQ(at->steps.size(), 2U);
+    EXPECT_EQ(at->steps[0].delay_seconds, 0.01);
+    EXPECT_FALSE(at->steps[0].waits);
+    EXPECT_TRUE(at->steps[1].waits);
+    EXPECT_EQ(at->passes, 3U);
+    EXPECT_FALSE(at->endless);
+}
+
+TEST_F(ChainStepsTest, TheStateFollowsTheChainOverStepsAndPasses)
+{
+    bool open = false;
+    Kriya::EventChain chain(scheduler);
+    chain.then([] { }, 0.01)
+        .when([&open] { return std::exchange(open, false); }, [] { })
+        .then([] { }, 0.01)
+        .times(2)
+        .start();
+    const auto* at = chain.routine()->get_state<Kriya::ChainState>();
+    ASSERT_NE(at, nullptr);
+
+    run_seconds(0.005);
+    EXPECT_EQ(at->step, 0U);
+    run_seconds(0.02);
+    EXPECT_EQ(at->step, 1U);
+    EXPECT_EQ(at->pass, 0U);
+
+    open = true;
+    run_seconds(0.005);
+    EXPECT_EQ(at->step, 2U);
+    run_seconds(0.01);
+    EXPECT_EQ(at->step, 0U);
+    EXPECT_EQ(at->pass, 1U);
+}
+
+TEST_F(ChainStepsTest, ChainsAtOnceEachKeepAStateOfTheirOwn)
+{
+    Kriya::EventChain quick(scheduler);
+    Kriya::EventChain slow(scheduler);
+    quick.then([] { }, 0.001).then([] { }, 1.0).start();
+    slow.then([] { }, 1.0).then([] { }, 1.0).start();
+
+    run_seconds(0.01);
+
+    EXPECT_EQ(quick.routine()->get_state<Kriya::ChainState>()->step, 1U);
+    EXPECT_EQ(slow.routine()->get_state<Kriya::ChainState>()->step, 0U);
+}
+
+TEST_F(ChainStepsTest, TheStateIsListedWithNothingKnownOfItsType)
+{
+    Kriya::EventChain chain(scheduler);
+    chain.then([] { }, 0.01).start();
+
+    auto trees = chain.routine()->described_states();
+    ASSERT_EQ(trees.size(), 1U);
+    EXPECT_NE(trees.front().find(FacetMember<&Kriya::ChainState::step>::id()), nullptr);
 }
 
 }
