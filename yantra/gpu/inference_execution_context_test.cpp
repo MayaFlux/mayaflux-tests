@@ -1,0 +1,585 @@
+#include "gtest/gtest.h"
+#include "../../support/test_metadata.hpp"
+
+#include <random>
+
+#include "../../support/gpu_dispatch_test_support.hpp"
+
+#include "MayaFlux/Yantra/ComputePipeline.hpp"
+#include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
+#include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
+#include "MayaFlux/Yantra/Executors/TensorKernels/Blocks.hpp"
+#include "MayaFlux/Yantra/Transformers/GpuTransformer.hpp"
+
+MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
+
+namespace MayaFlux::Test {
+namespace {
+
+    using namespace GpuDispatch;
+    using Kakshya::TensorContainer;
+    using Kakshya::TensorData;
+    using Kakshya::TensorDType;
+    using Kakshya::TensorSet;
+    using Kakshya::TensorSpec;
+    using Yantra::Datum;
+    using Yantra::DependencyStage;
+    using Yantra::ExecutionContext;
+    using Yantra::GpuDispatchRecorder;
+    using Yantra::GpuTransformer;
+    using Yantra::InferenceExecutionContext;
+    using Yantra::InferenceGraph;
+    using Shape = std::vector<uint64_t>;
+    using Tensor = std::shared_ptr<TensorContainer>;
+    namespace nn = Yantra::TensorKernels;
+
+    uint64_t count_of(const Shape& shape)
+    {
+        return std::accumulate(shape.begin(), shape.end(), uint64_t { 1 }, std::multiplies<> {});
+    }
+
+    TensorSpec floats(Shape shape)
+    {
+        return TensorSpec::contiguous(TensorDType::of<float>(), std::move(shape));
+    }
+
+    std::vector<float> noise(size_t count, uint32_t seed, float reach = 1.0F)
+    {
+        std::mt19937 engine(seed);
+        std::uniform_real_distribution<float> draw(-reach, reach);
+        std::vector<float> out(count);
+        std::ranges::generate(out, [&] { return draw(engine); });
+        return out;
+    }
+
+    /** Weights of a checkpoint, made as they are asked for. */
+    struct Checkpoint {
+        TensorSet set;
+        uint32_t seed { 100 };
+
+        InferenceGraph::Weight add(InferenceGraph& graph, const Shape& shape, float reach = 0.5F)
+        {
+            const std::string name = "w" + std::to_string(set.tensors.size());
+            set.tensors.push_back(*TensorData::from_values<float>(noise(count_of(shape), seed++, reach), shape, name));
+            return graph.weight(nn::TensorRequirement { name, shape });
+        }
+
+        [[nodiscard]] std::vector<float> values(size_t index) const { return *set.tensors[index].to_vector<float>(); }
+    };
+
+    void expect_near(const std::vector<float>& got, const std::vector<double>& want, double tolerance)
+    {
+        ASSERT_EQ(got.size(), want.size());
+        for (size_t i = 0; i < got.size(); ++i) {
+            ASSERT_NEAR(got[i], want[i], tolerance) << "element " << i;
+        }
+    }
+
+    /** Runs one layer over the inputs given. */
+    std::vector<float> run_one(InferenceGraph::Layer layer, const std::vector<std::pair<Shape, std::vector<float>>>& inputs)
+    {
+        InferenceGraph graph;
+        std::vector<InferenceGraph::Value> from;
+        for (const auto& [shape, values] : inputs) {
+            from.push_back(graph.input(floats(shape)));
+        }
+        const auto out = graph.add(std::move(layer), from);
+        graph.output(out);
+        InferenceExecutionContext context(graph, TensorSet {});
+        for (size_t i = 0; i < inputs.size(); ++i) {
+            context.set(from[i], inputs[i].first, inputs[i].second);
+        }
+        context.record();
+        return context.read(out);
+    }
+
+    template <typename Fixture>
+    class InferenceExecutionContextTest : public Fixture { };
+
+    using HardwareOptions = ::testing::Types<GpuDispatchFixture<true>, GpuDispatchFixture<false>>;
+    TYPED_TEST_SUITE(InferenceExecutionContextTest, HardwareOptions);
+
+    TYPED_TEST(InferenceExecutionContextTest, EveryOrderOfUpToFourAxesAgreesWithTheHost)
+    {
+        for (const Shape& shape : { Shape { 131 }, Shape { 7, 19 }, Shape { 5, 3, 11 }, Shape { 3, 5, 2, 7 } }) {
+            const auto values = noise(count_of(shape), 1);
+            std::vector<uint32_t> order(shape.size());
+            std::iota(order.begin(), order.end(), 0U);
+            do {
+                const auto got = run_one(nn::Permute { order }, { { shape, values } });
+                std::vector<double> want;
+                Shape at(shape.size(), 0);
+                const std::function<void(size_t)> walk = [&](size_t axis) {
+                    if (axis == order.size()) {
+                        size_t index = 0;
+                        for (size_t i = 0; i < shape.size(); ++i) {
+                            index = index * shape[i] + at[i];
+                        }
+                        want.push_back(values[index]);
+                        return;
+                    }
+                    auto& along = at[order[axis]];
+                    for (along = 0; along < shape[order[axis]]; ++along) {
+                        walk(axis + 1);
+                    }
+                };
+                walk(0);
+                ASSERT_NO_FATAL_FAILURE(expect_near(got, want, 0.0));
+            } while (std::ranges::next_permutation(order).found);
+        }
+    }
+
+    /** Convolution over time, a recurrence and a dense layer in double, on the host. */
+    std::vector<double> host_recurrent(const std::vector<float>& audio, const Checkpoint& weights, size_t hidden, size_t kernel, size_t stride, size_t out)
+    {
+        const auto taps = weights.values(0);
+        const auto offset = weights.values(1);
+        const size_t steps = (audio.size() - kernel) / stride + 1;
+        std::vector<std::vector<double>> x(steps, std::vector<double>(hidden));
+        for (size_t t = 0; t < steps; ++t) {
+            for (size_t c = 0; c < hidden; ++c) {
+                double sum = offset[c];
+                for (size_t k = 0; k < kernel; ++k) {
+                    sum += static_cast<double>(taps[c * kernel + k]) * audio[t * stride + k];
+                }
+                x[t][c] = std::max(sum, 0.0);
+            }
+        }
+        const auto w_ih = weights.values(2);
+        const auto w_hh = weights.values(3);
+        const auto b_ih = weights.values(4);
+        const auto b_hh = weights.values(5);
+        const auto dense = weights.values(6);
+        const auto sigmoid = [](double v) { return 1.0 / (1.0 + std::exp(-v)); };
+        std::vector<double> h(hidden, 0.0);
+        std::vector<double> c(hidden, 0.0);
+        std::vector<double> result(out * steps);
+        for (size_t t = 0; t < steps; ++t) {
+            std::vector<double> gates(4 * hidden);
+            for (size_t r = 0; r < gates.size(); ++r) {
+                gates[r] = static_cast<double>(b_ih[r]) + b_hh[r];
+                for (size_t j = 0; j < hidden; ++j) {
+                    gates[r] += w_ih[r * hidden + j] * x[t][j] + w_hh[r * hidden + j] * h[j];
+                }
+            }
+            for (size_t u = 0; u < hidden; ++u) {
+                c[u] = sigmoid(gates[hidden + u]) * c[u] + sigmoid(gates[u]) * std::tanh(gates[2 * hidden + u]);
+                h[u] = sigmoid(gates[3 * hidden + u]) * std::tanh(c[u]);
+            }
+            for (size_t o = 0; o < out; ++o) {
+                double sum = 0.0;
+                for (size_t j = 0; j < hidden; ++j) {
+                    sum += dense[o * hidden + j] * h[j];
+                }
+                result[o * steps + t] = sigmoid(sum);
+            }
+        }
+        return result;
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AConvolutionOverTimeIntoARecurrenceAgreesWithADoubleHostPassAtEverySize)
+    {
+        constexpr uint32_t hidden = 24;
+        constexpr uint32_t kernel = 5;
+        constexpr uint32_t stride = 3;
+        InferenceGraph graph;
+        Checkpoint weights;
+        const auto audio = graph.input(floats({ 1, 1, 0 }));
+        const auto taps = weights.add(graph, { hidden, 1, kernel });
+        const auto offset = weights.add(graph, { hidden });
+        auto value = graph.add(nn::Conv1d { .c_in = 1, .c_out = hidden, .kernel = kernel, .stride = stride, .activation = nn::Activation::Relu },
+            { audio }, { taps, offset });
+        value = graph.add(nn::Permute { { 1, 0 } }, { graph.add(nn::Reshape { { hidden, 0 } }, { value }) });
+        std::vector<InferenceGraph::Weight> cell;
+        for (const Shape& shape : { Shape { 4 * hidden, hidden }, Shape { 4 * hidden, hidden }, Shape { 4 * hidden }, Shape { 4 * hidden } }) {
+            cell.push_back(weights.add(graph, shape));
+        }
+        value = graph.add(nn::Lstm { .hidden = hidden }, { value }, cell, { graph.state({ 2, hidden }) });
+        value = graph.add(nn::Permute { { 1, 0 } }, { value });
+        value = graph.add(nn::Linear { .in = hidden, .out = 3, .activation = nn::Activation::Sigmoid }, { value }, { weights.add(graph, { 3, hidden }) });
+        graph.output(value);
+
+        InferenceExecutionContext context(graph, weights.set);
+        for (const size_t samples : { size_t { 200 }, size_t { 3001 }, size_t { 5 }, size_t { 200 } }) {
+            const auto signal = noise(samples, static_cast<uint32_t>(samples));
+            context.reset_state();
+            context.set(audio, { 1, 1, samples }, signal);
+            context.record();
+            ASSERT_NO_FATAL_FAILURE(expect_near(context.read(value), host_recurrent(signal, weights, hidden, kernel, stride, 3), 2.0e-5)) << samples;
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, StateRunsOnBetweenRunsUntilItIsReset)
+    {
+        constexpr uint32_t hidden = 8;
+        InferenceGraph graph;
+        Checkpoint weights;
+        const auto steps = graph.input(floats({ 0, hidden }));
+        std::vector<InferenceGraph::Weight> cell;
+        for (const Shape& shape : { Shape { 32, 8 }, Shape { 32, 8 }, Shape { 32 }, Shape { 32 } }) {
+            cell.push_back(weights.add(graph, shape));
+        }
+        const auto out = graph.add(nn::Lstm { .hidden = hidden }, { steps }, cell, { graph.state({ 2, hidden }) });
+        graph.output(out);
+
+        InferenceExecutionContext context(graph, weights.set);
+        const auto values = noise(30 * hidden, 9);
+        const auto run = [&](size_t first, size_t count) {
+            context.set(steps, { count, hidden }, std::span(values).subspan(first * hidden, count * hidden));
+            context.record();
+            return context.read(out);
+        };
+
+        const auto whole = run(0, 30);
+        context.reset_state();
+        auto split = run(0, 7);
+        for (const auto& [first, count] : { std::pair { 7, 1 }, std::pair { 8, 22 } }) {
+            const auto part = run(first, count);
+            split.insert(split.end(), part.begin(), part.end());
+        }
+        EXPECT_EQ(split, whole);
+        EXPECT_NE(run(0, 30), whole);
+        context.reset_state();
+        EXPECT_EQ(run(0, 30), whole);
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, ATransformerBlockAsAGraphGivesWhatTheBlockOfStagesGives)
+    {
+        constexpr uint32_t width = 32;
+        constexpr uint32_t heads = 4;
+        constexpr uint32_t expanded = 64;
+        constexpr uint32_t tokens = 37;
+        constexpr float epsilon = 1.0e-6F;
+        InferenceGraph graph;
+        Checkpoint weights;
+        const auto in = graph.input(floats({ width, 0 }));
+        const auto pair = [&](const Shape& weight, float reach) {
+            const auto first = weights.add(graph, weight, reach);
+            return std::vector { first, weights.add(graph, { weight.front() }, reach) };
+        };
+        const auto linear = [&](InferenceGraph::Value from, uint32_t in_width, uint32_t out_width, nn::Activation activation = nn::Activation::None) {
+            return graph.add(nn::Linear { .in = in_width, .out = out_width, .activation = activation }, { from }, pair({ out_width, in_width }, 0.2F));
+        };
+        const auto normed = graph.add(nn::Normalize { .axis = 0, .epsilon = epsilon }, { in }, pair({ width }, 0.5F));
+        const auto q = linear(normed, width, width);
+        const auto k = linear(normed, width, width);
+        const auto v = linear(normed, width, width);
+        const auto scores = graph.add(nn::Softmax { .axis = 2 }, { graph.add(nn::AttentionScores { .heads = heads }, { q, k }) });
+        graph.keep(scores);
+        const auto mixed = linear(graph.add(nn::AttentionMix {}, { scores, v }), width, width);
+        const auto attended = graph.add(nn::Add {}, { in, mixed });
+        const auto wide = linear(graph.add(nn::Normalize { .axis = 0, .epsilon = epsilon }, { attended }, pair({ width }, 0.5F)), width, expanded, nn::Activation::Gelu);
+        const auto out = graph.add(nn::Add {}, { attended, linear(wide, expanded, width) });
+        graph.output(out);
+
+        const auto values = noise(static_cast<size_t>(width) * tokens, 5);
+        InferenceExecutionContext context(graph, weights.set);
+        context.set(in, { width, tokens }, values);
+        context.record();
+        const auto got = context.read(out);
+        const auto rows = context.read(scores);
+
+        Yantra::ShaderExecutionContext<> plain(Yantra::GpuComputeConfig { .shader_path = nn::map_shader, .workgroup_size = { nn::element_workgroup, 1, 1 }, .push_constant_size = sizeof(nn::MapPC) });
+        ASSERT_TRUE(plain.ensure_gpu_ready());
+        uint32_t next = 0;
+        const auto buffer = [&](size_t count) {
+            plain.ensure_shared_buffer(0, next, count, Yantra::GpuBufferBinding::ElementType::FLOAT32);
+            return plain.shared_buffer_address(0, next++);
+        };
+        const auto fill = [&](uint32_t binding, const std::vector<float>& from) {
+            plain.upload_shared_raw(0, binding, reinterpret_cast<const uint8_t*>(from.data()), from.size() * sizeof(float));
+        };
+        const size_t size = static_cast<size_t>(width) * tokens;
+        const nn::TransformerBuffers buffers { .hidden = buffer(size), .normed = buffer(size), .stats = buffer(2 * tokens),
+            .query = buffer(size), .key = buffer(size), .value = buffer(size), .scores = buffer(static_cast<size_t>(heads) * tokens * tokens),
+            .expanded = buffer(static_cast<size_t>(expanded) * tokens) };
+        fill(0, values);
+        std::vector<uint64_t> at;
+        for (size_t i = 0; i < weights.set.tensors.size(); ++i) {
+            const auto held = weights.values(i);
+            at.push_back(buffer(held.size()));
+            fill(next - 1, held);
+        }
+        ASSERT_EQ(at.size(), 16U);
+        const nn::TransformerWeights block { .norm_attention = at[0], .norm_attention_bias = at[1], .query = at[2], .query_bias = at[3],
+            .key = at[4], .key_bias = at[5], .value = at[6], .value_bias = at[7], .output = at[8], .output_bias = at[9],
+            .norm_feed = at[10], .norm_feed_bias = at[11], .expand = at[12], .expand_bias = at[13], .reduce = at[14], .reduce_bias = at[15] };
+        std::vector<DependencyStage> stages;
+        nn::append_transformer_block(stages, block, buffers, width, heads, expanded, tokens, epsilon);
+        plain.record_stages(stages);
+        std::vector<float> want(size);
+        plain.download_shared(0, 0, want.data(), want.size() * sizeof(float));
+
+        EXPECT_EQ(got, want);
+        ASSERT_EQ(rows.size(), static_cast<size_t>(heads) * tokens * tokens);
+        for (size_t row = 0; row < rows.size(); row += tokens) {
+            EXPECT_NEAR(std::accumulate(rows.begin() + static_cast<long>(row), rows.begin() + static_cast<long>(row + tokens), 0.0), 1.0, 1.0e-5);
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, RepeatsAheadOfWhatAKernelTakesRunAsIfEachWereAlone)
+    {
+        const auto expect_alone = [](const InferenceGraph::Layer& layer, const std::vector<Shape>& shapes, uint64_t repeats) {
+            std::vector<std::pair<Shape, std::vector<float>>> together;
+            for (size_t i = 0; i < shapes.size(); ++i) {
+                Shape shape = shapes[i];
+                shape.insert(shape.begin(), repeats);
+                together.emplace_back(shape, noise(count_of(shape), static_cast<uint32_t>(40 + i)));
+            }
+            const auto got = run_one(layer, together);
+            std::vector<float> want;
+            for (uint64_t repeat = 0; repeat < repeats; ++repeat) {
+                std::vector<std::pair<Shape, std::vector<float>>> alone;
+                for (size_t i = 0; i < shapes.size(); ++i) {
+                    const auto count = static_cast<long>(count_of(shapes[i]));
+                    const auto first = together[i].second.begin() + static_cast<long>(repeat) * count;
+                    alone.emplace_back(shapes[i], std::vector<float>(first, first + count));
+                }
+                const auto one = run_one(layer, alone);
+                want.insert(want.end(), one.begin(), one.end());
+            }
+            ASSERT_FALSE(got.empty());
+            EXPECT_EQ(got, want);
+        };
+        expect_alone(nn::AttentionScores { .heads = 2 }, { { 6, 5 }, { 6, 3 } }, 3);
+        expect_alone(nn::AttentionScores { .heads = 1, .cosine = true }, { { 3, 5 }, { 3, 3 } }, 2);
+        expect_alone(nn::AttentionMix {}, { { 2, 5, 3 }, { 6, 3 } }, 3);
+        expect_alone(nn::MaxPool { .kernel = 3, .stride = 2, .pad = 1 }, { { 3, 5, 7 } }, 3);
+        expect_alone(nn::PixelShuffle { .factor = 3 }, { { 9, 3, 5 } }, 3);
+        expect_alone(nn::Resize { .height = 7, .width = 3 }, { { 1, 5, 5 } }, 3);
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, ADenseLayerOverRepeatsOfAnOddSizeAgreesWithTheHost)
+    {
+        InferenceGraph graph;
+        Checkpoint weights;
+        const auto in = graph.input(floats({ 3, 5, 7 }));
+        const auto weight = weights.add(graph, { 3, 5 });
+        const auto out = graph.add(nn::Linear { .in = 5, .out = 3 }, { in }, { weight, weights.add(graph, { 3 }) });
+        graph.output(out);
+        const auto values = noise(105, 3);
+        InferenceExecutionContext context(graph, weights.set);
+        context.set(in, { 3, 5, 7 }, values);
+        context.record();
+
+        const auto w = weights.values(0);
+        const auto b = weights.values(1);
+        std::vector<double> want;
+        for (size_t repeat = 0; repeat < 3; ++repeat) {
+            for (size_t o = 0; o < 3; ++o) {
+                for (size_t n = 0; n < 7; ++n) {
+                    double sum = b[o];
+                    for (size_t i = 0; i < 5; ++i) {
+                        sum += static_cast<double>(w[o * 5 + i]) * values[(repeat * 5 + i) * 7 + n];
+                    }
+                    want.push_back(sum);
+                }
+            }
+        }
+        expect_near(context.read(out), want, 1.0e-6);
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, JoiningAndCuttingAMiddleAxisAreEachOthersInverse)
+    {
+        InferenceGraph graph;
+        const auto a = graph.input(floats({ 3, 2, 5 }));
+        const auto b = graph.input(floats({ 3, 1, 5 }));
+        const auto c = graph.input(floats({ 3, 4, 5 }));
+        const auto joined = graph.add(nn::Concat { .axis = 1 }, { a, b, c });
+        const auto first = graph.add(nn::Slice { .axis = 1, .count = 2 }, { joined });
+        const auto middle = graph.add(nn::Slice { .axis = 1, .first = 2, .count = 1 }, { joined });
+        const auto last = graph.add(nn::Slice { .axis = 1, .first = 3 }, { joined });
+        for (const auto value : { joined, first, middle, last }) {
+            graph.output(value);
+        }
+        InferenceExecutionContext context(graph, TensorSet {});
+        const auto va = noise(30, 1);
+        const auto vb = noise(15, 2);
+        const auto vc = noise(60, 3);
+        context.set(a, { 3, 2, 5 }, va);
+        context.set(b, { 3, 1, 5 }, vb);
+        context.set(c, { 3, 4, 5 }, vc);
+        context.record();
+        EXPECT_EQ(context.read(first), va);
+        EXPECT_EQ(context.read(middle), vb);
+        EXPECT_EQ(context.read(last), vc);
+        const auto all = context.read(joined);
+        ASSERT_EQ(all.size(), 105U);
+        EXPECT_EQ(all[10], vb[0]);
+        EXPECT_EQ(all[35], va[10]);
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, NothingAStepOverwritesIsLostToALaterReaderOrToTheCaller)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 4, 6 }));
+        const auto twice = graph.add(nn::Map { .scale = 2.0F }, { in });
+        const auto flat = graph.add(nn::Reshape { { 24 } }, { twice });
+        const auto soft = graph.add(nn::Softmax { .axis = 0 }, { flat });
+        const auto down = graph.add(nn::Softmax { .axis = 0 }, { in });
+        const auto sum = graph.add(nn::Add {}, { graph.add(nn::Reshape { { 4, 6 } }, { soft }), twice });
+        graph.keep(flat);
+        graph.keep(soft);
+        graph.output(sum);
+        graph.output(down);
+        InferenceExecutionContext context(graph, TensorSet {});
+        const auto values = noise(24, 6);
+        context.set(in, { 4, 6 }, values);
+        context.record();
+
+        double all = 0.0;
+        for (const float value : values) {
+            all += std::exp(2.0 * value);
+        }
+        std::vector<double> want_twice;
+        std::vector<double> want_soft;
+        std::vector<double> want_sum;
+        std::vector<double> want_down;
+        for (size_t i = 0; i < 24; ++i) {
+            want_twice.push_back(2.0 * values[i]);
+            want_soft.push_back(std::exp(2.0 * values[i]) / all);
+            want_sum.push_back(want_soft.back() + 2.0 * values[i]);
+            double column = 0.0;
+            for (size_t row = 0; row < 4; ++row) {
+                column += std::exp(static_cast<double>(values[row * 6 + i % 6]));
+            }
+            want_down.push_back(std::exp(static_cast<double>(values[i])) / column);
+        }
+        expect_near(context.read(soft), want_soft, 1.0e-6);
+        expect_near(context.read(sum), want_sum, 1.0e-6);
+        expect_near(context.read(down), want_down, 1.0e-6);
+        expect_near(context.read(twice), want_twice, 0.0);
+        expect_near(context.read(flat), want_twice, 0.0);
+        EXPECT_EQ(context.read(in), values);
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, WeightsMayBeHeldHereCutFromAnotherOrOfAnotherElementType)
+    {
+        InferenceGraph graph;
+        TensorSet set;
+        set.tensors.push_back(*TensorData::from_values<double>(std::vector<double> { 1, 0, 0, 2, 3, 0, 0, 4 }, { 4, 2 }, "both"));
+        const auto in = graph.input(floats({ 2, 1 }));
+        const auto both = graph.weight(nn::TensorRequirement { "both", { 4, 2 } });
+        std::ignore = graph.weight(*TensorData::from_values<float>(std::vector<float> { 7.0F }));
+        const auto held = graph.weight(*TensorData::from_values<float>(std::vector<float> { 10.0F, 20.0F }));
+        const auto first = graph.add(nn::Linear { .in = 2, .out = 2 }, { in }, { graph.part(both, 0, { 2, 2 }), held });
+        const auto second = graph.add(nn::Linear { .in = 2, .out = 2 }, { in }, { graph.part(both, 4, { 2, 2 }), graph.part(held, 0, { 2 }) });
+        graph.output(first);
+        graph.output(second);
+        InferenceExecutionContext context(graph, set);
+        context.set(in, { 2, 1 }, std::vector<float> { 1.0F, 1.0F });
+        context.record();
+        EXPECT_EQ(context.read(first), (std::vector<float> { 11.0F, 22.0F }));
+        EXPECT_EQ(context.read(second), (std::vector<float> { 13.0F, 24.0F }));
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, ACustomStepRunsBetweenTwoOthersWithItsWeightAndState)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 5 }));
+        const auto before = graph.add(nn::Map { .scale = 2.0F }, { in });
+        const InferenceGraph::Custom running_sum {
+            .shape = [](std::span<const TensorSpec> inputs) -> std::expected<TensorSpec, std::string> { return inputs[0]; },
+            .stages = [](const InferenceGraph::CustomCall& call) {
+                const auto count = static_cast<uint32_t>(*call.result.element_count());
+                return std::vector {
+                    nn::add_stage(call.input_addresses[0], call.weight_addresses[0], call.result_address, count),
+                    nn::add_stage(call.result_address, call.state_addresses[0], call.result_address, count),
+                    nn::map_stage(call.result_address, call.state_addresses[0], 1, count, count, count),
+                };
+            },
+        };
+        const auto custom = graph.add(running_sum, { before },
+            { graph.weight(*TensorData::from_values<float>(std::vector<float> { 1, 2, 3, 4, 5 })) }, { graph.state({ 5 }) });
+        const auto out = graph.add(nn::Map { .shift = 100.0F }, { custom });
+        graph.output(out);
+        InferenceExecutionContext context(graph, TensorSet {});
+        context.set(in, { 5 }, std::vector<float> { 1, 1, 1, 1, 1 });
+        context.record();
+        EXPECT_EQ(context.read(out), (std::vector<float> { 103, 104, 105, 106, 107 }));
+        context.record();
+        EXPECT_EQ(context.read(out), (std::vector<float> { 106, 108, 110, 112, 114 }));
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, OneGraphFeedsAnotherOnTheDeviceInOneSubmission)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 0 }));
+        const auto out = graph.add(nn::Map { .scale = 3.0F, .shift = 1.0F }, { in });
+        graph.output(out);
+        auto recording = std::make_shared<GpuDispatchRecorder>(true);
+        InferenceExecutionContext first(graph, TensorSet {}, recording);
+        InferenceExecutionContext second(graph, TensorSet {}, recording);
+        first.set(in, { 100 }, std::vector<float>(100, 1.0F));
+        first.record();
+        second.set(in, { 100 }, first.tensor(out)->device_address());
+        second.record();
+        second.submit();
+        EXPECT_TRUE(second.busy());
+        EXPECT_THROW(second.record(), std::logic_error);
+        EXPECT_THROW(second.submit(), std::logic_error);
+        while (!second.ready()) {
+            std::this_thread::yield();
+        }
+        EXPECT_TRUE(second.take());
+        EXPECT_FALSE(second.take());
+        EXPECT_FALSE(second.slot(in));
+        EXPECT_EQ(second.read(out), std::vector<float>(100, 13.0F));
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AGraphIsAnOperationWhoseResultOutlivesTheNextRun)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 2, 0 }));
+        graph.output(graph.add(nn::Reduce { .axis = 0 }, { in }));
+        auto operation = std::make_shared<GpuTransformer<Tensor>>(std::make_shared<InferenceExecutionContext>(graph, TensorSet {}));
+        Yantra::ComputationPipeline<Tensor> pipeline;
+        pipeline.add_operation(operation, "model");
+
+        const auto run = [&](const std::vector<double>& values) {
+            const uint64_t columns = values.size() / 2;
+            const Datum<Tensor> input(std::make_shared<TensorContainer>(*TensorData::from_values<double>(values, { 2, columns })));
+            return pipeline.process(input);
+        };
+        const auto first = run({ 1, 2, 3, 10, 20, 30 });
+        const auto second = run({ 5, 5 });
+        ASSERT_TRUE(first.data && second.data);
+        EXPECT_EQ(first.data->get_data().spec().shape, (Shape { 3 }));
+        EXPECT_EQ(*first.data->get_data().template to_vector<float>(), (std::vector<float> { 11, 22, 33 }));
+        EXPECT_EQ(*second.data->get_data().template to_vector<float>(), (std::vector<float> { 10 }));
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, WhatCannotRunIsRefusedAndTheNextRunStillWorks)
+    {
+        InferenceGraph graph;
+        Checkpoint weights;
+        const auto in = graph.input(floats({ 4, 0 }));
+        const auto other = graph.input(floats({ 4, 0 }));
+        const auto hidden = graph.add(nn::Add {}, { in, other });
+        const auto out = graph.add(nn::Linear { .in = 4, .out = 2 }, { hidden }, { weights.add(graph, { 2, 4 }) });
+        graph.output(out);
+
+        EXPECT_EQ(InferenceExecutionContext::diagnose(graph, TensorSet {}), "missing tensor 'w0'");
+        EXPECT_THROW(InferenceExecutionContext(graph, TensorSet {}), std::invalid_argument);
+
+        InferenceExecutionContext context(graph, weights.set);
+        EXPECT_FALSE(context.spec(out));
+        EXPECT_FALSE(context.slot(out));
+        EXPECT_EQ(context.tensor(out), nullptr);
+        EXPECT_TRUE(context.read(out).empty());
+        EXPECT_THROW(context.set(out, { 4, 1 }, noise(4, 1)), std::invalid_argument);
+        EXPECT_THROW(context.set(in, { 4, 2 }, noise(4, 1)), std::invalid_argument);
+        EXPECT_THROW(context.set(in, { 4, 1 }, uint64_t { 0 }), std::invalid_argument);
+        context.set(in, { 4, 3 }, noise(12, 1));
+        EXPECT_THROW(context.record(), std::logic_error);
+        context.set(other, { 4, 2 }, noise(8, 1));
+        EXPECT_THROW(context.record(), std::invalid_argument);
+        context.set(other, { 4, 3 }, noise(12, 2));
+        context.record();
+        EXPECT_EQ(context.read(out).size(), 6U);
+        EXPECT_TRUE(context.read(hidden).empty());
+        EXPECT_THROW((void)context.execute(Datum<Tensor>(Tensor {}), ExecutionContext {}), std::logic_error);
+    }
+
+} // namespace
+} // namespace MayaFlux::Test
