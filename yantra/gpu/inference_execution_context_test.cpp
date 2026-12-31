@@ -380,6 +380,124 @@ namespace {
         expect_near(context.read(out), want, 1.0e-6);
     }
 
+    TYPED_TEST(InferenceExecutionContextTest, TwoValuesCombineAsOnTheHostWhicheverAxesRepeat)
+    {
+        using nn::Arithmetic;
+        const std::vector<std::pair<Arithmetic, std::function<double(double, double)>>> ops {
+            { Arithmetic::Add, [](double a, double b) { return a + b; } },
+            { Arithmetic::Subtract, [](double a, double b) { return a - b; } },
+            { Arithmetic::Multiply, [](double a, double b) { return a * b; } },
+            { Arithmetic::Divide, [](double a, double b) { return a / b; } },
+            { Arithmetic::Larger, [](double a, double b) { return std::max(a, b); } },
+            { Arithmetic::Smaller, [](double a, double b) { return std::min(a, b); } },
+        };
+        const std::vector<std::pair<Shape, Shape>> shapes {
+            { { 3, 5, 7 }, { 3, 5, 7 } }, { { 3, 5, 7 }, { 5, 1 } }, { { 7 }, { 3, 5, 1 } }, { { 3, 1, 7 }, { 1, 5, 1 } },
+            { { 2, 1, 3, 1 }, { 1, 5, 1, 4 } }, { { 2, 3, 2, 3, 5 }, { 2, 3, 1, 1, 5 } }, { { 1 }, { 4, 6 } }, { { 1, 1 }, { 1 } },
+        };
+        for (const auto& [op, host] : ops) {
+            for (const auto& [a, b] : shapes) {
+                const auto x = noise(count_of(a), 21);
+                auto y = noise(count_of(b), 22);
+                std::ranges::for_each(y, [](float& value) { value += value < 0.0F ? -0.5F : 0.5F; });
+                const auto got = run_one(nn::Combine { .op = op }, { { a, x }, { b, y } });
+
+                const size_t rank = std::max(a.size(), b.size());
+                const auto extent = [&](const Shape& of, size_t axis) { return axis + of.size() < rank ? uint64_t { 1 } : of[axis + of.size() - rank]; };
+                std::vector<double> want;
+                const std::function<void(size_t, size_t, size_t)> walk = [&](size_t axis, size_t at_a, size_t at_b) {
+                    if (axis == rank) {
+                        want.push_back(host(x[at_a], y[at_b]));
+                        return;
+                    }
+                    const uint64_t own_a = extent(a, axis);
+                    const uint64_t own_b = extent(b, axis);
+                    for (uint64_t i = 0; i < std::max(own_a, own_b); ++i) {
+                        walk(axis + 1, at_a * own_a + (own_a == 1 ? 0 : i), at_b * own_b + (own_b == 1 ? 0 : i));
+                    }
+                };
+                walk(0, 0, 0);
+                ASSERT_NO_FATAL_FAILURE(expect_near(got, want, 1.0e-6)) << static_cast<int>(op) << " " << a.size() << " " << b.size();
+            }
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, EveryEdgeOfAPaddedAxisHoldsWhatItSays)
+    {
+        const Shape shape { 3, 5, 4 };
+        const auto values = noise(count_of(shape), 23);
+        const std::vector<std::pair<nn::PadEdge, std::function<int(int)>>> edges {
+            { nn::PadEdge::Value, [](int at) { return at < 0 || at > 4 ? -1 : at; } },
+            { nn::PadEdge::Mirror, [](int at) { return at < 0 ? -at : (at > 4 ? 8 - at : at); } },
+            { nn::PadEdge::Hold, [](int at) { return std::clamp(at, 0, 4); } },
+            { nn::PadEdge::Wrap, [](int at) { return (at + 5) % 5; } },
+        };
+        for (const auto& [edge, source] : edges) {
+            for (const auto& [before, after] : { std::pair { 0, 0 }, std::pair { 4, 0 }, std::pair { 0, 3 }, std::pair { 2, 4 } }) {
+                const auto got = run_one(nn::Pad { .axis = 1, .before = static_cast<uint32_t>(before), .after = static_cast<uint32_t>(after), .edge = edge, .value = 7.5F },
+                    { { shape, values } });
+                std::vector<double> want;
+                for (int outer = 0; outer < 3; ++outer) {
+                    for (int along = -before; along < 5 + after; ++along) {
+                        for (int inner = 0; inner < 4; ++inner) {
+                            const int from = source(along);
+                            want.push_back(from < 0 ? 7.5 : values[static_cast<size_t>((outer * 5 + from) * 4 + inner)]);
+                        }
+                    }
+                }
+                ASSERT_NO_FATAL_FAILURE(expect_near(got, want, 0.0)) << static_cast<int>(edge) << " " << before << " " << after;
+            }
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, NoQueryWeighsAKeyAfterItAndTheOthersAreAsBefore)
+    {
+        for (const bool cosine : { false, true }) {
+            constexpr size_t queries = 70;
+            constexpr size_t keys = 81;
+            const auto q = noise(6 * queries, 24);
+            const auto k = noise(6 * keys, 25);
+            const auto open = run_one(nn::AttentionScores { .heads = 2, .cosine = cosine }, { { { 6, queries }, q }, { { 6, keys }, k } });
+            const auto got = run_one(nn::AttentionScores { .heads = 2, .cosine = cosine, .causal = true }, { { { 6, queries }, q }, { { 6, keys }, k } });
+            ASSERT_EQ(got.size(), open.size());
+            for (size_t i = 0; i < got.size(); ++i) {
+                if (i % keys > (i / keys) % queries) {
+                    ASSERT_LT(got[i], -1.0e38F) << i;
+                } else {
+                    ASSERT_EQ(got[i], open[i]) << i;
+                }
+            }
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, ACombinedValueIsNotWrittenOverTheSmallerOfItsTwo)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 4, 6 }));
+        const auto wide = graph.add(nn::Map { .scale = 2.0F }, { in });
+        const auto thin = graph.add(nn::Reduce { .axis = 0 }, { in });
+        const auto first = graph.add(nn::Combine { .op = nn::Arithmetic::Subtract }, { thin, wide });
+        const auto second = graph.add(nn::Combine { .op = nn::Arithmetic::Add }, { graph.add(nn::Slice { .axis = 0, .count = 1 }, { first }), first });
+        graph.output(second);
+        InferenceExecutionContext context(graph, TensorSet {});
+        const auto values = noise(24, 26);
+        context.set(in, { 4, 6 }, values);
+        context.record();
+
+        const auto between = [&](size_t row, size_t column) {
+            double sum = 0.0;
+            for (size_t r = 0; r < 4; ++r) {
+                sum += values[r * 6 + column];
+            }
+            return sum - 2.0 * values[row * 6 + column];
+        };
+        std::vector<double> want;
+        for (size_t i = 0; i < 24; ++i) {
+            want.push_back(between(0, i % 6) + between(i / 6, i % 6));
+        }
+        expect_near(context.read(second), want, 1.0e-5);
+    }
+
     TYPED_TEST(InferenceExecutionContextTest, JoiningAndCuttingAMiddleAxisAreEachOthersInverse)
     {
         InferenceGraph graph;

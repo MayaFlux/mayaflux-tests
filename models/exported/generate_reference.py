@@ -135,7 +135,7 @@ class WritesOverView(nn.Module):
 
 class Unknown(nn.Module):
     def forward(self, x):
-        return torch.tanh(x) + F.hardswish(x + 1.0)
+        return torch.sin(x) + torch.erf(x + 1.0)
 
 
 class Masked(nn.Module):
@@ -159,6 +159,139 @@ class Tokens(nn.Module):
 
     def forward(self, x):
         return self.table(x)
+
+
+class Gpt(nn.Module):
+    """A causal block with a table of positions, cut to the length of what it is given."""
+
+    def __init__(self):
+        super().__init__()
+        self.norm = nn.LayerNorm(16)
+        self.qkv = nn.Linear(16, 48)
+        self.out = nn.Linear(16, 16)
+        self.position = nn.Parameter(torch.randn(1, 80, 16))
+        self.wide = nn.Linear(16, 32)
+        self.narrow = nn.Linear(32, 16)
+
+    def forward(self, x):
+        b, t, c = x.shape
+        x = x + self.position[:, :t]
+        q, k, v = (part.view(b, t, 2, c // 2).transpose(1, 2) for part in self.qkv(self.norm(x)).chunk(3, -1))
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        x = x + self.out(y.transpose(1, 2).contiguous().view(b, t, c))
+        return x + self.narrow(F.gelu(self.wide(x), approximate='tanh'))
+
+
+class Mobile(nn.Module):
+    """Depthwise convolution, squeeze and excite, and activations that write over their input."""
+
+    def __init__(self):
+        super().__init__()
+        self.expand = nn.Conv2d(3, 12, 1)
+        self.depth = nn.Conv2d(12, 12, 3, 1, 1, groups=12)
+        self.squeeze = nn.Conv2d(12, 4, 1)
+        self.excite = nn.Conv2d(4, 12, 1)
+        self.out = nn.Conv2d(12, 3, 1)
+
+    def forward(self, x):
+        y = F.hardswish(self.expand(x), inplace=True)
+        y = F.silu(self.depth(F.relu6(y, inplace=True)), inplace=True)
+        w = self.excite(F.relu(self.squeeze(y.mean((2, 3), keepdim=True))))
+        y = self.out(y * F.hardsigmoid(w))
+        y += x
+        return y
+
+
+class Wave(nn.Module):
+    """Gated causal convolutions, each looking further back."""
+
+    def __init__(self):
+        super().__init__()
+        norm = nn.utils.parametrizations.weight_norm
+        self.first = nn.Conv1d(1, 8, 1)
+        self.gates = nn.ModuleList([norm(nn.Conv1d(8, 16, 2, dilation=2**i)) for i in range(3)])
+        self.back = nn.ModuleList([nn.Conv1d(8, 8, 1) for _ in range(3)])
+
+    def forward(self, x):
+        x = self.first(x)
+        total = 0
+        for gate, back in zip(self.gates, self.back):
+            a, b = gate(F.pad(x, (gate.dilation[0], 0))).chunk(2, 1)
+            y = torch.tanh(a) * torch.sigmoid(b)
+            total = total + y
+            x = x + back(y)
+        return total
+
+
+class Functions(nn.Module):
+    """Every function by itself, one after another in the result."""
+
+    def __init__(self):
+        super().__init__()
+        self.each = nn.PReLU(4)
+        self.one = nn.PReLU()
+
+    def forward(self, x):
+        above = x.abs() + 0.1
+        return torch.cat([
+            torch.tanh(x), F.silu(x), F.hardswish(x), F.hardsigmoid(x), F.relu6(x), F.hardtanh(x, -0.5, 2.0),
+            F.elu(x, 1.3), F.leaky_relu(x, 0.2), F.leaky_relu(x), F.softplus(x), F.softplus(x, 2.5),
+            F.gelu(x, approximate='tanh'), F.glu(x, 1), self.each(x), self.one(x),
+            above.sqrt(), above.rsqrt(), x.square(), above.reciprocal(), 2.0 / above, 1.0 - x, -x,
+            x ** 3, above ** 0.5, above ** -1.7, above ** 2.2,
+            x.clamp(-1.0, 0.5), x.clamp(min=0.25), x.clamp(max=0.25),
+        ], 1)
+
+
+class Broadcast(nn.Module):
+    """Tensors of different shapes, computed and stored, whose axes lie in different orders."""
+
+    def __init__(self):
+        super().__init__()
+        self.grid = nn.Parameter(torch.randn(6, 5))
+        self.lanes = nn.Parameter(torch.randn(3, 1, 5))
+        self.gain = nn.Parameter(torch.tensor(1.7))
+        self.dense = nn.Linear(5, 5)
+
+    def forward(self, x):
+        rows = x.mean(-1, keepdim=True)
+        columns = x.mean(1).mean(0)
+        y = (x - rows) / (rows * rows + 1.0) * self.grid + self.gain
+        y = y * self.dense(x) - columns
+        z = rows + columns
+        y = torch.maximum(y, z) * z.transpose(1, 2).transpose(1, 2) - torch.minimum(columns, y)
+        y -= columns * 0.5
+        y *= rows
+        return (y.unsqueeze(1) * self.lanes) / (1.5 + self.grid.abs()) + torch.sub(y, columns, alpha=0.3).unsqueeze(1)
+
+
+class Pads(nn.Module):
+    def forward(self, x):
+        planes = F.pad(F.pad(x, (1, 2, 3, 0), value=0.5).unsqueeze(1), (2, 2, 1, 3), mode='reflect').squeeze(1)
+        return torch.cat([
+            F.pad(x, (4, 1)), F.pad(x, (4, 1), mode='reflect'), F.pad(x, (4, 1), mode='replicate'),
+            F.pad(x, (4, 1), mode='circular'), F.pad(x.transpose(1, 2), (0, 0, 2, 3)).transpose(1, 2), planes[:, :, 2:],
+        ], 1)
+
+
+class Masks(nn.Module):
+    """Masks of true and false and of numbers, over heads and without them, at the length of the input."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer('past', torch.ones(40, 40, dtype=torch.bool).tril().view(1, 1, 40, 40))
+        near = torch.zeros(40, 40)
+        near[torch.arange(40)[:, None] - torch.arange(40)[None] > 3] = float('-inf')
+        self.register_buffer('near', near)
+        self.slope = nn.Parameter(torch.randn(2, 1, 1))
+
+    def forward(self, x):
+        t = x.shape[1]
+        heads = x.view(1, t, 2, 4).transpose(1, 2)
+        y = F.scaled_dot_product_attention(heads, heads, heads, attn_mask=self.past[:, :, :t, :t])
+        y = y + F.scaled_dot_product_attention(heads, heads, heads, attn_mask=self.near[:t, :t] + self.slope)
+        z = F.scaled_dot_product_attention(x, x, x, attn_mask=self.past[0, 0, :t, :t])
+        return y.transpose(1, 2).reshape(1, t, 8) + z
 
 
 def write(name, model, example, free=None, longer=None, runs=True, training=False):
@@ -185,7 +318,14 @@ write('shared', Shared(), torch.randn(2, 5, 6))
 write('planes', Planes(), torch.randn(1, 2, 6, 7))
 write('writes_over_view', WritesOverView(), torch.randn(3, 4), runs=False)
 write('unknown', Unknown(), torch.randn(3, 4), runs=False)
-write('masked', Masked(), torch.randn(1, 2, 5, 4), runs=False)
+write('masked', Masked(), torch.randn(1, 2, 5, 4))
 write('last_state', LastState(), torch.randn(1, 5, 4), runs=False)
 write('tokens', Tokens(), torch.randint(0, 10, (1, 5)), runs=False)
 write('training', nn.Sequential(nn.Linear(4, 4), nn.Dropout(0.5)), torch.randn(3, 4), runs=False, training=True)
+write('gpt', Gpt(), torch.randn(1, 7, 16), 1, torch.randn(1, 70, 16))
+write('mobile', Mobile(), torch.randn(2, 3, 9, 14))
+write('wave', Wave(), torch.randn(1, 1, 60), 2, torch.randn(1, 1, 143))
+write('functions', Functions(), 4.0 * torch.randn(3, 4, 37), 2, 30.0 * torch.randn(3, 4, 64))
+write('broadcast', Broadcast(), torch.randn(2, 6, 5))
+write('pads', Pads(), torch.randn(1, 3, 9), 2, torch.randn(1, 3, 21))
+write('masks', Masks(), torch.randn(1, 9, 8), 1, torch.randn(1, 33, 8))

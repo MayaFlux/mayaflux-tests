@@ -479,6 +479,39 @@ namespace {
         EXPECT_EQ(plan->scratch, 0U);
     }
 
+    TEST(InferenceGraphTest, TwoShapesPairFromTheirLastAxisAndAnExtentOfOneStandsForAny)
+    {
+        expect_shape(plan_one(nn::Combine {}, { floats({ 2, 3, 4 }), floats({ 3, 1 }) }), { 2, 3, 4 });
+        expect_shape(plan_one(nn::Combine {}, { floats({ 1, 4 }), floats({ 5, 3, 1 }) }), { 5, 3, 4 });
+        expect_shape(plan_one(nn::Combine {}, { floats({ 2, 3, 2, 3, 2, 3 }), floats({ 1, 1, 2, 3, 1, 1 }) }), { 2, 3, 2, 3, 2, 3 });
+        expect_refusal(plan_one(nn::Combine {}, { floats({ 3, 4 }), floats({ 4, 3 }) }), "Combine");
+        expect_refusal(plan_one(nn::Combine {}, { floats({ 3, 4 }), floats({ 3 }) }), "Combine");
+        expect_refusal(plan_one(nn::Combine {}, { floats({ 2, 1, 2, 1, 2 }), floats({ 1, 2, 1, 2, 1 }) }), "Combine");
+        expect_refusal(plan_one(nn::Combine {}, { floats({ 3, 4 }) }), "Combine");
+    }
+
+    TEST(InferenceGraphTest, APaddedAxisGrowsAndAnEdgeCannotGiveMoreThanItHas)
+    {
+        const std::vector in { floats({ 2, 3, 4 }) };
+        expect_shape(plan_one(nn::Pad { .axis = 1, .before = 9, .after = 1 }, in), { 2, 13, 4 });
+        expect_shape(plan_one(nn::Pad { .axis = 1, .before = 9, .edge = nn::PadEdge::Hold }, in), { 2, 12, 4 });
+        expect_shape(plan_one(nn::Pad { .axis = 1, .before = 2, .after = 2, .edge = nn::PadEdge::Mirror }, in), { 2, 7, 4 });
+        expect_shape(plan_one(nn::Pad { .axis = 1, .before = 3, .after = 3, .edge = nn::PadEdge::Wrap }, in), { 2, 9, 4 });
+        expect_refusal(plan_one(nn::Pad { .axis = 1, .after = 3, .edge = nn::PadEdge::Mirror }, in), "Pad");
+        expect_refusal(plan_one(nn::Pad { .axis = 1, .before = 4, .edge = nn::PadEdge::Wrap }, in), "Pad");
+        expect_refusal(plan_one(nn::Pad { .axis = 3, .before = 1 }, in), "Pad");
+    }
+
+    TEST(InferenceGraphTest, ACutAsLongAsAnotherValueFollowsItAndStaysInside)
+    {
+        const nn::Slice layer { .axis = 0, .like = 1 };
+        expect_shape(plan_one(layer, { floats({ 9, 2 }), floats({ 3, 7 }) }), { 7, 2 });
+        expect_shape(plan_one(layer, { floats({ 9, 2 }), floats({ 3, 9 }) }), { 9, 2 });
+        expect_refusal(plan_one(layer, { floats({ 9, 2 }), floats({ 3, 10 }) }), "Slice");
+        expect_refusal(plan_one(layer, { floats({ 9, 2 }), floats({ 3 }) }), "Slice");
+        expect_refusal(plan_one(nn::Slice { .axis = 0, .count = 2, .like = 1 }, { floats({ 9, 2 }), floats({ 3, 7 }) }), "Slice");
+    }
+
     /** Runs a plan with a tag for every float of scratch: which value wrote it last. */
     void expect_no_value_is_lost(const InferenceGraph& graph, const InferencePlan& plan, uint32_t seed)
     {
@@ -495,7 +528,7 @@ namespace {
             const uint32_t result = step.result.index;
             const bool in_scratch = plan.places[result].home == Home::Scratch;
             const bool view = std::holds_alternative<nn::Reshape>(step.layer);
-            const bool may_overwrite = std::holds_alternative<nn::Add>(step.layer) || std::holds_alternative<nn::Map>(step.layer)
+            const bool may_overwrite = std::holds_alternative<nn::Add>(step.layer) || std::holds_alternative<nn::Map>(step.layer) || std::holds_alternative<nn::Combine>(step.layer)
                 || std::holds_alternative<nn::Softmax>(step.layer) || std::holds_alternative<nn::Normalize>(step.layer);
 
             for (const auto from : step.from) {
@@ -545,7 +578,7 @@ namespace {
             const size_t steps = 1 + pick(30);
             for (size_t i = 0; i < steps; ++i) {
                 const auto [value, shape] = made[pick(made.size())];
-                switch (pick(6)) {
+                switch (pick(8)) {
                 case 0: {
                     const uint64_t out = 1 + pick(9);
                     made.emplace_back(graph.add(nn::Linear { .in = static_cast<uint32_t>(shape[0]), .out = static_cast<uint32_t>(out) },
@@ -572,6 +605,24 @@ namespace {
                 case 4:
                     made.emplace_back(graph.add(nn::Reshape { { shape[1], shape[0] } }, { value }), Shape { shape[1], shape[0] });
                     break;
+                case 5: {
+                    const auto axis = static_cast<uint32_t>(pick(2));
+                    Shape one = shape;
+                    one[axis] = 1;
+                    made.emplace_back(graph.add(nn::Slice { .axis = axis, .count = 1 }, { value }), one);
+                    break;
+                }
+                case 6: {
+                    std::vector<std::pair<InferenceGraph::Value, Shape>> fits;
+                    for (const auto& [other, its] : made) {
+                        if (const auto pairing = nn::pair_shapes(shape, its)) {
+                            fits.emplace_back(other, pairing->shape);
+                        }
+                    }
+                    const auto& [other, together] = fits[pick(fits.size())];
+                    made.emplace_back(graph.add(nn::Combine {}, { value, other }), together);
+                    break;
+                }
                 default:
                     made.emplace_back(graph.add(nn::Map {}, { value }), shape);
                     break;

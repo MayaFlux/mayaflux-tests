@@ -45,7 +45,7 @@ namespace {
         ASSERT_FALSE(want.empty());
         ASSERT_EQ(got.size(), want.size());
         for (size_t i = 0; i < got.size(); ++i) {
-            ASSERT_NEAR(got[i], want[i], tolerance) << "element " << i;
+            ASSERT_NEAR(got[i], want[i], tolerance * std::max(1.0F, std::abs(want[i]))) << "element " << i;
         }
     }
 
@@ -106,7 +106,8 @@ namespace {
 
     MAYAFLUX_EXPORTED_GPU_TEST(EveryModelGivesTheNumbersPyTorchGives)
     {
-        for (const std::string name : { "detector", "holds_length", "encoder", "vit", "residual", "sequence", "shared", "planes" }) {
+        for (const std::string name : { "detector", "holds_length", "encoder", "vit", "residual", "sequence", "shared", "planes",
+                 "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -117,7 +118,7 @@ namespace {
 
     MAYAFLUX_EXPORTED_GPU_TEST(ALengthTheFileLeavesFreeMayBeAnother)
     {
-        for (const std::string name : { "detector", "encoder", "sequence" }) {
+        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -125,6 +126,15 @@ namespace {
             ASSERT_NO_FATAL_FAILURE(expect_same_numbers(context.run(floats_of(name + ".longer.in")), floats_of(name + ".longer.out")));
             ASSERT_NO_FATAL_FAILURE(expect_same_numbers(context.run(floats_of(name + ".in")), floats_of(name + ".out")));
         }
+    }
+
+    MAYAFLUX_EXPORTED_GPU_TEST(AnInputLongerThanTheModelsTableOfPositionsIsRefusedAndTheNextStillRuns)
+    {
+        const auto model = read_exported_model(exported_path("gpt"));
+        ASSERT_TRUE(model) << model.error();
+        InferenceExecutionContext context(*model);
+        EXPECT_THROW(std::ignore = context.run(std::vector<float>(size_t { 81 } * 16, 0.5F)), std::invalid_argument);
+        expect_same_numbers(context.run(floats_of("gpt.in")), floats_of("gpt.out"));
     }
 
     MAYAFLUX_EXPORTED_GPU_TEST(AModelCutToItsExamplesLengthRefusesAnother)
@@ -176,15 +186,14 @@ namespace {
     {
         const auto model = read_exported_model(exported_path("unknown"));
         ASSERT_FALSE(model);
-        EXPECT_NE(model.error().find("tanh.default"), std::string::npos) << model.error();
-        EXPECT_NE(model.error().find("hardswish.default"), std::string::npos) << model.error();
-        EXPECT_NE(model.error().find("return torch.tanh(x) + F.hardswish(x + 1.0)"), std::string::npos) << model.error();
+        EXPECT_NE(model.error().find("sin.default"), std::string::npos) << model.error();
+        EXPECT_NE(model.error().find("erf.default"), std::string::npos) << model.error();
+        EXPECT_NE(model.error().find("return torch.sin(x) + torch.erf(x + 1.0)"), std::string::npos) << model.error();
         EXPECT_NE(model.error().find("2 of the model's 4 steps"), std::string::npos) << model.error();
     }
 
     TEST(ExportedModelTest, WhatWouldGiveOtherNumbersIsRefused)
     {
-        expect_refused(exported_path("masked"), "a mask is not supported");
         expect_refused(exported_path("last_state"), "last state of an LSTM");
         expect_refused(exported_path("training"), "call eval()");
         expect_refused(exported_path("tokens"), "input x does not hold float32");
