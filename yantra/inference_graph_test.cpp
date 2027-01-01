@@ -351,6 +351,61 @@ namespace {
         EXPECT_TRUE(plan->steps[1].copies_input);
     }
 
+    TEST(InferenceGraphTest, AConstantIsReadWhereItsWeightLiesAndNeverWrittenOver)
+    {
+        InferenceGraph graph;
+        const auto weight = graph.weight({ "table", { 4, 4 } });
+        const auto shifted = graph.part(weight, 2, { 4 });
+        const auto table = graph.add(nn::Constant {}, {}, { weight });
+        const auto flat = graph.add(nn::Reshape { { 16 } }, { table });
+        const auto soft = graph.add(nn::Softmax { .axis = 0 }, { flat });
+        const auto uneven = graph.add(nn::Constant {}, {}, { shifted });
+        const auto given = graph.add(nn::Constant {}, {}, { weight });
+        graph.output(graph.add(nn::Map {}, { soft }));
+        graph.output(graph.add(nn::Map {}, { uneven }));
+        graph.output(given);
+        const auto plan = graph.plan({});
+        ASSERT_TRUE(plan) << plan.error();
+        EXPECT_EQ(plan->places[flat.index].home, Home::Weight);
+        EXPECT_EQ(plan->places[flat.index].weight, weight.index);
+        EXPECT_TRUE(plan->steps[2].copies_input);
+        EXPECT_EQ(plan->places[soft.index].home, Home::Scratch);
+        EXPECT_EQ(plan->places[uneven.index].home, Home::Scratch) << "a kernel loads 16 bytes at a time";
+        EXPECT_EQ(plan->places[given.index].home, Home::Own) << "a caller gets memory of its own";
+        EXPECT_EQ(plan->steps[2].group, plan->steps[0].group) << "a constant is there before anything runs";
+    }
+
+    TEST(InferenceGraphTest, WhatNothingReadsIsTakenOutWithItsWeightsAndTheRestStaysAsItWas)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 1, 4, 8 }));
+        const auto unread = graph.weight({ "unread", { 4, 4 } });
+        const auto whole = graph.weight({ "whole", { 32 } });
+        const auto half = graph.part(whole, 16, { 4, 4 });
+        const auto state = graph.state({ 1, 2, 8 });
+        std::vector<InferenceGraph::Weight> cell;
+        for (const std::vector<uint64_t>& shape : std::initializer_list<std::vector<uint64_t>> { { 32, 8 }, { 32, 8 }, { 32 }, { 32 } }) {
+            cell.push_back(graph.weight({ std::format("cell{}", cell.size()), shape }));
+        }
+        const auto dead = graph.add(nn::Linear { .in = 4, .out = 4 }, { in }, { unread });
+        static_cast<void>(graph.add(nn::Map {}, { dead }));
+        static_cast<void>(graph.add(nn::Lstm { .hidden = 8 }, { in }, cell, { state }));
+        const auto kept = graph.add(nn::Linear { .in = 4, .out = 4 }, { in }, { half });
+        graph.output(kept);
+        graph.drop_unread();
+
+        ASSERT_EQ(graph.steps().size(), 2U) << "the step that keeps state and the one that is read";
+        EXPECT_EQ(graph.outputs().front().index, kept.index);
+        ASSERT_EQ(graph.weights().size(), 6U);
+        const auto used = graph.steps().back().weights.front();
+        const auto* part = std::get_if<InferenceGraph::Part>(&graph.weights()[used.index].from);
+        ASSERT_NE(part, nullptr);
+        EXPECT_EQ(part->first, 16U);
+        EXPECT_EQ(std::get<nn::TensorRequirement>(graph.weights()[part->of.index].from).name, "whole");
+        const auto plan = graph.plan(std::vector { floats({ 1, 4, 8 }) });
+        EXPECT_TRUE(plan) << plan.error();
+    }
+
     TEST(InferenceGraphTest, KeepingAReshapeKeepsTheMemoryItIsAViewOf)
     {
         InferenceGraph graph;

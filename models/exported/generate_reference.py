@@ -978,3 +978,34 @@ write('both_halves', BothHalves(), torch.randn(2, 96), exact=True)
 write('sampled', SampledPlaces(), torch.randn(2, 5, 4, 6, 8))
 write('stretches', Stretches(), 0.25 * torch.randn(1, 6, 9), 2, 0.25 * torch.randn(1, 6, 40), exact=True)
 write('stretches_by_half', StretchesByHalf(), torch.randn(1, 6, 9), 2, runs=False)
+
+
+class Upward(nn.Module):
+    """Transposed convolutions of every fit of kernel, stride and padding, with and without a bias, and what folds into the layer before it."""
+
+    def __init__(self):
+        super().__init__()
+        lines = ((4, 2, 1, 0), (2, 2, 0, 0), (3, 2, 0, 0), (3, 2, 1, 1), (16, 8, 4, 0), (5, 3, 0, 2), (2, 3, 0, 0), (7, 2, 5, 0))
+        self.lines = nn.ModuleList([nn.ConvTranspose1d(4, 3, k, stride=s, padding=p, output_padding=extra, bias=i % 2 == 0) for i, (k, s, p, extra) in enumerate(lines)])
+        planes = (((4, 4), 2, 1, 0), ((3, 3), 2, 1, 1), ((2, 5), 2, (0, 1), 0), ((3, 3), (2, 3), 0, 0))
+        self.planes = nn.ModuleList([nn.ConvTranspose2d(2, 3, k, stride=s, padding=p, output_padding=extra) for k, s, p, extra in planes])
+        self.norm = nn.BatchNorm1d(3)
+        self.conv = nn.Conv1d(4, 5, 3, padding=1)
+        self.after = nn.BatchNorm1d(5)
+        self.dense = nn.Linear(5, 6)
+        self.scale = nn.Parameter(torch.linspace(-1.0, 1.0, 6))
+        for norm in (self.norm, self.after):
+            norm.running_mean.normal_()
+            norm.running_var.uniform_(0.5, 2.0)
+
+    def forward(self, x):
+        parts = [line(x) for line in self.lines]
+        parts.append(torch.relu(self.norm(parts[0])))
+        parts += [plane(x.unflatten(1, (2, 2))) for plane in self.planes]
+        y = torch.relu(self.after(self.conv(x))).transpose(1, 2)
+        dense = self.dense(y)
+        parts += [dense, dense * self.scale, F.gelu(self.dense(y)) * self.scale, torch.sigmoid(2.0 * (self.dense(y) * 3.0 - 1.0) + 0.5)]
+        return torch.cat([part.flatten() for part in parts])
+
+
+write('upward', Upward(), 0.5 * torch.randn(1, 4, 9), 2, 0.5 * torch.randn(1, 4, 31))

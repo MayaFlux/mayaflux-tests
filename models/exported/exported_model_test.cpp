@@ -110,7 +110,7 @@ namespace {
                  "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked", "by_hand", "made_masks", "products", "tokens", "language", "views",
                  "last_state", "recurrent", "separate", "up_planes", "spreads", "listen", "spectra", "masks_spectrum",
                  "ends", "sizes", "letters", "trims", "axes", "places", "picks", "finds", "running", "turns", "plain_cells", "volumes",
-                 "taken", "sorts", "planes_of_bins", "names", "roomier", "projected", "cubic", "projects", "lengths", "apart", "both_halves", "sampled", "stretches" }) {
+                 "taken", "sorts", "planes_of_bins", "names", "roomier", "projected", "cubic", "projects", "lengths", "apart", "both_halves", "sampled", "stretches", "upward" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -121,7 +121,7 @@ namespace {
 
     MAYAFLUX_EXPORTED_GPU_TEST(ALengthTheFileLeavesFreeMayBeAnother)
     {
-        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes", "taken", "sorts", "names", "stretches" }) {
+        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes", "taken", "sorts", "names", "stretches", "upward" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -268,6 +268,25 @@ namespace {
         const auto moves = std::ranges::count_if(model->graph.steps(),
             [](const auto& step) { return std::holds_alternative<Yantra::TensorKernels::Permute>(step.layer); });
         EXPECT_LE(moves, 3);
+    }
+
+    TEST(ExportedModelTest, WhatAStepCanDoItselfTakesNoStepOfItsOwnUnlessAnotherReadsBetween)
+    {
+        namespace nn = Yantra::TensorKernels;
+        const auto model = read_exported_model(exported_path("upward"));
+        ASSERT_TRUE(model) << model.error();
+        const auto count = [&]<typename Layer>(std::type_identity<Layer>) {
+            return std::ranges::count_if(model->graph.steps(), [](const auto& step) { return std::holds_alternative<Layer>(step.layer); });
+        };
+        EXPECT_EQ(count(std::type_identity<nn::ConvTranspose> {}), 1) << "the plane with two strides alone";
+        EXPECT_EQ(count(std::type_identity<nn::Linear> {}), 3);
+        EXPECT_EQ(count(std::type_identity<nn::GroupedConv1d> {}), 3) << "after a value that is read twice, after GELU, and the norm of one that is given out too";
+        EXPECT_EQ(count(std::type_identity<nn::Map> {}), 1) << "a row of scales and shifts with the function after it, as each ReLU and GELU folds into its layer";
+        for (const auto& weight : model->graph.weights()) {
+            if (const auto* needed = std::get_if<nn::TensorRequirement>(&weight.from)) {
+                EXPECT_NE(model->weights.find(needed->name), nullptr) << needed->name;
+            }
+        }
     }
 
     TEST(ExportedModelTest, WhatDependsOnNoInputIsWorkedOutWhenTheFileIsRead)
