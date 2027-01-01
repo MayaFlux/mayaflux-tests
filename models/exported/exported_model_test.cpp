@@ -202,6 +202,30 @@ namespace {
         EXPECT_EQ(stream.run(in), first);
     }
 
+    MAYAFLUX_EXPORTED_GPU_TEST(AnExportedModelTakesASignalInPartsOfAnySizeAsAStream)
+    {
+        auto model = read_exported_model(exported_path("detector"), InferenceGraph::StateUse::Carried);
+        ASSERT_TRUE(model) << model.error();
+        model->graph.stream(model->graph.inputs().front(), { .hop_size = 16, .after = 32, .max_results = 7 });
+        InferenceExecutionContext stream(*model);
+        const auto in = floats_of("detector.longer.in");
+        const auto want = floats_of("detector.longer.out");
+
+        for (const size_t part : { size_t { 1 }, size_t { 37 }, in.size() }) {
+            SCOPED_TRACE(part);
+            std::vector<float> got;
+            for (size_t at = 0; at < in.size(); at += part) {
+                for (size_t count = stream.advance(std::span(in).subspan(at, std::min(part, in.size() - at))); count > 0; count = stream.advance({})) {
+                    stream.record();
+                    const auto values = stream.read(model->graph.outputs().front());
+                    got.insert(got.end(), values.begin(), values.end());
+                }
+            }
+            ASSERT_NO_FATAL_FAILURE(expect_same_numbers(got, want));
+            stream.reset_state();
+        }
+    }
+
     MAYAFLUX_EXPORTED_GPU_TEST(StateThatIsGivenAndGivenBackIsWhatPyTorchGivesOnEveryRun)
     {
         const auto model = read_exported_model(exported_path("stream"));

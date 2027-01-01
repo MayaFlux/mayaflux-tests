@@ -1628,6 +1628,231 @@ namespace {
         EXPECT_EQ(*twice->get_data().template to_vector<float>(), (std::vector<float> { 7, 11, 15 }));
     }
 
+    /** Sound into frames whose ends are padded inside the model, as an exported one pads them, and three values that grow differently. */
+    struct Padded {
+        InferenceGraph graph;
+        Checkpoint weights;
+        InferenceGraph::Value audio = graph.input(floats({ 1, 0 }));
+
+        Padded()
+        {
+            const auto frames = graph.add(nn::Conv1d { .c_in = 1, .c_out = 6, .kernel = 16, .stride = 4, .pad = 6, .activation = nn::Activation::Relu },
+                { graph.add(nn::Reshape { { 1, 1, 0 } }, { audio }) }, { weights.add(graph, { 6, 1, 16 }), weights.add(graph, { 6 }) });
+            const auto wide = graph.add(nn::Conv1d { .c_in = 6, .c_out = 4, .kernel = 3, .pad = 1 }, { frames }, { weights.add(graph, { 4, 6, 3 }), weights.add(graph, { 4 }) });
+            const auto across = graph.add(nn::Reshape { { 4, 0 } }, { wide });
+            graph.output(graph.add(nn::Map { .scale = 2.0F }, { across }));
+            graph.output(graph.add(nn::Reshape { { 0 } }, { graph.add(nn::Permute { { 1, 0 } }, { across }) }));
+            graph.keep(graph.add(nn::Permute { { 1, 0 } }, { graph.add(nn::Reshape { { 6, 0 } }, { frames }) }));
+        }
+    };
+
+    /** What a run of Padded gives, each value with its results first. */
+    std::array<std::vector<float>, 3> read_padded(InferenceExecutionContext& context)
+    {
+        const auto across = context.read(context.graph().outputs()[0]);
+        std::vector<float> turned(across.size());
+        const size_t count = across.size() / 4;
+        for (size_t i = 0; i < across.size(); ++i) {
+            turned[i % count * 4 + i / count] = across[i];
+        }
+        return { turned, context.read(context.graph().outputs()[1]), context.read(context.graph().kept()[0]) };
+    }
+
+    std::vector<double> widened(const std::vector<float>& values) { return { values.begin(), values.end() }; }
+
+    TYPED_TEST(InferenceExecutionContextTest, AStreamCutAnywhereGivesWhatOneRunOverAllOfItGives)
+    {
+        const Padded model;
+        InferenceExecutionContext whole(model.graph, model.weights.set);
+        auto graph = model.graph;
+        graph.stream(model.audio, { .hop_size = 4, .after = 4, .context = 3, .max_results = 9 });
+        InferenceExecutionContext stream(graph, model.weights.set);
+
+        std::mt19937 engine(5);
+        for (const size_t samples : { 4, 7, 12, 29, 30, 31, 200, 1003, 1003 }) {
+            SCOPED_TRACE(samples);
+            const auto signal = noise(samples, static_cast<uint32_t>(samples));
+            whole.set(model.audio, { 1, samples }, signal);
+            whole.record();
+            const auto want = read_padded(whole);
+
+            std::array<std::vector<float>, 3> got;
+            size_t at = 0;
+            uint64_t results = 0;
+            while (at < samples) {
+                const size_t part = std::min<size_t>(1 + engine() % 60, samples - at);
+                const bool ends = at + part == samples;
+                size_t count = stream.advance(std::span(signal).subspan(at, part), ends);
+                for (; count > 0; count = stream.advance({})) {
+                    ASSERT_LE(count, 9U);
+                    results += count;
+                    EXPECT_TRUE(stream.next_result() == results || (ends && stream.next_result() == 0));
+                    stream.record();
+                    const auto values = read_padded(stream);
+                    ASSERT_EQ(values[0].size(), count * 4);
+                    for (size_t i = 0; i < got.size(); ++i) {
+                        got[i].insert(got[i].end(), values[i].begin(), values[i].end());
+                    }
+                }
+                at += part;
+            }
+            EXPECT_EQ(results, samples / 4);
+            EXPECT_EQ(stream.next_result(), 0U);
+            for (size_t i = 0; i < got.size(); ++i) {
+                SCOPED_TRACE(i);
+                ASSERT_NO_FATAL_FAILURE(expect_near(got[i], widened(want[i]), 2.0e-6));
+            }
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AResultOfAStreamComesOnceItsSamplesAreThereAndReadsSilencePastTheEnds)
+    {
+        struct Window {
+            uint32_t hop, before, after, context;
+        };
+        for (const auto& [hop, before, after, context] : { Window { 3, 4, 3, 0 }, Window { 3, 4, 3, 2 }, Window { 5, 0, 2, 0 }, Window { 2, 0, 9, 1 }, Window { 4, 6, 0, 0 } }) {
+            SCOPED_TRACE(std::format("{} {} {} {}", hop, before, after, context));
+            InferenceGraph graph;
+            Checkpoint weights;
+            const auto audio = graph.input(floats({ 1, 1, 0 }));
+            const uint32_t kernel = before + after;
+            graph.output(graph.add(nn::Conv1d { .c_in = 1, .c_out = 1, .kernel = kernel, .stride = hop }, { audio }, { weights.add(graph, { 1, 1, kernel }) }));
+            graph.stream(audio, { .hop_size = hop, .before = before, .after = after, .context = context });
+            InferenceExecutionContext stream(graph, weights.set);
+            const auto taps = weights.values(0);
+
+            for (const size_t samples : { 1, 2, 40, 41, 42, 43 }) {
+                const auto signal = noise(samples, 3);
+                const auto host = [&](size_t result) {
+                    double sum = 0.0;
+                    for (size_t k = 0; k < kernel; ++k) {
+                        const auto at = static_cast<int64_t>(result * hop + k) - before;
+                        sum += at >= 0 && at < static_cast<int64_t>(samples) ? static_cast<double>(taps[k]) * signal[static_cast<size_t>(at)] : 0.0;
+                    }
+                    return sum;
+                };
+                size_t given = 0;
+                const auto take = [&](size_t count) {
+                    if (count == 0) {
+                        return;
+                    }
+                    stream.record();
+                    std::vector<double> want(count);
+                    for (size_t i = 0; i < count; ++i) {
+                        want[i] = host(given + i);
+                    }
+                    given += count;
+                    ASSERT_NO_FATAL_FAILURE(expect_near(stream.read(stream.graph().outputs().front()), want, 2.0e-6));
+                };
+                const auto complete = [&](size_t heard, size_t ahead) {
+                    return heard >= after + ahead * hop ? (heard - after - ahead * hop) / hop + 1 : 0;
+                };
+                for (size_t at = 0; at < samples; ++at) {
+                    ASSERT_NO_FATAL_FAILURE(take(stream.advance(std::span(signal).subspan(at, 1))));
+                    ASSERT_EQ(given, complete(at + 1, context)) << "after " << at + 1 << " samples";
+                }
+                ASSERT_NO_FATAL_FAILURE(take(stream.advance({}, true)));
+                EXPECT_EQ(given, std::max({ samples / hop, complete(samples, 0), size_t { 1 } })) << samples;
+            }
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AStreamCarriesStateOverItsPartsAndNoneIntoTheNext)
+    {
+        constexpr uint32_t hidden = 8;
+        InferenceGraph graph;
+        Checkpoint weights;
+        const auto audio = graph.input(floats({ 0 }));
+        const auto frames = graph.add(nn::Conv1d { .c_in = 1, .c_out = hidden, .kernel = 10, .stride = 4 },
+            { graph.add(nn::Reshape { { 1, 1, 0 } }, { audio }) }, { weights.add(graph, { hidden, 1, 10 }) });
+        std::vector<InferenceGraph::Weight> cell;
+        for (const Shape& shape : { Shape { 32, 8 }, Shape { 32, 8 }, Shape { 32 }, Shape { 32 } }) {
+            cell.push_back(weights.add(graph, shape));
+        }
+        graph.output(graph.add(nn::Lstm { .hidden = hidden }, { graph.add(nn::Permute { { 1, 0 } }, { graph.add(nn::Reshape { { hidden, 0 } }, { frames }) }) },
+            cell, { graph.state({ 2, hidden }) }));
+        graph.stream(audio, { .hop_size = 4, .before = 6, .after = 4 });
+        InferenceExecutionContext stream(graph, weights.set);
+
+        const auto signal = noise(400, 12);
+        const auto run = [&](const std::vector<size_t>& parts, bool flush_tail) {
+            std::vector<float> out;
+            size_t at = 0;
+            for (const size_t part : parts) {
+                for (size_t count = stream.advance(std::span(signal).subspan(at, part), flush_tail && at + part == 400); count > 0; count = stream.advance({})) {
+                    stream.record();
+                    const auto values = stream.read(stream.graph().outputs().front());
+                    out.insert(out.end(), values.begin(), values.end());
+                }
+                at += part;
+            }
+            return out;
+        };
+        const auto whole = run({ 400 }, true);
+        EXPECT_EQ(whole.size(), 100U * hidden);
+        EXPECT_EQ(run({ 1, 9, 130, 3, 257 }, true), whole) << "a stream after one that ended";
+        static_cast<void>(run({ 50, 60 }, false));
+        stream.reset_state();
+        EXPECT_EQ(stream.next_result(), 0U);
+        EXPECT_EQ(run({ 200, 200 }, true), whole) << "a stream after one that was left";
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AnOperationOverAStreamGivesAnEmptyTensorUntilAResultIsComplete)
+    {
+        InferenceGraph graph;
+        const auto audio = graph.input(floats({ 1, 16 }));
+        graph.output(graph.add(nn::Reduce { .axis = 1 }, { audio }));
+        graph.stream(audio, { .hop_size = 8, .before = 8, .after = 8 });
+        auto context = std::make_shared<InferenceExecutionContext>(graph, TensorSet {});
+        GpuTransformer<Tensor> operation(context);
+
+        const auto give = [&](const std::vector<double>& samples) {
+            const Datum<Tensor> input(std::make_shared<TensorContainer>(*TensorData::from_values<double>(samples, { 1, samples.size() })));
+            return operation.apply_operation(input).data;
+        };
+        const auto early = give({ 1, 2, 3 });
+        ASSERT_NE(early, nullptr);
+        EXPECT_EQ(early->get_total_elements(), 0U);
+        EXPECT_EQ(values_of(give({ 4, 5, 6, 7, 8, 9 })), (std::vector<float> { 36 }));
+        EXPECT_EQ(values_of(give(std::vector<double>(15, 1.0))), (std::vector<float> { 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 7 }));
+        const Datum<Tensor> none(early);
+        EXPECT_EQ(values_of(operation.apply_operation(none).data), (std::vector<float> { 9 + 7 + 8 }));
+
+        const Datum<Tensor> two(std::make_shared<TensorContainer>(*TensorData::from_values<double>(std::vector<double>(8, 1.0), { 2, 4 })));
+        EXPECT_THROW(std::ignore = context->execute(two, ExecutionContext {}), std::invalid_argument);
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AStreamIsGivenItsSamplesByAdvanceAloneAndEndsBeforeAnotherBegins)
+    {
+        const Padded model;
+        InferenceExecutionContext plain(model.graph, model.weights.set);
+        EXPECT_THROW(std::ignore = plain.advance(noise(8, 1)), std::logic_error);
+
+        auto graph = model.graph;
+        graph.stream(model.audio, { .hop_size = 4, .after = 4, .context = 3, .max_results = 2 });
+        InferenceExecutionContext stream(graph, model.weights.set);
+        EXPECT_THROW(stream.set(model.audio, { 1, 8 }, noise(8, 1)), std::invalid_argument);
+        EXPECT_THROW(std::ignore = stream.input_slot(model.audio, { 1, 8 }), std::invalid_argument);
+        EXPECT_THROW(stream.record(), std::logic_error);
+        EXPECT_EQ(stream.advance({}, true), 0U) << "there is no stream to end";
+
+        stream.prepare();
+        EXPECT_TRUE(stream.slot(graph.outputs().front()));
+        EXPECT_EQ(stream.next_result(), 0U);
+
+        EXPECT_EQ(stream.advance(noise(20, 1), true), 2U);
+        EXPECT_THROW(std::ignore = stream.advance(noise(4, 1)), std::logic_error);
+        stream.record();
+        stream.submit();
+        EXPECT_THROW(std::ignore = stream.advance({}), std::logic_error) << "a run is outstanding";
+        stream.discard();
+        EXPECT_EQ(stream.advance({}), 2U);
+        EXPECT_EQ(stream.advance({}), 1U);
+        EXPECT_EQ(stream.advance({}), 0U);
+        EXPECT_EQ(stream.advance(noise(20, 1)), 2U);
+        EXPECT_EQ(stream.next_result(), 2U);
+    }
+
     TYPED_TEST(InferenceExecutionContextTest, WhatCannotRunIsRefusedAndTheNextRunStillWorks)
     {
         InferenceGraph graph;

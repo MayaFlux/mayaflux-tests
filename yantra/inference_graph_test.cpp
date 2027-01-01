@@ -768,5 +768,90 @@ namespace {
         }
     }
 
+    TEST(InferenceGraphTest, AStreamCutsWhatGrowsToTheResultsAskedForAndLeavesTheRest)
+    {
+        InferenceGraph graph;
+        const auto input = graph.input(floats({ 1, 0 }));
+        const auto frames = graph.add(nn::Reshape { { 0, 4 } }, { input });
+        const auto total = graph.add(nn::Reduce { .axis = 0 }, { frames });
+        const auto flat = graph.add(nn::Reshape { { 0, 2 } }, { graph.add(nn::Map {}, { frames }) });
+        graph.output(frames);
+        graph.output(total);
+        graph.output(flat);
+        graph.keep(frames);
+        EXPECT_FALSE(graph.streamed());
+        graph.stream(input, { .hop_size = 4, .after = 4, .context = 2 });
+
+        ASSERT_TRUE(graph.streamed());
+        EXPECT_EQ(graph.streamed()->input.index, input.index);
+        EXPECT_EQ(graph.streamed()->settings.context, 2U);
+        ASSERT_EQ(graph.streamed()->cuts.size(), 2U) << "one for each size a result has";
+        EXPECT_NE(graph.outputs()[0].index, frames.index);
+        EXPECT_EQ(graph.outputs()[0].index, graph.kept()[0].index);
+        EXPECT_EQ(graph.outputs()[1].index, total.index);
+
+        std::vector<uint32_t> numbers(graph.number_count());
+        for (const auto& cut : graph.streamed()->cuts) {
+            numbers[cut.first.index] = 2 * cut.size;
+            numbers[cut.count.index] = 3 * cut.size;
+        }
+        const auto plan = graph.plan(std::vector { floats({ 1, 28 }) }, numbers);
+        ASSERT_TRUE(plan) << plan.error();
+        EXPECT_EQ(plan->values[graph.outputs()[0].index].shape, (Shape { 3, 4 }));
+        EXPECT_EQ(plan->values[graph.outputs()[1].index].shape, (Shape { 4 }));
+        EXPECT_EQ(plan->values[graph.outputs()[2].index].shape, (Shape { 6, 2 }));
+    }
+
+    TEST(InferenceGraphTest, AStreamTheGraphCannotBeIsRefused)
+    {
+        const auto refused = [](const Shape& shape, InferenceGraph::Stream settings, std::optional<InferenceGraph::StateUse> state = std::nullopt) {
+            InferenceGraph graph;
+            const auto input = graph.input(floats(shape));
+            auto value = graph.add(nn::Reshape { { 0, 4 } }, { input });
+            if (state) {
+                std::vector<InferenceGraph::Weight> cell;
+                for (const Shape& its : { Shape { 16, 4 }, Shape { 16, 4 }, Shape { 16 }, Shape { 16 } }) {
+                    cell.push_back(graph.weight(nn::TensorRequirement { "w", its }));
+                }
+                value = graph.add(nn::Lstm { .hidden = 4 }, { value }, cell, { graph.state({ 2, 4 }, *state) });
+            }
+            graph.output(value);
+            try {
+                graph.stream(input, settings);
+            } catch (const std::invalid_argument&) {
+                EXPECT_FALSE(graph.streamed());
+                return true;
+            }
+            return false;
+        };
+        using Use = InferenceGraph::StateUse;
+        EXPECT_FALSE(refused({ 0 }, { .hop_size = 4, .after = 4 }));
+        EXPECT_FALSE(refused({ 0 }, { .hop_size = 4, .after = 4, .context = 3 }));
+        EXPECT_FALSE(refused({ 1, 8 }, { .hop_size = 8, .after = 8 }));
+        EXPECT_FALSE(refused({ 0 }, { .hop_size = 4, .after = 4 }, Use::Carried));
+        EXPECT_FALSE(refused({ 0 }, { .hop_size = 4, .after = 4, .context = 3 }, Use::Fresh));
+
+        EXPECT_TRUE(refused({ 0 }, {}));
+        EXPECT_TRUE(refused({ 0 }, { .hop_size = 4 }));
+        EXPECT_TRUE(refused({ 0 }, { .hop_size = 4, .after = 4, .max_results = 0 }));
+        EXPECT_TRUE(refused({ 0 }, { .hop_size = 4, .before = 4, .after = 4 })) << "the first run has a result too many";
+        EXPECT_TRUE(refused({ 0 }, { .hop_size = 3, .after = 4 })) << "the steps do not fit the graph";
+        EXPECT_TRUE(refused({ 2, 0 }, { .hop_size = 4, .after = 4 })) << "two channels";
+        EXPECT_TRUE(refused({ 1, 8 }, { .hop_size = 4, .after = 4 })) << "a fixed length that is not read whole";
+        EXPECT_TRUE(refused({ 1, 8 }, { .hop_size = 8, .after = 8, .context = 1 }));
+        EXPECT_TRUE(refused({ 0 }, { .hop_size = 4, .after = 4, .context = 3 }, Use::Carried));
+        EXPECT_TRUE(refused({ 0 }, { .hop_size = 4, .after = 4 }, Use::Fresh));
+
+        InferenceGraph graph;
+        const auto input = graph.input(floats({ 1, 0 }));
+        const auto total = graph.add(nn::Reduce { .axis = 1 }, { input });
+        graph.output(total);
+        EXPECT_THROW(graph.stream(total, { .hop_size = 4, .after = 4 }), std::invalid_argument);
+        EXPECT_THROW(graph.stream(input, { .hop_size = 4, .after = 4 }), std::invalid_argument) << "nothing grows";
+        graph.output(graph.add(nn::Reshape { { 0, 4 } }, { input }));
+        graph.stream(input, { .hop_size = 4, .after = 4 });
+        EXPECT_THROW(graph.stream(input, { .hop_size = 4, .after = 4 }), std::invalid_argument) << "declared already";
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
