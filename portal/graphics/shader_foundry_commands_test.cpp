@@ -269,6 +269,59 @@ namespace {
         EXPECT_NO_THROW(shader_foundry_commands_foundry().release_fence(fence));
     }
 
+    TEST_F(ShaderFoundryDeviceTest, SeveralBuffersGoInOneSubmissionInTheOrderGiven)
+    {
+        auto& foundry = shader_foundry_commands_foundry();
+        const auto& manager = backend()->get_command_manager();
+        const auto buffer = host_buffer();
+        clear(*buffer);
+        const uint32_t timeline = manager.timeline_index(foundry.get_compute_queue());
+
+        const auto later = foundry.begin_commands(CommandType::COMPUTE);
+        foundry.get_command_buffer(later).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes / 2, 2U);
+        const auto earlier = foundry.begin_commands(CommandType::COMPUTE);
+        foundry.get_command_buffer(earlier).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, 1U);
+        foundry.memory_barrier(earlier, vk::AccessFlagBits2::eTransferWrite, vk::AccessFlagBits2::eTransferWrite,
+            vk::PipelineStageFlagBits2::eTransfer, vk::PipelineStageFlagBits2::eTransfer);
+
+        const auto before = manager.submitted_value(timeline);
+        const std::array order { earlier, later };
+        const auto fence = foundry.submit_async(order);
+        ASSERT_NE(fence, INVALID_FENCE);
+        EXPECT_EQ(manager.submitted_value(timeline), before + 1);
+        foundry.wait_for(foundry.fence_point(fence));
+        EXPECT_TRUE(foundry.is_complete(foundry.fence_point(fence)));
+
+        std::vector<uint32_t> want(k_shader_foundry_commands_words, 1U);
+        std::fill_n(want.begin(), want.size() / 2, 2U);
+        EXPECT_EQ(words(*buffer), want);
+
+        foundry.release_fence(fence);
+        static_cast<void>(foundry.submit_async(foundry.begin_commands(CommandType::COMPUTE)));
+        EXPECT_FALSE(foundry.get_command_buffer(earlier));
+        EXPECT_FALSE(foundry.get_command_buffer(later));
+    }
+
+    TEST_F(ShaderFoundryDeviceTest, AListWithOneBufferThatCannotBeSubmittedLeavesTheOthersAlone)
+    {
+        auto& foundry = shader_foundry_commands_foundry();
+        const auto good = foundry.begin_commands(CommandType::COMPUTE);
+        const auto ended = foundry.begin_commands(CommandType::COMPUTE);
+        ASSERT_TRUE(foundry.end_commands(ended));
+        const auto graphics = foundry.begin_commands(CommandType::GRAPHICS);
+
+        EXPECT_EQ(foundry.submit_async(std::span<const Portal::Graphics::CommandBufferID> {}), INVALID_FENCE);
+        for (const auto bad : { ended, graphics, Portal::Graphics::CommandBufferID { 9999 } }) {
+            EXPECT_EQ(foundry.submit_async(std::array { good, bad }), INVALID_FENCE);
+        }
+
+        const auto fence = foundry.submit_async(good);
+        EXPECT_NE(fence, INVALID_FENCE);
+        foundry.wait_for_fence(fence);
+        foundry.release_fence(fence);
+        foundry.submit_and_wait(graphics);
+    }
+
     TEST_F(ShaderFoundryDeviceTest, WaitForFencesWaitsForEveryFence)
     {
         const auto a = host_buffer();

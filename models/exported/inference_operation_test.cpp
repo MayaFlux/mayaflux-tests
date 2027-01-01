@@ -151,6 +151,20 @@ namespace {
         }
     }
 
+    MAYAFLUX_OPERATION_GPU_TEST(AResultStaysOnTheDeviceAndIsNotWrittenOverByTheNextRun)
+    {
+        TensorInferenceOperation operation(named("detector"));
+        const auto in = reference("detector.in");
+        const auto first = operation.apply_operation(Datum<Tensor>(tensor_of(in, { 400 }))).data;
+        const auto second = operation.apply_operation(Datum<Tensor>(tensor_of(std::vector<float>(400, 0.25F), { 400 }))).data;
+        EXPECT_TRUE(first->is_held());
+        EXPECT_NE(first->device_address(), second->device_address());
+        operation.set_config(named("encoder"));
+        std::ignore = operation.apply_operation(Datum<Tensor>(tensor_of(reference("encoder.in"), { 1, 9, 16 })));
+        ASSERT_NO_FATAL_FAILURE(expect_reference(first, "detector"));
+        EXPECT_NE(*second->get_data().to_vector<float>(), *first->get_data().to_vector<float>());
+    }
+
     MAYAFLUX_OPERATION_GPU_TEST(AChainGoesOnFromWhatTheModelGives)
     {
         auto matrix = Yantra::ComputeMatrix::create();

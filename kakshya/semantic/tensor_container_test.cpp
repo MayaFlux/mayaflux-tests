@@ -603,6 +603,36 @@ namespace {
         EXPECT_EQ(*held.reads, 1);
     }
 
+    struct CountedWork final : Kakshya::DeviceWork {
+        int asked { 0 };
+        bool succeeds { true };
+
+        bool is_complete() override { return ++asked > 1; }
+        bool wait() override { return succeeds; }
+    };
+
+    TEST(TensorContainerHoldingTest, ItsWorkIsFollowedWithoutReadingUntilTheHostTakesTheTensor)
+    {
+        HeldRamp held;
+        EXPECT_TRUE(held.container->is_ready());
+        EXPECT_TRUE(held.container->wait()) << "one whose holder cannot say is read";
+        EXPECT_EQ(*held.reads, 1);
+
+        const auto work = std::make_shared<CountedWork>();
+        const auto followed = TensorContainer::holding(TensorSpec::contiguous(TensorDType::of<float>(), { 2 }),
+            { .address = 64, .read = [](std::span<std::byte> out) { std::ranges::fill(out, std::byte { 0 }); return true; }, .work = work });
+        EXPECT_FALSE(followed->is_ready());
+        EXPECT_TRUE(followed->is_ready());
+        EXPECT_TRUE(followed->wait());
+        work->succeeds = false;
+        EXPECT_FALSE(followed->wait());
+        EXPECT_EQ(followed->device_work(), work);
+
+        static_cast<void>(followed->insert());
+        EXPECT_EQ(followed->device_work(), nullptr);
+        EXPECT_TRUE(followed->wait());
+    }
+
     TEST(TensorContainerHoldingTest, MemoryThatCannotBeReadAndStridedSpecsAreRefused)
     {
         auto spec = TensorSpec::contiguous(TensorDType::of<float>(), { 2, 3 });
