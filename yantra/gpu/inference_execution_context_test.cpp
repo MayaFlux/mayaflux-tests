@@ -1328,6 +1328,67 @@ namespace {
         }
     }
 
+    TYPED_TEST(InferenceExecutionContextTest, ACarriedInputIsWhatTheRunBeforeLeftAndItsRowsComeAndGoAtTheEnd)
+    {
+        InferenceGraph graph;
+        const auto x = graph.input(TensorSpec::contiguous(TensorDType::of<float>(), { 0, 3 }));
+        const auto total = graph.input(TensorSpec::contiguous(TensorDType::of<float>(), { 0, 3 }));
+        const auto left = graph.input(TensorSpec::contiguous(TensorDType::of<float>(), { 2 }));
+        const auto right = graph.input(TensorSpec::contiguous(TensorDType::of<float>(), { 2 }));
+        const auto sum = graph.add(nn::Add {}, { total, x });
+        graph.output(sum);
+        graph.output(graph.add(nn::Map {}, { left }));
+        graph.carry(total, sum, 0.5F, x);
+        graph.carry(left, right, 1.0F);
+        graph.carry(right, left, 2.0F);
+        ASSERT_EQ(graph.inputs().size(), 1U);
+
+        InferenceExecutionContext context(graph, {});
+        uint32_t seed = 300;
+        for (int again = 0; again < 2; ++again) {
+            std::vector<float> want;
+            int run = 0;
+            for (const size_t rows : { size_t { 2 }, size_t { 2 }, size_t { 5 }, size_t { 1 }, size_t { 4 }, size_t { 700 }, size_t { 699 }, size_t { 701 } }) {
+                SCOPED_TRACE(std::format("run {}, {} rows, round {}", run, rows, again));
+                const auto given = noise(rows * 3, ++seed);
+                want.resize(rows * 3, 0.5F);
+                for (size_t i = 0; i < want.size(); ++i) {
+                    want[i] += given[i];
+                }
+                context.set(x, { rows, 3 }, given);
+                context.record();
+                if (run != 3) {
+                    EXPECT_EQ(context.read(graph.outputs()[0]), want);
+                }
+                EXPECT_EQ(context.read(graph.outputs()[1]), std::vector<float>(2, run % 2 == 0 ? 1.0F : 2.0F)) << "two that change places";
+                ++run;
+            }
+            context.reset_state();
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, WhatCannotBeCarriedIsRefused)
+    {
+        const auto make = [] {
+            InferenceGraph graph;
+            const std::array inputs { graph.input(TensorSpec::contiguous(TensorDType::of<float>(), { 0, 3 })), graph.input(TensorSpec::contiguous(TensorDType::of<float>(), { 2, 3 })),
+                graph.input(TensorSpec::contiguous(TensorDType::of<float>(), { 2, 0 })) };
+            graph.output(graph.add(nn::Map {}, { inputs[1] }));
+            return std::pair { graph, inputs };
+        };
+        auto [graph, inputs] = make();
+        EXPECT_THROW(graph.carry(graph.outputs().front(), inputs[1]), std::invalid_argument) << "not an input";
+        EXPECT_THROW(graph.carry(inputs[0], inputs[1]), std::invalid_argument) << "rows that nothing gives";
+        EXPECT_THROW(graph.carry(inputs[0], inputs[1], 0.0F, inputs[0]), std::invalid_argument) << "rows of its own";
+        EXPECT_THROW(graph.carry(inputs[1], inputs[1], 0.0F, inputs[0]), std::invalid_argument) << "a fixed shape";
+        EXPECT_THROW(graph.carry(inputs[2], inputs[1]), std::invalid_argument) << "another axis that varies";
+        ASSERT_EQ(graph.inputs().size(), 3U);
+        graph.carry(inputs[1], inputs[2]);
+        const auto plan = graph.plan(std::vector { TensorSpec::contiguous(TensorDType::of<float>(), { 1, 3 }), TensorSpec::contiguous(TensorDType::of<float>(), { 2, 4 }) });
+        ASSERT_FALSE(plan);
+        EXPECT_NE(plan.error().find("Retain"), std::string::npos) << plan.error();
+    }
+
     TYPED_TEST(InferenceExecutionContextTest, AStateThatFollowsItsInputStartsFromZeroForAnyNumberOfSequences)
     {
         InferenceGraph graph;
@@ -1340,7 +1401,7 @@ namespace {
         const auto state = graph.state({ 0, 1, 4 }, InferenceGraph::StateUse::Fresh);
         graph.output(graph.add(nn::Gru { .hidden = 4 }, { in }, cell, { state }));
         graph.output(graph.add(nn::Recall {}, {}, {}, { state }));
-        EXPECT_THROW(std::ignore = graph.state({ 0, 1, 4 }), std::invalid_argument);
+        EXPECT_THROW(std::ignore = graph.state({ 0, 0, 1, 4 }), std::invalid_argument) << "rows are all that may come and go in a state that is carried";
 
         InferenceExecutionContext context(graph, {});
         const auto all = noise(40 * 20, 90);

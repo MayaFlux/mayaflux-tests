@@ -284,6 +284,37 @@ namespace {
         }
     }
 
+    MAYAFLUX_EXPORTED_GPU_TEST(StateAModelHandsBackGoesOnByItselfAsWhenTheCallerPassesIt)
+    {
+        const auto model = read_exported_model(exported_path("stream"));
+        ASSERT_TRUE(model) << model.error();
+        const auto inputs = model->graph.inputs();
+        const auto outputs = model->graph.outputs();
+        auto carried = model->graph;
+        carried.carry(inputs[1], outputs[1]);
+        carried.carry(inputs[2], outputs[2]);
+        InferenceExecutionContext by_hand(*model);
+        InferenceExecutionContext by_itself(carried, model->weights);
+
+        const auto in = floats_of("stream.in");
+        std::vector<float> h(12, 0.0F);
+        std::vector<float> c(12, 0.0F);
+        for (int run = 0; run < 4; ++run) {
+            std::vector<float> x(in.begin(), in.begin() + 20);
+            std::ranges::for_each(x, [&](float& value) { value += static_cast<float>(run); });
+            by_hand.set(inputs[0], { 1, 5, 4 }, x);
+            by_hand.set(inputs[1], { 2, 1, 6 }, h);
+            by_hand.set(inputs[2], { 2, 1, 6 }, c);
+            by_hand.record();
+            by_itself.set(inputs[0], { 1, 5, 4 }, x);
+            by_itself.record();
+            h = by_hand.read(outputs[1]);
+            c = by_hand.read(outputs[2]);
+            EXPECT_EQ(by_itself.read(outputs[0]), by_hand.read(outputs[0])) << run;
+            EXPECT_EQ(by_itself.read(outputs[1]), h) << run;
+        }
+    }
+
     TEST(ExportedModelTest, StateThatCannotGoOnFromRunToRunIsNotCarried)
     {
         const auto both_ways = read_exported_model(exported_path("recurrent"), InferenceGraph::StateUse::Carried);
