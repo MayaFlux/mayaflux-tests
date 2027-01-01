@@ -10,7 +10,6 @@ namespace {
 
     using namespace GpuDispatch;
     using Portal::Graphics::GpuBufferBinding;
-    using Portal::Graphics::INVALID_FENCE;
     using Portal::Graphics::INVALID_SHADER;
     using Portal::Graphics::IndirectDispatch;
     using Yantra::GpuDispatchRecorder;
@@ -237,7 +236,7 @@ void main()
         EXPECT_EQ(download_words(manager, "scale", 0, k_gpu_resource_manager_words), scaled(ascending(k_gpu_resource_manager_words), 2));
     }
 
-    TYPED_TEST(GpuResourceManagerTest, DispatchAsyncReturnsAFenceThatCompletesWithResults)
+    TYPED_TEST(GpuResourceManagerTest, DispatchAsyncReturnsAPointThatCompletesWithResults)
     {
         GpuResourceManager manager;
         ASSERT_TRUE(init_scale(manager));
@@ -247,11 +246,10 @@ void main()
         manager.bind_descriptors_batch("scale", bindings);
         const auto factor = push_bytes(4);
 
-        const auto fence = manager.dispatch_async("scale", k_gpu_resource_manager_one, factor.data(), factor.size());
-        ASSERT_NE(fence, INVALID_FENCE);
-        relay().wait_for_fence(fence);
-        EXPECT_TRUE(relay().is_fence_signaled(fence));
-        relay().release_fence(fence);
+        const auto point = manager.dispatch_async("scale", k_gpu_resource_manager_one, factor.data(), factor.size());
+        ASSERT_TRUE(point);
+        relay().wait_for(point);
+        EXPECT_TRUE(relay().is_complete(point));
 
         EXPECT_EQ(download_words(manager, "scale", 0, k_gpu_resource_manager_words), scaled(ascending(k_gpu_resource_manager_words), 4));
     }
@@ -412,9 +410,9 @@ void main()
         manager.bind_descriptors_batch("scale", bindings);
         const auto factor = push_bytes(3);
 
-        EXPECT_EQ(manager.dispatch_async("scale", k_gpu_resource_manager_one, factor.data(), factor.size()), INVALID_FENCE);
+        EXPECT_FALSE(manager.dispatch_async("scale", k_gpu_resource_manager_one, factor.data(), factor.size()));
         EXPECT_TRUE(recording->is_open());
-        EXPECT_NE(recording->submit(), INVALID_FENCE);
+        EXPECT_TRUE(recording->submit());
         EXPECT_FALSE(recording->is_open());
         recording->wait();
 

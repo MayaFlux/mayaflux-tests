@@ -144,8 +144,7 @@ void main() { out_values[gl_GlobalInvocationID.x] = in_values[gl_GlobalInvocatio
         EXPECT_EQ(answers, GpuDispatch::ascending(15));
     }
 
-    /** Shows a fault until submissions are followed by their points: Earshot never releases the fence. */
-    TEST_F(EarshotHookGpuTest, DISABLED_AContextFollowedByItsSubmissionKeepsNoFinishedDispatch)
+    TEST_F(EarshotHookGpuTest, AContextFollowedByItsSubmissionKeepsNoFinishedDispatch)
     {
         const auto shader = GpuDispatch::load_compute(k_count_up_source);
         ASSERT_NE(shader, Portal::Graphics::INVALID_SHADER);

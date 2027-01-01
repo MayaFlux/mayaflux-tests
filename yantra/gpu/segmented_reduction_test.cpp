@@ -343,9 +343,9 @@ namespace {
 
         const auto run = [&context, &values](const SegmentGeometry& geometry) {
             context.stage(values, geometry);
-            const auto fence = context.dispatch_async(Yantra::Datum<std::vector<Kakshya::DataVariant>> {});
-            EXPECT_NE(fence, Portal::Graphics::INVALID_FENCE);
-            relay().wait_for_fence(fence);
+            const auto point = context.dispatch_async(Yantra::Datum<std::vector<Kakshya::DataVariant>> {});
+            EXPECT_TRUE(point);
+            relay().wait_for(point);
             return context.decode_primary(context.collect_result());
         };
 

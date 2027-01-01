@@ -115,7 +115,7 @@ namespace {
     /** Stands for a context whose dispatch fails. */
     struct Unready {
         using input_type = Input;
-        Portal::Graphics::FenceID dispatch_async(const input_type&) { return Portal::Graphics::INVALID_FENCE; }
+        Core::TimelinePoint dispatch_async(const input_type&) { return {}; }
         int collect_result() { return 0; }
     };
 

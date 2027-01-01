@@ -113,13 +113,13 @@ namespace {
         EXPECT_FALSE(recorder.is_complete(*piece));
         EXPECT_EQ(this->submissions(), before);
 
-        const auto fence = recorder.submit();
-        EXPECT_NE(fence, Portal::Graphics::INVALID_FENCE);
+        const auto point = recorder.submit();
+        EXPECT_TRUE(point);
         EXPECT_TRUE(piece->is_submitted());
         EXPECT_FALSE(recorder.is_open());
-        relay().wait_for_fence(fence);
+        relay().wait_for(point);
         EXPECT_TRUE(recorder.is_complete(*piece));
-        EXPECT_TRUE(recorder.is_complete(fence));
+        EXPECT_TRUE(recorder.is_complete(point));
         EXPECT_TRUE(recorder.wait(*piece));
         EXPECT_EQ(this->submissions(), before + 1);
         EXPECT_EQ(words[0], k_mark);
@@ -306,9 +306,8 @@ namespace {
         const auto second = relay.begin_commands(CommandType::COMPUTE);
         relay.wait_on(first, { .timeline = graphics, .value = submitted + 2 }, vk::PipelineStageFlagBits2::eAllCommands);
         relay.wait_on(second, { .timeline = graphics, .value = submitted + 1 }, vk::PipelineStageFlagBits2::eAllCommands);
-        const auto fence = relay.submit_async(std::array { first, second });
-        EXPECT_NE(fence, Portal::Graphics::INVALID_FENCE);
-        const auto point = relay.fence_point(fence);
+        const auto point = relay.submit_async(std::array { first, second });
+        EXPECT_TRUE(point);
 
         relay.submit_and_wait(relay.begin_commands(CommandType::GRAPHICS));
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -317,7 +316,6 @@ namespace {
         relay.submit_and_wait(relay.begin_commands(CommandType::GRAPHICS));
         relay.wait_for(point);
         EXPECT_TRUE(relay.is_complete(point));
-        relay.release_fence(fence);
     }
 
     TYPED_TEST(GpuDispatchPieceTest, ThreadsThatRecordWaitAndReleaseOnOneRecorderKeepEveryDependency)
@@ -350,8 +348,8 @@ namespace {
                         ++wrong;
                     }
                 } else if ((thread + i) % 7 == 0) {
-                    const auto fence = recorder.submit();
-                    if (!piece->is_submitted() || fence == Portal::Graphics::INVALID_FENCE) {
+                    const auto point = recorder.submit();
+                    if (!piece->is_submitted() || !point) {
                         ++wrong;
                     }
                 } else if ((thread + i) % 5 == 0) {

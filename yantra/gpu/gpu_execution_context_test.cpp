@@ -18,10 +18,8 @@ namespace MayaFlux::Test {
 namespace {
 
     using namespace GpuDispatch;
-    using Portal::Graphics::FenceID;
     using Portal::Graphics::GpuBufferBinding;
     using Portal::Graphics::ImageFormat;
-    using Portal::Graphics::INVALID_FENCE;
     using Yantra::ChainedIndirectParams;
     using Yantra::Datum;
     using Yantra::ExecutionMode;
@@ -244,11 +242,10 @@ void main()
         return out;
     }
 
-    void wait_and_release(FenceID fence)
+    void wait_until_complete(Core::TimelinePoint point)
     {
-        ASSERT_NE(fence, INVALID_FENCE);
-        relay().wait_for_fence(fence);
-        relay().release_fence(fence);
+        ASSERT_TRUE(point);
+        relay().wait_for(point);
     }
 
     GpuBufferBinding binding_of(uint32_t binding, GpuBufferBinding::Direction direction,
@@ -386,8 +383,8 @@ void main()
             .output(1, k_count * sizeof(uint32_t), GpuBufferBinding::ElementType::UINT32)
             .push(ScalePush { .count = static_cast<uint32_t>(k_count), .factor = k_factor });
 
-        const auto fence = executor->dispatch_async(Datum<std::vector<Kakshya::DataVariant>> {});
-        wait_and_release(fence);
+        const auto point = executor->dispatch_async(Datum<std::vector<Kakshya::DataVariant>> {});
+        wait_until_complete(point);
         const auto collected = executor->collect_result();
 
         const auto it = collected.aux.find(1);
@@ -483,8 +480,7 @@ void main()
         EXPECT_EQ(completed, 0);
     }
 
-    /** Shows a fault until submissions are followed by their points: nobody releases the fence of a node that goes. */
-    TYPED_TEST(ShaderExecutionContextGpuTest, DISABLED_ComputeNodesDestroyedWhilePendingKeepNoDispatch)
+    TYPED_TEST(ShaderExecutionContextGpuTest, ComputeNodesDestroyedWhilePendingKeepNoDispatch)
     {
         const auto shader = load_compute(k_scale_words_source);
         ASSERT_NE(shader, Portal::Graphics::INVALID_SHADER);
@@ -516,8 +512,8 @@ void main()
             .output(1, k_count * sizeof(uint32_t), GpuBufferBinding::ElementType::UINT32)
             .push(ScalePush { .count = static_cast<uint32_t>(k_count), .factor = k_factor });
 
-        const auto fence = executor->dispatch_async(Datum<std::vector<Kakshya::DataVariant>> {});
-        EXPECT_EQ(fence, INVALID_FENCE);
+        const auto point = executor->dispatch_async(Datum<std::vector<Kakshya::DataVariant>> {});
+        EXPECT_FALSE(point);
         const auto collected = executor->collect_result();
 
         const auto it = collected.aux.find(1);
@@ -632,9 +628,9 @@ void main()
         ctx->set_push_constants(ImagePush { .width = k_w, .height = k_h, .scale = 2.0F });
         ctx->prepare_output_image(k_w, k_h);
         ctx->set_output_dimensions(k_w, k_h);
-        const auto fence = ctx->dispatch_async({});
+        const auto point = ctx->dispatch_async({});
         ctx->clear_output_dimensions();
-        wait_and_release(fence);
+        wait_until_complete(point);
 
         const auto output = ctx->get_output_image(0);
         ASSERT_NE(output, nullptr);
@@ -662,9 +658,9 @@ void main()
         ctx->set_push_constants(ImagePush { .width = out_w, .height = out_h, .scale = 1.0F });
         ctx->prepare_output_image(out_w, out_h);
         ctx->set_output_dimensions(out_w, out_h);
-        const auto fence = ctx->dispatch_async({});
+        const auto point = ctx->dispatch_async({});
         ctx->clear_output_dimensions();
-        wait_and_release(fence);
+        wait_until_complete(point);
 
         const auto output = ctx->get_output_image(0);
         ASSERT_NE(output, nullptr);
@@ -702,7 +698,7 @@ void main()
         ctx->set_push_constants(ImagePush { .width = k_w, .height = k_h, .scale = 2.0F });
         ctx->prepare_output_image(k_w, k_h);
         ctx->set_output_dimensions(k_w, k_h);
-        wait_and_release(ctx->dispatch_async({}));
+        wait_until_complete(ctx->dispatch_async({}));
         ctx->clear_output_dimensions();
         const auto first = ctx->get_output_image(0);
         ASSERT_NE(first, nullptr);
@@ -711,7 +707,7 @@ void main()
         ctx->set_push_constants(ImagePush { .width = k_w, .height = k_h, .scale = 3.0F });
         ctx->prepare_output_image(k_w, k_h);
         ctx->set_output_dimensions(k_w, k_h);
-        wait_and_release(ctx->dispatch_async({}));
+        wait_until_complete(ctx->dispatch_async({}));
         ctx->clear_output_dimensions();
         const auto second = ctx->get_output_image(0);
         ASSERT_NE(second, nullptr);
@@ -819,15 +815,15 @@ void main()
         ctx->prepare_output_image(k_w, k_h);
         ctx->set_output_dimensions(k_w, k_h);
 
-        FenceID skipped = INVALID_FENCE;
+        Core::TimelinePoint skipped;
         EXPECT_NO_THROW(skipped = ctx->dispatch_async({}));
-        EXPECT_EQ(skipped, INVALID_FENCE);
+        EXPECT_FALSE(skipped);
         ctx->clear_output_dimensions();
 
         ctx->stage_image(input);
         ctx->prepare_output_image(k_w, k_h);
         ctx->set_output_dimensions(k_w, k_h);
-        wait_and_release(ctx->dispatch_async({}));
+        wait_until_complete(ctx->dispatch_async({}));
         ctx->clear_output_dimensions();
 
         const auto output = ctx->get_output_image(0);
@@ -856,7 +852,7 @@ void main()
         ctx->set_push_constants(ImagePush { .width = k_w, .height = k_h, .scale = 2.0F });
         ctx->prepare_output_image(k_w, k_h);
         ctx->set_output_dimensions(k_w, k_h);
-        EXPECT_EQ(ctx->dispatch_async({}), INVALID_FENCE);
+        EXPECT_FALSE(ctx->dispatch_async({}));
         ctx->clear_output_dimensions();
         const auto first = ctx->get_output_image(0);
         ASSERT_NE(first, nullptr);
@@ -865,7 +861,7 @@ void main()
         ctx->set_push_constants(ImagePush { .width = k_w, .height = k_h, .scale = 3.0F });
         ctx->prepare_output_image(k_w, k_h);
         ctx->set_output_dimensions(k_w, k_h);
-        EXPECT_EQ(ctx->dispatch_async({}), INVALID_FENCE);
+        EXPECT_FALSE(ctx->dispatch_async({}));
         ctx->clear_output_dimensions();
         const auto second = ctx->get_output_image(0);
         ASSERT_NE(second, nullptr);
@@ -898,7 +894,7 @@ void main()
         ctx->set_push_constants(CountPush { .count = count });
         ctx->set_output_size(6, count * sizeof(float));
         ctx->set_output_dimensions(count, 1);
-        EXPECT_EQ(ctx->dispatch_async({}), INVALID_FENCE);
+        EXPECT_FALSE(ctx->dispatch_async({}));
         ctx->clear_output_dimensions();
 
         const auto collected = ctx->collect_result();
@@ -907,7 +903,7 @@ void main()
         EXPECT_EQ(floats_from(it->second), red_values(px, count));
     }
 
-    TYPED_TEST(TextureExecutionContextGpuTest, FenceWaitThenCollectResultMatchesTheDirectPattern)
+    TYPED_TEST(TextureExecutionContextGpuTest, WaitingForThePointThenCollectResultMatchesTheDirectPattern)
     {
         const auto shader = load_compute(k_row_reduce_source);
         ASSERT_NE(shader, Portal::Graphics::INVALID_SHADER);
@@ -929,9 +925,9 @@ void main()
         ctx->set_push_constants(CountPush { .count = count });
         ctx->set_output_size(6, count * sizeof(float));
         ctx->set_output_dimensions(count, 1);
-        const auto fence = ctx->dispatch_async({});
+        const auto point = ctx->dispatch_async({});
         ctx->clear_output_dimensions();
-        wait_and_release(fence);
+        wait_until_complete(point);
 
         const auto collected = ctx->collect_result();
         const auto it = collected.aux.find(6);
@@ -964,7 +960,7 @@ void main()
         ctx->set_push_constants(CountPush { .count = count });
         ctx->set_output_size(6, count * sizeof(float));
         ctx->set_output_dimensions(count, 1);
-        EXPECT_EQ(ctx->dispatch_async({}), INVALID_FENCE);
+        EXPECT_FALSE(ctx->dispatch_async({}));
         ctx->clear_output_dimensions();
 
         const auto collected = ctx->collect_result();
@@ -1062,7 +1058,7 @@ void main()
         EXPECT_EQ(container_floats(*out, 0), decimated_values(px, out_w, out_h));
     }
 
-    TYPED_TEST(TextureExecutionContextGpuTest, CollectContainerResultReadsTheOutputAfterAFenceWait)
+    TYPED_TEST(TextureExecutionContextGpuTest, CollectContainerResultReadsTheOutputOnceItHasCompleted)
     {
         const auto shader = load_compute(k_scale_image_source);
         ASSERT_NE(shader, Portal::Graphics::INVALID_SHADER);
@@ -1079,9 +1075,9 @@ void main()
         ctx->set_push_constants(ImagePush { .width = k_w, .height = k_h, .scale = 2.0F });
         ctx->prepare_output_image(k_w, k_h);
         ctx->set_output_dimensions(k_w, k_h);
-        const auto fence = ctx->dispatch_async({});
+        const auto point = ctx->dispatch_async({});
         ctx->clear_output_dimensions();
-        wait_and_release(fence);
+        wait_until_complete(point);
 
         const auto result = ctx->collect_container_result();
 
@@ -1110,7 +1106,7 @@ void main()
         ctx->set_push_constants(ImagePush { .width = k_w, .height = k_h, .scale = 2.0F });
         ctx->prepare_output_image(k_w, k_h);
         ctx->set_output_dimensions(k_w, k_h);
-        wait_and_release(ctx->dispatch_async({}));
+        wait_until_complete(ctx->dispatch_async({}));
         ctx->clear_output_dimensions();
 
         const auto output = ctx->get_output_image(0);
@@ -1171,7 +1167,7 @@ void main()
         ctx->set_push_constants(ImagePush { .width = k_w, .height = k_h, .scale = 1.0F });
         ctx->prepare_output_image(k_w, k_h);
         ctx->set_output_dimensions(k_w, k_h);
-        wait_and_release(ctx->dispatch_async({}));
+        wait_until_complete(ctx->dispatch_async({}));
         ctx->clear_output_dimensions();
 
         const auto output = ctx->get_output_image(0);

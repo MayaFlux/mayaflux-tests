@@ -17,7 +17,6 @@ namespace {
     using Kakshya::DataDimension;
     using Portal::Graphics::BufferUsageHint;
     using Portal::Graphics::GpuBufferBinding;
-    using Portal::Graphics::INVALID_FENCE;
     using Yantra::ChainedIndirectParams;
     using Yantra::ChainedParams;
     using Yantra::DataStructureInfo;
@@ -162,7 +161,7 @@ void main()
             return dispatch_core_chained_indirect({}, DataStructureInfo {}, ctx);
         }
 
-        Portal::Graphics::FenceID run_async()
+        Core::TimelinePoint run_async()
         {
             return dispatch_core_async({}, DataStructureInfo {});
         }
@@ -960,7 +959,7 @@ void main()
         EXPECT_EQ(as_words(result.primary), scaled(ascending(k_words), 2));
     }
 
-    TYPED_TEST(GpuDispatchCoreTest, AsyncDispatchReturnsAFenceOnlyWithoutARecording)
+    TYPED_TEST(GpuDispatchCoreTest, AsyncDispatchReturnsAPointOnlyWithoutARecording)
     {
         for (const bool recorded : { false, true }) {
             SCOPED_TRACE(recorded ? "recorded" : "immediate");
@@ -972,15 +971,14 @@ void main()
             core.set_output_size(1, k_bytes);
             core.set_push_constants(std::array<uint32_t, 2> { static_cast<uint32_t>(k_words), 3 });
 
-            const auto fence = core.run_async();
+            const auto point = core.run_async();
             if (recorded) {
-                EXPECT_EQ(fence, INVALID_FENCE);
+                EXPECT_FALSE(point);
                 recording->wait();
             } else {
-                ASSERT_NE(fence, INVALID_FENCE);
-                relay().wait_for_fence(fence);
-                EXPECT_TRUE(relay().is_fence_signaled(fence));
-                relay().release_fence(fence);
+                ASSERT_TRUE(point);
+                relay().wait_for(point);
+                EXPECT_TRUE(relay().is_complete(point));
             }
 
             EXPECT_EQ(read_binding(core, 1, k_words), scaled(ascending(k_words), 3));

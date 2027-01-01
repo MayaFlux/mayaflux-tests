@@ -23,8 +23,6 @@ namespace {
     using Portal::Graphics::DescriptorImageWrite;
     using Portal::Graphics::INVALID_COMMAND_BUFFER;
     using Portal::Graphics::INVALID_DESCRIPTOR_SET;
-    using Portal::Graphics::INVALID_FENCE;
-    using Portal::Graphics::INVALID_SEMAPHORE;
     using Portal::Graphics::CommandRelay;
     using Portal::Graphics::ShaderFoundry;
 
@@ -256,26 +254,37 @@ namespace {
         EXPECT_NO_THROW(shader_foundry_commands_relay().submit_and_wait(9999));
     }
 
-    TEST_F(ShaderFoundryDeviceTest, AsyncSubmitSignalsItsFenceAndReleaseFreesTheBuffer)
+    TEST_F(ShaderFoundryDeviceTest, ASubmittedBufferGoesByItselfWithWhatItHeldOnceItHasCompleted)
     {
+        auto& relay = shader_foundry_commands_relay();
+        Portal::Graphics::SlotArena arena;
+        ASSERT_TRUE(arena.initialize(64, Portal::Graphics::BufferUsageHint::UNIFORM, 2));
         const auto buffer = host_buffer();
         clear(*buffer);
-        const auto id = shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
-        shader_foundry_commands_relay().get_command_buffer(id).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, k_pattern);
 
-        const auto fence = shader_foundry_commands_relay().submit_async(id);
-        ASSERT_NE(fence, INVALID_FENCE);
-        shader_foundry_commands_relay().wait_for_fence(fence);
+        TimelineGate gate(device());
+        const std::array<vk::SemaphoreSubmitInfo, 1> waits { gate.closed() };
+        ASSERT_TRUE(backend()->get_command_manager().submit(relay.get_graphics_queue(), {}, waits));
 
-        EXPECT_TRUE(shader_foundry_commands_relay().is_fence_signaled(fence));
+        const auto id = relay.begin_commands(CommandType::GRAPHICS);
+        relay.get_command_buffer(id).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, k_pattern);
+        relay.hold_until_complete(id, arena.lease(0));
+        const auto point = relay.submit_async(id);
+        ASSERT_TRUE(point);
+        relay.end_commands(relay.begin_commands(CommandType::GRAPHICS));
+        EXPECT_FALSE(relay.is_complete(point));
+        EXPECT_TRUE(relay.get_command_buffer(id)) << "freed while the device could still run it";
+        EXPECT_EQ(arena.acquire(), 1U) << "the slot was given up early";
+
+        gate.open();
+        relay.wait_for(point);
+        EXPECT_TRUE(relay.is_complete(point));
         EXPECT_EQ(words(*buffer), std::vector<uint32_t>(k_shader_foundry_commands_words, k_pattern));
-        EXPECT_TRUE(shader_foundry_commands_relay().get_command_buffer(id));
-
-        shader_foundry_commands_relay().release_fence(fence);
-
-        EXPECT_FALSE(shader_foundry_commands_relay().get_command_buffer(id));
-        EXPECT_FALSE(shader_foundry_commands_relay().is_fence_signaled(fence));
-        EXPECT_NO_THROW(shader_foundry_commands_relay().release_fence(fence));
+        relay.end_commands(relay.begin_commands(CommandType::GRAPHICS));
+        EXPECT_FALSE(relay.get_command_buffer(id));
+        EXPECT_EQ(arena.acquire(), 0U);
+        EXPECT_TRUE(relay.is_complete(point));
+        arena.release();
     }
 
     TEST_F(ShaderFoundryDeviceTest, SeveralBuffersGoInOneSubmissionInTheOrderGiven)
@@ -295,17 +304,16 @@ namespace {
 
         const auto before = manager.submitted_value(timeline);
         const std::array order { earlier, later };
-        const auto fence = relay.submit_async(order);
-        ASSERT_NE(fence, INVALID_FENCE);
+        const auto point = relay.submit_async(order);
+        ASSERT_TRUE(point);
         EXPECT_EQ(manager.submitted_value(timeline), before + 1);
-        relay.wait_for(relay.fence_point(fence));
-        EXPECT_TRUE(relay.is_complete(relay.fence_point(fence)));
+        relay.wait_for(point);
+        EXPECT_TRUE(relay.is_complete(point));
 
         std::vector<uint32_t> want(k_shader_foundry_commands_words, 1U);
         std::fill_n(want.begin(), want.size() / 2, 2U);
         EXPECT_EQ(words(*buffer), want);
 
-        relay.release_fence(fence);
         static_cast<void>(relay.submit_async(relay.begin_commands(CommandType::COMPUTE)));
         EXPECT_FALSE(relay.get_command_buffer(earlier));
         EXPECT_FALSE(relay.get_command_buffer(later));
@@ -319,41 +327,15 @@ namespace {
         ASSERT_TRUE(relay.end_commands(ended));
         const auto graphics = relay.begin_commands(CommandType::GRAPHICS);
 
-        EXPECT_EQ(relay.submit_async(std::span<const Portal::Graphics::CommandBufferID> {}), INVALID_FENCE);
+        EXPECT_FALSE(relay.submit_async(std::span<const Portal::Graphics::CommandBufferID> {}));
         for (const auto bad : { ended, graphics, Portal::Graphics::CommandBufferID { 9999 } }) {
-            EXPECT_EQ(relay.submit_async(std::array { good, bad }), INVALID_FENCE);
+            EXPECT_FALSE(relay.submit_async(std::array { good, bad }));
         }
 
-        const auto fence = relay.submit_async(good);
-        EXPECT_NE(fence, INVALID_FENCE);
-        relay.wait_for_fence(fence);
-        relay.release_fence(fence);
+        const auto point = relay.submit_async(good);
+        EXPECT_TRUE(point);
+        relay.wait_for(point);
         relay.submit_and_wait(graphics);
-    }
-
-    TEST_F(ShaderFoundryDeviceTest, WaitForFencesWaitsForEveryFence)
-    {
-        const auto a = host_buffer();
-        const auto b = host_buffer();
-        clear(*a);
-        clear(*b);
-        const auto cmd_a = shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
-        shader_foundry_commands_relay().get_command_buffer(cmd_a).fillBuffer(a->buffer(), 0, k_shader_foundry_commands_bytes, 1U);
-        const auto cmd_b = shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
-        shader_foundry_commands_relay().get_command_buffer(cmd_b).fillBuffer(b->buffer(), 0, k_shader_foundry_commands_bytes, 2U);
-        const auto fence_a = shader_foundry_commands_relay().submit_async(cmd_a);
-        const auto fence_b = shader_foundry_commands_relay().submit_async(cmd_b);
-        ASSERT_NE(fence_a, INVALID_FENCE);
-        ASSERT_NE(fence_b, INVALID_FENCE);
-
-        shader_foundry_commands_relay().wait_for_fences({ fence_a, fence_b });
-
-        EXPECT_TRUE(shader_foundry_commands_relay().is_fence_signaled(fence_a));
-        EXPECT_TRUE(shader_foundry_commands_relay().is_fence_signaled(fence_b));
-        EXPECT_EQ(words(*a), std::vector<uint32_t>(k_shader_foundry_commands_words, 1U));
-        EXPECT_EQ(words(*b), std::vector<uint32_t>(k_shader_foundry_commands_words, 2U));
-        shader_foundry_commands_relay().release_fence(fence_a);
-        shader_foundry_commands_relay().release_fence(fence_b);
     }
 
     TEST_F(ShaderFoundryDeviceTest, ALeaseHeldOnACommandBufferIsReleasedWhenASynchronousSubmitCompletes)
@@ -366,24 +348,6 @@ namespace {
         EXPECT_EQ(arena.acquire(), 1U);
 
         shader_foundry_commands_relay().submit_and_wait(id);
-
-        EXPECT_EQ(arena.acquire(), 0U);
-        arena.release();
-    }
-
-    TEST_F(ShaderFoundryDeviceTest, ALeaseSurvivesReleasingTheFenceUntilTheSubmissionCompletes)
-    {
-        Portal::Graphics::SlotArena arena;
-        ASSERT_TRUE(arena.initialize(64, Portal::Graphics::BufferUsageHint::UNIFORM, 2));
-        const auto buffer = host_buffer();
-
-        const auto id = shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
-        shader_foundry_commands_relay().get_command_buffer(id).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, k_pattern);
-        shader_foundry_commands_relay().hold_until_complete(id, arena.lease(0));
-
-        shader_foundry_commands_relay().release_fence(shader_foundry_commands_relay().submit_async(id));
-        backend()->wait_idle();
-        shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
 
         EXPECT_EQ(arena.acquire(), 0U);
         arena.release();
@@ -467,82 +431,92 @@ namespace {
         arena.release();
     }
 
-    TEST_F(ShaderFoundryDeviceTest, SubmittingAnUnknownBufferGivesNoFenceOrSemaphore)
+    TEST_F(ShaderFoundryDeviceTest, WhatWasHeldIsDroppedByTheBackendWhenTheRelayBeginsNothingMore)
     {
-        EXPECT_EQ(shader_foundry_commands_relay().submit_async(9999), INVALID_FENCE);
-        EXPECT_EQ(shader_foundry_commands_relay().submit_with_signal(9999), INVALID_SEMAPHORE);
-        EXPECT_FALSE(shader_foundry_commands_relay().is_fence_signaled(9999));
-        EXPECT_NO_THROW(shader_foundry_commands_relay().wait_for_fence(9999));
-        EXPECT_NO_THROW(shader_foundry_commands_relay().wait_for_fences({ 9999 }));
+        auto& relay = shader_foundry_commands_relay();
+        Portal::Graphics::SlotArena arena;
+        ASSERT_TRUE(arena.initialize(64, Portal::Graphics::BufferUsageHint::UNIFORM, 3));
+        const auto first = relay.begin_commands(CommandType::COMPUTE);
+        const auto second = relay.begin_commands(CommandType::COMPUTE);
+        relay.hold_until_complete(first, arena.lease(0));
+        relay.hold_until_complete(second, arena.lease(1));
+
+        relay.wait_for(relay.submit_async(std::array { first, second }));
+        backend()->get_command_manager().collect();
+
+        EXPECT_EQ(arena.acquire(), 0U);
+        {
+            const auto taken = arena.lease(0);
+            EXPECT_EQ(arena.acquire(), 1U);
+        }
+        arena.release();
     }
 
-    TEST_F(ShaderFoundryDeviceTest, SubmitWithSignalGivesASemaphoreWithAHandle)
+    TEST_F(ShaderFoundryDeviceTest, AnEmptyPointNamesNoSubmissionAndCountsAsComplete)
     {
-        const auto id = shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
+        auto& relay = shader_foundry_commands_relay();
+        EXPECT_FALSE(relay.submit_async(9999));
+        const auto id = relay.begin_commands(CommandType::COMPUTE);
+        const auto point = relay.submit_async(id);
+        EXPECT_TRUE(point);
+        EXPECT_FALSE(relay.submit_async(id)) << "submitted twice";
 
-        const auto semaphore = shader_foundry_commands_relay().submit_with_signal(id);
-
-        ASSERT_NE(semaphore, INVALID_SEMAPHORE);
-        EXPECT_TRUE(shader_foundry_commands_relay().get_semaphore_handle(semaphore));
-        EXPECT_FALSE(shader_foundry_commands_relay().get_semaphore_handle(9999));
-        device().waitIdle();
+        EXPECT_TRUE(relay.is_complete({}));
+        EXPECT_NO_THROW(relay.wait_for({}));
+        EXPECT_EQ(Core::TimelinePoint {}, relay.submit_async(9999));
+        EXPECT_NE(Core::TimelinePoint {}, point);
+        relay.wait_for(point);
     }
 
-    TEST_F(ShaderFoundryDeviceTest, BeginCommandsWithWaitRefusesAnUnknownSemaphoreAndAcceptsAKnownOne)
+    TEST_F(ShaderFoundryDeviceTest, WaitOnTakesAnEmptyPointAndAnUnknownBuffer)
     {
-        const auto producer = shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
-        const auto semaphore = shader_foundry_commands_relay().submit_with_signal(producer);
-        ASSERT_NE(semaphore, INVALID_SEMAPHORE);
-
-        EXPECT_EQ(shader_foundry_commands_relay().begin_commands_with_wait(CommandType::COMPUTE, 9999, vk::PipelineStageFlagBits2::eTransfer),
-            INVALID_COMMAND_BUFFER);
-
-        const auto consumer = shader_foundry_commands_relay().begin_commands_with_wait(
-            CommandType::COMPUTE, semaphore, vk::PipelineStageFlagBits2::eTransfer);
-        EXPECT_NE(consumer, INVALID_COMMAND_BUFFER);
-        shader_foundry_commands_relay().submit_and_wait(consumer);
-        device().waitIdle();
+        auto& relay = shader_foundry_commands_relay();
+        const auto id = relay.begin_commands(CommandType::COMPUTE);
+        EXPECT_NO_THROW(relay.wait_on(id, {}, vk::PipelineStageFlagBits2::eTransfer));
+        EXPECT_NO_THROW(relay.wait_on(9999, {}, vk::PipelineStageFlagBits2::eTransfer));
+        const auto point = relay.submit_async(id);
+        ASSERT_TRUE(point);
+        relay.wait_for(point);
     }
 
     TEST_F(ShaderFoundryDeviceTest, AWaitingCommandBufferRunsAfterItsProducer)
     {
+        auto& relay = shader_foundry_commands_relay();
         const auto buffer = host_buffer();
         clear(*buffer);
 
-        const auto producer = shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
-        shader_foundry_commands_relay().get_command_buffer(producer).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, k_pattern);
-        const auto semaphore = shader_foundry_commands_relay().submit_with_signal(producer);
-        ASSERT_NE(semaphore, INVALID_SEMAPHORE);
+        const auto producer = relay.begin_commands(CommandType::COMPUTE);
+        relay.get_command_buffer(producer).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, k_pattern);
+        const auto point = relay.submit_async(producer);
+        ASSERT_TRUE(point);
 
         constexpr uint32_t consumer_pattern = 0x5A5A5A5AU;
-        const auto consumer = shader_foundry_commands_relay().begin_commands_with_wait(
-            CommandType::COMPUTE, semaphore, vk::PipelineStageFlagBits2::eTransfer);
-        ASSERT_NE(consumer, INVALID_COMMAND_BUFFER);
-        shader_foundry_commands_relay().get_command_buffer(consumer).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, consumer_pattern);
-        shader_foundry_commands_relay().submit_and_wait(consumer);
+        const auto consumer = relay.begin_commands(CommandType::COMPUTE);
+        relay.wait_on(consumer, point, vk::PipelineStageFlagBits2::eTransfer);
+        relay.get_command_buffer(consumer).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, consumer_pattern);
+        relay.submit_and_wait(consumer);
 
+        EXPECT_TRUE(relay.is_complete(point));
         EXPECT_EQ(words(*buffer), std::vector<uint32_t>(k_shader_foundry_commands_words, consumer_pattern));
-        device().waitIdle();
     }
 
     TEST_F(ShaderFoundryDeviceTest, ReleaseAfterSubmitRunsOnceThePendingSubmissionsComplete)
     {
         const auto id = shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
-        const auto fence = shader_foundry_commands_relay().submit_async(id);
-        ASSERT_NE(fence, INVALID_FENCE);
+        const auto point = shader_foundry_commands_relay().submit_async(id);
+        ASSERT_TRUE(point);
 
         bool released = false;
         shader_foundry_commands_relay().release_after_submit([&released] { released = true; });
 
-        shader_foundry_commands_relay().wait_for_fence(fence);
-        shader_foundry_commands_relay().release_fence(fence);
+        shader_foundry_commands_relay().wait_for(point);
 
         const auto next = shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
         EXPECT_TRUE(released);
         shader_foundry_commands_relay().submit_and_wait(next);
     }
 
-    TEST_F(ShaderFoundryDeviceTest, WaitForFencesCoversGraphicsAndComputeSubmissions)
+    TEST_F(ShaderFoundryDeviceTest, PointsOfGraphicsAndComputeSubmissionsAreWaitedForEach)
     {
         const auto a = host_buffer();
         const auto b = host_buffer();
@@ -552,26 +526,24 @@ namespace {
         shader_foundry_commands_relay().get_command_buffer(graphics).fillBuffer(a->buffer(), 0, k_shader_foundry_commands_bytes, 3U);
         const auto compute = shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
         shader_foundry_commands_relay().get_command_buffer(compute).fillBuffer(b->buffer(), 0, k_shader_foundry_commands_bytes, 4U);
-        const auto graphics_fence = shader_foundry_commands_relay().submit_async(graphics);
-        const auto compute_fence = shader_foundry_commands_relay().submit_async(compute);
-        ASSERT_NE(graphics_fence, INVALID_FENCE);
-        ASSERT_NE(compute_fence, INVALID_FENCE);
+        const auto graphics_point = shader_foundry_commands_relay().submit_async(graphics);
+        const auto compute_point = shader_foundry_commands_relay().submit_async(compute);
+        ASSERT_TRUE(graphics_point);
+        ASSERT_TRUE(compute_point);
 
-        shader_foundry_commands_relay().wait_for_fences({ graphics_fence, compute_fence });
+        shader_foundry_commands_relay().wait_for(graphics_point);
+        shader_foundry_commands_relay().wait_for(compute_point);
 
-        EXPECT_TRUE(shader_foundry_commands_relay().is_fence_signaled(graphics_fence));
-        EXPECT_TRUE(shader_foundry_commands_relay().is_fence_signaled(compute_fence));
+        EXPECT_TRUE(shader_foundry_commands_relay().is_complete(graphics_point));
+        EXPECT_TRUE(shader_foundry_commands_relay().is_complete(compute_point));
         EXPECT_EQ(words(*a), std::vector<uint32_t>(k_shader_foundry_commands_words, 3U));
         EXPECT_EQ(words(*b), std::vector<uint32_t>(k_shader_foundry_commands_words, 4U));
-        shader_foundry_commands_relay().release_fence(graphics_fence);
-        shader_foundry_commands_relay().release_fence(compute_fence);
     }
 
     TEST_F(ShaderFoundryDeviceTest, RetireAfterSubmitFreesBuffersOnceTheirSubmissionCompletes)
     {
         const auto id = shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
-        const auto semaphore = shader_foundry_commands_relay().submit_with_signal(id);
-        ASSERT_NE(semaphore, INVALID_SEMAPHORE);
+        ASSERT_TRUE(shader_foundry_commands_relay().submit_async(id));
 
         const std::array<Portal::Graphics::CommandBufferID, 1> ids { id };
         shader_foundry_commands_relay().retire_after_submit(ids);
@@ -792,14 +764,31 @@ namespace {
         shader_foundry_commands_relay().get_command_buffer(id).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, k_pattern);
         shader_foundry_commands_relay().end_timestamp(id, "fill");
 
-        const auto fence = shader_foundry_commands_relay().submit_async(id);
-        ASSERT_NE(fence, INVALID_FENCE);
-        shader_foundry_commands_relay().wait_for_fence(fence);
+        const auto point = shader_foundry_commands_relay().submit_async(id);
+        ASSERT_TRUE(point);
+        shader_foundry_commands_relay().wait_for(point);
         const auto result = shader_foundry_commands_relay().get_timestamp_result(id, "fill");
 
         EXPECT_TRUE(result.valid);
         EXPECT_EQ(result.label, "fill");
-        shader_foundry_commands_relay().release_fence(fence);
+    }
+
+    TEST_F(ShaderFoundryDeviceTest, TimestampsAreReadableAfterTheSubmittedBufferHasGone)
+    {
+        auto& relay = shader_foundry_commands_relay();
+        const auto buffer = host_buffer();
+        const auto id = relay.begin_commands(CommandType::COMPUTE);
+        relay.begin_timestamp(id, "fill");
+        relay.get_command_buffer(id).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, k_pattern);
+        relay.end_timestamp(id, "fill");
+        relay.wait_for(relay.submit_async(id));
+        relay.submit_and_wait(relay.begin_commands(CommandType::COMPUTE));
+
+        ASSERT_FALSE(relay.get_command_buffer(id));
+        const auto result = relay.get_timestamp_result(id, "fill");
+        EXPECT_TRUE(result.valid);
+        EXPECT_EQ(result.label, "fill");
+        EXPECT_FALSE(relay.get_timestamp_result(id, "other").valid);
     }
 
     TEST_F(ShaderFoundryDeviceTest, TimestampsAreReadableAfterSubmitAndWait)
@@ -839,7 +828,6 @@ namespace {
         backend()->get_command_manager().wait(point);
     }
 
-
     // ------------------------------------------------------------------
     // Threads
     // ------------------------------------------------------------------
@@ -875,15 +863,16 @@ namespace {
                 if (round % 2 == 0) {
                     relay.submit_and_wait(id);
                 } else {
-                    const auto fence = relay.submit_async(id);
-                    ASSERT_NE(fence, INVALID_FENCE);
-                    relay.wait_for_fence(fence);
-                    EXPECT_TRUE(relay.is_fence_signaled(fence));
-                    relay.release_fence(fence);
+                    const auto point = relay.submit_async(id);
+                    ASSERT_TRUE(point);
+                    relay.wait_for(point);
+                    EXPECT_TRUE(relay.is_complete(point));
                 }
 
                 EXPECT_EQ(words(buffer), filled_with(pattern)) << "thread " << thread << " round " << round;
-                EXPECT_FALSE(relay.get_command_buffer(id)) << "thread " << thread << " round " << round;
+                if (round % 2 == 0) {
+                    EXPECT_FALSE(relay.get_command_buffer(id)) << "thread " << thread << " round " << round;
+                }
             }
         });
 
@@ -892,37 +881,43 @@ namespace {
             all.insert(all.end(), thread_ids.begin(), thread_ids.end());
         }
         ASSERT_EQ(all.size(), k_recording_threads * k_rounds);
+        shader_foundry_commands_relay().submit_and_wait(shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE));
+        for (const auto id : all) {
+            EXPECT_FALSE(shader_foundry_commands_relay().get_command_buffer(id)) << "buffer " << id << " was kept";
+        }
         std::ranges::sort(all);
         EXPECT_EQ(std::ranges::adjacent_find(all), all.end()) << "two buffers got one ID";
         expect_no_validation_messages();
     }
 
-    MAYAFLUX_TEST_WITH(TEST_F, ShaderFoundryDeviceTest, ThreadsReleasingOneFenceTogetherReleaseItOnce, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
+    MAYAFLUX_TEST_WITH(TEST_F, ShaderFoundryDeviceTest, ThreadsFollowingOnePointTogetherAgreeAndItsBufferGoesOnce, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
     {
         LogCapture::install();
         LogCapture::clear();
+        auto& relay = shader_foundry_commands_relay();
         Portal::Graphics::SlotArena arena;
         ASSERT_TRUE(arena.initialize(64, Portal::Graphics::BufferUsageHint::UNIFORM, 2));
         const auto buffer = host_buffer();
 
         for (int round = 0; round < 20; ++round) {
-            const auto id = shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE);
-            shader_foundry_commands_relay().get_command_buffer(id).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, k_pattern);
-            shader_foundry_commands_relay().hold_until_complete(id, arena.lease(0));
-            const auto fence = shader_foundry_commands_relay().submit_async(id);
-            ASSERT_NE(fence, INVALID_FENCE);
+            const auto id = relay.begin_commands(CommandType::COMPUTE);
+            relay.get_command_buffer(id).fillBuffer(buffer->buffer(), 0, k_shader_foundry_commands_bytes, k_pattern);
+            relay.hold_until_complete(id, arena.lease(0));
+            const auto point = relay.submit_async(id);
+            ASSERT_TRUE(point);
 
-            run_threads_together(k_recording_threads, [fence](size_t) {
-                shader_foundry_commands_relay().release_fence(fence);
+            run_threads_together(k_recording_threads, [&relay, point](size_t) {
+                relay.wait_for(point);
+                EXPECT_TRUE(relay.is_complete(point));
+                relay.submit_and_wait(relay.begin_commands(CommandType::COMPUTE));
+                EXPECT_TRUE(relay.is_complete(point));
             });
 
-            EXPECT_FALSE(shader_foundry_commands_relay().get_command_buffer(id));
-            EXPECT_FALSE(shader_foundry_commands_relay().is_fence_signaled(fence));
+            relay.submit_and_wait(relay.begin_commands(CommandType::COMPUTE));
+            EXPECT_FALSE(relay.get_command_buffer(id));
         }
 
-        backend()->wait_idle();
-        shader_foundry_commands_relay().submit_and_wait(shader_foundry_commands_relay().begin_commands(CommandType::COMPUTE));
-        EXPECT_EQ(arena.acquire(), 0U) << "a lease outlived its released fence";
+        EXPECT_EQ(arena.acquire(), 0U) << "a lease outlived its submission";
         arena.release();
         expect_no_validation_messages();
     }

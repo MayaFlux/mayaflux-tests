@@ -9,7 +9,6 @@ namespace MayaFlux::Test {
 namespace {
 
     using namespace GpuDispatch;
-    using Portal::Graphics::INVALID_FENCE;
     using Yantra::GpuDispatchRecorder;
 
     template <typename Fixture>
@@ -38,52 +37,52 @@ namespace {
         EXPECT_FALSE(GpuDispatchRecorder(false).compute_isolated());
     }
 
-    TYPED_TEST(GpuDispatchRecorderTest, SubmitWithNothingRecordedReturnsInvalidWhenNothingIsOutstanding)
+    TYPED_TEST(GpuDispatchRecorderTest, SubmitBeforeAnythingWasRecordedReturnsAnEmptyPoint)
     {
         GpuDispatchRecorder recording(true);
 
-        EXPECT_EQ(recording.submit(), INVALID_FENCE);
+        EXPECT_FALSE(recording.submit());
         EXPECT_FALSE(recording.is_open());
     }
 
-    TYPED_TEST(GpuDispatchRecorderTest, SubmitClosesTheRecordingAndReturnsItsFenceUntilTheNextSubmit)
+    TYPED_TEST(GpuDispatchRecorderTest, SubmitClosesTheRecordingAndReturnsItsPointUntilTheNextSubmit)
     {
         GpuDispatchRecorder recording(true);
         static_cast<void>(recording.command());
 
-        const auto fence = recording.submit();
-        ASSERT_NE(fence, INVALID_FENCE);
+        const auto point = recording.submit();
+        ASSERT_TRUE(point);
         EXPECT_FALSE(recording.is_open());
-        EXPECT_EQ(recording.submit(), fence);
+        EXPECT_EQ(recording.submit(), point);
 
         recording.wait();
     }
 
-    TYPED_TEST(GpuDispatchRecorderTest, IsCompleteAnswersTrueForInvalidAndSignaledFences)
+    TYPED_TEST(GpuDispatchRecorderTest, IsCompleteAnswersTrueForEmptyAndCompletedPoints)
     {
         GpuDispatchRecorder recording(true);
-        EXPECT_TRUE(recording.is_complete(INVALID_FENCE));
+        EXPECT_TRUE(recording.is_complete(Core::TimelinePoint {}));
 
         static_cast<void>(recording.command());
-        const auto fence = recording.submit();
-        ASSERT_NE(fence, INVALID_FENCE);
-        relay().wait_for_fence(fence);
+        const auto point = recording.submit();
+        ASSERT_TRUE(point);
+        relay().wait_for(point);
 
-        EXPECT_TRUE(recording.is_complete(fence));
+        EXPECT_TRUE(recording.is_complete(point));
         recording.wait();
     }
 
-    TYPED_TEST(GpuDispatchRecorderTest, AnEarlierFenceCountsAsCompleteOnceTheLatestSignals)
+    TYPED_TEST(GpuDispatchRecorderTest, AnEarlierPointCountsAsCompleteOnceTheLatestHasCompleted)
     {
         GpuDispatchRecorder recording(true);
         static_cast<void>(recording.command());
         const auto first = recording.submit();
-        ASSERT_NE(first, INVALID_FENCE);
+        ASSERT_TRUE(first);
         static_cast<void>(recording.command());
         const auto second = recording.submit();
-        ASSERT_NE(second, INVALID_FENCE);
+        ASSERT_TRUE(second);
 
-        relay().wait_for_fence(second);
+        relay().wait_for(second);
 
         EXPECT_TRUE(recording.is_complete(first));
         recording.wait();
@@ -113,13 +112,15 @@ namespace {
     {
         GpuDispatchRecorder recording(true);
         static_cast<void>(recording.command());
-        static_cast<void>(recording.submit());
+        const auto first = recording.submit();
         static_cast<void>(recording.command());
 
         recording.wait();
 
         EXPECT_FALSE(recording.is_open());
-        EXPECT_EQ(recording.submit(), INVALID_FENCE);
+        const auto latest = recording.submit();
+        EXPECT_NE(latest, first);
+        EXPECT_TRUE(recording.is_complete(latest));
         EXPECT_NO_THROW(recording.wait());
     }
 

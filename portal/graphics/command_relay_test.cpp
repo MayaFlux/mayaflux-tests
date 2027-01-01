@@ -1,4 +1,5 @@
 #include "gtest/gtest.h"
+#include "../../support/live_commands.hpp"
 #include "../../support/portal_device.hpp"
 #include "../../support/test_metadata.hpp"
 #include "../../support/vulkan_test_support.hpp"
@@ -81,6 +82,32 @@ namespace {
             get_command_relay().shutdown();
             EXPECT_FALSE(get_command_relay().is_initialized());
         }
+    }
+
+    TEST_F(CommandRelayTest, SubmissionsNobodyAsksAfterAreNotKept)
+    {
+        ASSERT_TRUE(get_command_relay().initialize(s_backend));
+        const LiveCommands commands;
+        for (int i = 0; i < 200; ++i) {
+            EXPECT_TRUE(get_command_relay().submit_async(
+                get_command_relay().begin_commands(CommandRelay::CommandBufferType::GRAPHICS)));
+        }
+        EXPECT_EQ(commands.count(), 0U);
+    }
+
+    TEST_F(CommandRelayTest, APointStaysCompleteAfterTheRelayHasShutDown)
+    {
+        ASSERT_TRUE(get_command_relay().initialize(s_backend));
+        const auto point = get_command_relay().submit_async(
+            get_command_relay().begin_commands(CommandRelay::CommandBufferType::GRAPHICS));
+        ASSERT_TRUE(point);
+        get_command_relay().shutdown();
+
+        EXPECT_TRUE(get_command_relay().is_complete(point));
+        EXPECT_NO_THROW(get_command_relay().wait_for(point));
+        ASSERT_TRUE(get_command_relay().initialize(s_backend));
+        EXPECT_TRUE(get_command_relay().is_complete(point));
+        EXPECT_NO_THROW(get_command_relay().wait_for(point));
     }
 
     TEST_F(CommandRelayTest, ComputePressStartsOnlyWithBothAndComesBackOnceTheyAreThere)
