@@ -142,6 +142,22 @@ namespace {
         EXPECT_EQ(turned->values.back().shape, (Shape { 32, 32 }));
     }
 
+    TEST(WeightLayoutTest, AMatrixTurnsAndACutTakesOnlyWhatItNamesAndNothingOutside)
+    {
+        using namespace Yantra::TensorKernels;
+        const std::vector<float> matrix { 1, 2, 3, 4, 5, 6 };
+        EXPECT_EQ(transposed(matrix, 2, 3), (std::vector<float> { 1, 4, 2, 5, 3, 6 }));
+        EXPECT_EQ(transposed(transposed(matrix, 2, 3), 3, 2), matrix);
+        EXPECT_EQ(transposed(matrix, 1, 6), matrix);
+        EXPECT_TRUE(transposed(matrix, 2, 4).empty());
+        EXPECT_TRUE(transposed({}, 2, 3).empty());
+
+        const auto whole = Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), { 2, 3 });
+        const std::array<uint64_t, 2> origin { 0, 1 };
+        const std::array<uint64_t, 2> extent { 2, 2 };
+        EXPECT_EQ(float32_values(matrix, *whole.window(origin, extent)), (std::vector<float> { 2, 3, 5, 6 }));
+    }
+
     TEST(InferenceGraphTest, TheStateOfARecurrenceHasToBeThereAndFitIt)
     {
         const std::vector<Shape> weights { { 32, 8 }, { 32, 8 }, { 32 }, { 32 } };

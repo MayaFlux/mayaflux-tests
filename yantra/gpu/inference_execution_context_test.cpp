@@ -788,6 +788,102 @@ namespace {
         EXPECT_EQ(context.read(second), (std::vector<float> { 13.0F, 24.0F }));
     }
 
+    TYPED_TEST(InferenceExecutionContextTest, EveryWeightArrivesWhereItBelongsWhateverItsTypeSizeAndStrides)
+    {
+        InferenceGraph graph;
+        TensorSet weights;
+        std::vector<std::vector<float>> wanted;
+        std::vector<InferenceGraph::Value> read;
+        const auto expect = [&](InferenceGraph::Weight weight, std::vector<float> values) {
+            const auto value = graph.add(nn::Constant {}, {}, { weight });
+            graph.keep(value);
+            read.push_back(value);
+            wanted.push_back(std::move(values));
+        };
+        const auto named = [&](TensorData tensor, std::vector<float> values) {
+            const auto shape = tensor.spec().shape;
+            const std::string name = tensor.spec().name;
+            weights.tensors.push_back(std::move(tensor));
+            expect(graph.weight(nn::TensorRequirement { name, shape }), std::move(values));
+        };
+
+        for (const size_t count : { size_t { 1 }, size_t { 3 }, size_t { 4 }, size_t { 5 }, size_t { 257 } }) {
+            const auto values = noise(count, static_cast<uint32_t>(count));
+            named(*TensorData::from_values<float>(values, { count }, "float_" + std::to_string(count)), values);
+        }
+        const std::vector<double> doubles { 0.1, -2.5, 1.0e-3, 7.0, 1.0 / 3.0 };
+        named(*TensorData::from_values<double>(doubles, { 5 }, "double"), std::vector<float>(doubles.begin(), doubles.end()));
+        const std::vector<int8_t> bytes_of { -128, 0, 127 };
+        named(*TensorData::from_values<int8_t>(bytes_of, { 3 }, "int8"), { -128.0F, 0.0F, 127.0F });
+
+        auto turned = TensorSpec::contiguous(TensorDType::of<float>(), { 2, 3 }, "turned");
+        turned.strides = { 1, 2 };
+        const std::vector<float> laid { 1, 4, 2, 5, 3, 6 };
+        named(*TensorData::from_bytes(turned, std::as_bytes(std::span(laid))), { 1, 2, 3, 4, 5, 6 });
+
+        const auto own = noise(7, 90);
+        const auto held = graph.weight(*TensorData::from_values<float>(own, { 7 }));
+        expect(graph.part(held, 2, { 3 }), { own[2], own[3], own[4] });
+        expect(held, own);
+
+        constexpr size_t large = size_t { 16 } * 1024 * 1024;
+        std::vector<float> ramp(large);
+        std::ranges::generate(ramp, [next = 0U]() mutable { return static_cast<float>(next++); });
+        named(*TensorData::from_values<float>(ramp, { large }, "large"), ramp);
+        named(*TensorData::from_values<float>(own, { 7 }, "after"), own);
+
+        InferenceExecutionContext context(graph, weights);
+        context.record();
+        for (size_t i = 0; i < read.size(); ++i) {
+            EXPECT_EQ(context.read(read[i]), wanted[i]) << i;
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, TheRolesOfAnInputLabelTheResultAndNeverRefuseIt)
+    {
+        using Role = Kakshya::DataDimension::Role;
+        const auto labelled = [](Shape shape, std::vector<Role> roles) {
+            auto spec = floats(shape);
+            for (size_t axis = 0; axis < shape.size(); ++axis) {
+                spec.axes.emplace_back(std::string {}, shape[axis], 1, roles[axis]);
+            }
+            const auto values = noise(count_of(shape), 3);
+            return std::make_shared<TensorContainer>(*TensorData::from_bytes(spec, std::as_bytes(std::span(values))));
+        };
+        const auto roles_of = [](const Tensor& tensor) {
+            std::vector<Role> roles;
+            std::ranges::transform(tensor->get_dimensions(), std::back_inserter(roles), &Kakshya::DataDimension::role);
+            return roles;
+        };
+
+        InferenceGraph graph;
+        const auto input = graph.input(floats({ 1, 4, 0 }));
+        const auto taps = graph.weight(*TensorData::from_values<float>(noise(4, 4), { 4, 1, 1 }));
+        graph.output(graph.add(nn::GroupedConv1d { .c_in = 4, .c_out = 4, .kernel = 1, .groups = 4 }, { input }, { taps }));
+        InferenceExecutionContext context(graph, TensorSet {});
+
+        context.set(input, { 1, 4, 50 }, labelled({ 4, 50 }, { Role::CHANNEL, Role::TIME }));
+        context.record();
+        const auto named = context.tensor(graph.outputs().front());
+        EXPECT_EQ(roles_of(named), (std::vector { Role::CUSTOM, Role::CHANNEL, Role::TIME }));
+        Datum<Tensor> datum(named);
+        EXPECT_EQ(std::get<0>(Yantra::OperationHelper::extract_structured_double(datum)).size(), 4U);
+
+        context.set(input, { 1, 4, 50 }, named);
+        context.record();
+        EXPECT_EQ(roles_of(context.tensor(graph.outputs().front())), roles_of(named)) << "read in place on the device";
+
+        context.set(input, { 1, 4, 50 }, labelled({ 1, 4, 50 }, { Role::CUSTOM, Role::TIME, Role::CHANNEL }));
+        ASSERT_NO_THROW(context.record()) << "time where the kernel takes channels";
+        const auto plain = context.tensor(graph.outputs().front());
+        EXPECT_FALSE(std::ranges::contains(roles_of(plain), Role::CHANNEL));
+        EXPECT_EQ(plain->get_total_elements(), 200U);
+
+        context.set(input, { 1, 4, 50 }, noise(200, 5));
+        context.record();
+        EXPECT_FALSE(std::ranges::contains(roles_of(context.tensor(graph.outputs().front())), Role::CHANNEL)) << "labels of the run before";
+    }
+
     TYPED_TEST(InferenceExecutionContextTest, ACustomStepRunsBetweenTwoOthersWithItsWeightAndState)
     {
         InferenceGraph graph;

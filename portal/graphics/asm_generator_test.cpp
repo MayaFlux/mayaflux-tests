@@ -1558,5 +1558,47 @@ namespace {
             { { "%main = OpFunction", "1024 is the widest group" } }));
     }
 
+    /** An addressed kernel over floats with this many operands beside its result, words and then numbers. */
+    ShaderSpec strided_asm_spec(KernelTemplate tmpl, KernelOp op, size_t operands, size_t words, size_t numbers, bool addressed = true, uint32_t workgroup = 64)
+    {
+        ShaderSpec::Assemble assemble;
+        assemble.tmpl(tmpl).op(op).addressed(addressed).workgroup(workgroup);
+        for (size_t i = 0; i < operands; ++i) {
+            assemble.ssbo("in" + std::to_string(i), BindingDirection::Input, GpuDataFormat::FLOAT32);
+        }
+        assemble.ssbo("out", BindingDirection::Output, GpuDataFormat::FLOAT32);
+        for (size_t i = 0; i < words; ++i) {
+            assemble.pc("word" + std::to_string(i), GpuDataFormat::UINT32);
+        }
+        for (size_t i = 0; i < numbers; ++i) {
+            assemble.pc("number" + std::to_string(i));
+        }
+        return assemble.build();
+    }
+
+    TEST(AsmGeneratorTest, StridedKernelsAreEmittedOnlyInTheirOwnShapeAndWithAnOperationTheyHave)
+    {
+        EXPECT_FALSE(emit_spirv_asm(strided_asm_spec(KernelTemplate::StridedMap, KernelOp::Gelu, 1, 4, 4)).empty());
+        EXPECT_FALSE(emit_spirv_asm(strided_asm_spec(KernelTemplate::StridedPair, KernelOp::Fill, 2, 13, 1)).empty());
+        EXPECT_FALSE(emit_spirv_asm(strided_asm_spec(KernelTemplate::Elementwise, KernelOp::Add, 2, 1, 0)).empty());
+
+        EXPECT_TRUE(emit_spirv_asm(strided_asm_spec(KernelTemplate::StridedMap, KernelOp::Add, 1, 4, 4)).empty()) << "two operands for a map";
+        EXPECT_TRUE(emit_spirv_asm(strided_asm_spec(KernelTemplate::StridedPair, KernelOp::Gelu, 2, 13, 1)).empty()) << "a function for a pair";
+        EXPECT_TRUE(emit_spirv_asm(strided_asm_spec(KernelTemplate::Elementwise, KernelOp::Fill, 2, 1, 0)).empty()) << "a number it has no field for";
+        EXPECT_TRUE(emit_spirv_asm(strided_asm_spec(KernelTemplate::StridedMap, KernelOp::Gelu, 1, 4, 3)).empty());
+        EXPECT_TRUE(emit_spirv_asm(strided_asm_spec(KernelTemplate::StridedPair, KernelOp::Add, 1, 13, 1)).empty());
+        EXPECT_TRUE(emit_spirv_asm(strided_asm_spec(KernelTemplate::Elementwise, KernelOp::Add, 2, 2, 0)).empty());
+        EXPECT_TRUE(emit_spirv_asm(strided_asm_spec(KernelTemplate::StridedMap, KernelOp::Gelu, 1, 4, 4, false)).empty()) << "it reaches memory by address alone";
+        EXPECT_TRUE(emit_spirv_asm(strided_asm_spec(KernelTemplate::StridedMap, KernelOp::Gelu, 1, 4, 4, true, 2048)).empty());
+    }
+
+    TEST(AsmGeneratorTest, AnOperationOfTheStridedKernelsIsNotTakenForACopyElsewhere)
+    {
+        for (const auto op : { KernelOp::Divide, KernelOp::Relu, KernelOp::Softplus }) {
+            EXPECT_TRUE(emit_spirv_asm(strided_asm_spec(KernelTemplate::Elementwise, op, 2, 1, 0, false)).empty());
+        }
+        EXPECT_FALSE(emit_spirv_asm(strided_asm_spec(KernelTemplate::Elementwise, KernelOp::Add, 2, 1, 0, false)).empty());
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
