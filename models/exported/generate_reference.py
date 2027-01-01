@@ -850,3 +850,46 @@ write('names', Names(), 0.5 * torch.randn(2, 3, 7, 4), 0, 0.5 * torch.randn(5, 3
 write('roomier', Roomier(), torch.randn(2, 2, 3, 6, 5))
 write('writes_over_zeros', WritesOverZeros(), torch.randn(8), runs=False)
 write('cubic', Cubic(), torch.randn(1, 2, 6, 7), runs=False)
+
+
+class Hears(nn.Module):
+    """A probability every 160 samples from 400 of them, with a state that carries the past."""
+
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv1d(1, 8, 400, stride=160)
+        self.lstm = nn.LSTM(8, 8, batch_first=True)
+        self.head = nn.Linear(8, 1)
+
+    def forward(self, x):
+        x, _ = self.lstm(torch.relu(self.conv(x)).transpose(1, 2))
+        return torch.sigmoid(4.0 * self.head(x))
+
+
+class Pitches(nn.Module):
+    """How much of each of 25 frequencies from 100 to 800 Hz is in 256 samples of 4 kHz sound, every 64."""
+
+    def __init__(self, gives):
+        super().__init__()
+        self.gives = gives
+        hz = 100.0 * 2.0 ** (torch.arange(25) / 8.0)
+        turns = 2.0 * torch.pi * hz[:, None] * (torch.arange(256) - 128) / 4000.0
+        window = torch.hann_window(256)
+        self.register_buffer('taps', (torch.cat([turns.cos(), turns.sin()]) * window)[:, None])
+        self.register_buffer('hz', hz)
+
+    def forward(self, x):
+        parts = torch.nn.functional.conv1d(x, self.taps, stride=64)
+        scores = (parts[:, :25].square() + parts[:, 25:].square() + 1e-9).sqrt()
+        if self.gives == 'scores':
+            return scores
+        sure = scores.transpose(1, 2).softmax(-1)
+        if self.gives == 'probabilities':
+            return sure
+        frequency = (sure * self.hz).sum(-1)
+        return (frequency, sure.amax(-1)) if self.gives == 'frequency' else frequency
+
+
+write('hears', Hears(), 2.0 * torch.randn(1, 1, 1200), 2, 2.0 * torch.randn(1, 1, 8000))
+for gives in ('scores', 'probabilities', 'frequency', 'frequency_alone'):
+    write(f'pitch_{gives}', Pitches(gives), torch.zeros(1, 1, 1024), 2, runs=False)
