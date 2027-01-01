@@ -110,7 +110,7 @@ namespace {
                  "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked", "by_hand", "made_masks", "products", "tokens", "language", "views",
                  "last_state", "recurrent", "separate", "up_planes", "spreads", "listen", "spectra", "masks_spectrum",
                  "ends", "sizes", "letters", "trims", "axes", "places", "picks", "finds", "running", "turns", "plain_cells", "volumes",
-                 "taken", "sorts", "planes_of_bins", "names", "roomier" }) {
+                 "taken", "sorts", "planes_of_bins", "names", "roomier", "projected", "cubic", "projects", "lengths", "apart", "both_halves", "sampled", "stretches" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -121,7 +121,7 @@ namespace {
 
     MAYAFLUX_EXPORTED_GPU_TEST(ALengthTheFileLeavesFreeMayBeAnother)
     {
-        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes", "taken", "sorts", "names" }) {
+        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes", "taken", "sorts", "names", "stretches" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -310,11 +310,10 @@ namespace {
 
     TEST(ExportedModelTest, WhatWouldGiveOtherNumbersIsRefused)
     {
-        expect_refused(exported_path("projected"), "a projection of its state is not supported");
         expect_refused(exported_path("training"), "call eval()");
         expect_refused(exported_path("writes_over_view"), "views of");
         expect_refused(exported_path("writes_over_zeros"), "views of");
-        expect_refused(exported_path("cubic"), "by a cubic");
+        expect_refused(exported_path("stretches_by_half"), "not by a whole factor");
     }
 
     TEST(ExportedModelTest, AnInputThatWouldBeRoundedIsRefused)

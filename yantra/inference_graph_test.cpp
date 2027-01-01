@@ -450,6 +450,9 @@ namespace {
         expect_refusal(plan_one(nn::Resize { .height = 7, .width = 7 }, { floats({ 4, 5 }) }), "Resize");
         expect_refusal(plan_one(nn::GridSample {}, { floats({ 2, 3, 4, 5 }), floats({ 1, 6, 7, 2 }) }), "GridSample");
         expect_refusal(plan_one(nn::GridSample {}, { floats({ 2, 3, 4, 5 }), floats({ 2, 6, 7, 3 }) }), "GridSample");
+        expect_refusal(plan_one(nn::GridSample {}, { floats({ 2, 3, 4, 5, 6 }), floats({ 2, 6, 7, 8, 2 }) }), "GridSample");
+        expect_refusal(plan_one(nn::GridSample { .cubic = true }, { floats({ 2, 3, 4, 5, 6 }), floats({ 2, 6, 7, 8, 3 }) }), "GridSample");
+        expect_refusal(plan_one(nn::GridSample { .nearest = true, .cubic = true }, { floats({ 2, 3, 4, 5 }), floats({ 2, 6, 7, 2 }) }), "GridSample");
         expect_refusal(plan_one(nn::GridSample { .edge = nn::PadEdge::Wrap }, { floats({ 2, 3, 4, 5 }), floats({ 2, 6, 7, 2 }) }), "GridSample");
         expect_refusal(plan_one(nn::Largest { .keep = 6 }, { floats({ 4, 5 }) }), "Largest");
         expect_refusal(plan_one(nn::Largest { .keep = 0 }, { floats({ 4, 5 }) }), "Largest");

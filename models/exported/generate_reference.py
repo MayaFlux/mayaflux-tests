@@ -815,7 +815,7 @@ write('products', Products(), torch.randn(3, 6, 5))
 write('language', Language(), torch.randint(0, 40, (1, 7)), 1, torch.randint(0, 40, (1, 50)))
 write('views', Views(), torch.randn(3, 2))
 write('recurrent', Recurrent(), torch.randn(3, 8, 5))
-write('projected', Projected(), torch.randn(1, 5, 4), runs=False)
+write('projected', Projected(), torch.randn(1, 5, 4))
 
 stream = Stream().eval()
 given = (torch.randn(1, 5, 4), torch.randn(2, 1, 6), torch.randn(2, 1, 6))
@@ -849,7 +849,7 @@ write('planes_of_bins', PlanesOfBins(), 0.25 * torch.randn(2, 3, 6, 5), exact=Tr
 write('names', Names(), 0.5 * torch.randn(2, 3, 7, 4), 0, 0.5 * torch.randn(5, 3, 7, 4), exact=True)
 write('roomier', Roomier(), torch.randn(2, 2, 3, 6, 5))
 write('writes_over_zeros', WritesOverZeros(), torch.randn(8), runs=False)
-write('cubic', Cubic(), torch.randn(1, 2, 6, 7), runs=False)
+write('cubic', Cubic(), torch.randn(1, 2, 6, 7))
 
 
 class Hears(nn.Module):
@@ -893,3 +893,88 @@ class Pitches(nn.Module):
 write('hears', Hears(), 2.0 * torch.randn(1, 1, 1200), 2, 2.0 * torch.randn(1, 1, 8000))
 for gives in ('scores', 'probabilities', 'frequency', 'frequency_alone'):
     write(f'pitch_{gives}', Pitches(gives), torch.zeros(1, 1, 1024), 2, runs=False)
+
+
+class Projects(nn.Module):
+    """Projections over two layers both ways, without biases, and from a state that is given."""
+
+    def __init__(self):
+        super().__init__()
+        self.deep = nn.LSTM(4, 6, num_layers=2, proj_size=3, bidirectional=True, batch_first=True)
+        self.bare = nn.LSTM(6, 5, proj_size=2, bias=False, batch_first=True)
+
+    def forward(self, x):
+        y, (h, c) = self.deep(x)
+        start = (torch.tanh(y[:, 0:1, :2]).transpose(0, 1), torch.sigmoid(x[:, 1:2, :1].expand(-1, -1, 5) * 0.5).transpose(0, 1))
+        z, (last, cell) = self.bare(y, start)
+        return torch.cat([part.flatten() for part in (y, h, c, z, last, cell)])
+
+
+class Lengths(nn.Module):
+    """Norms of every order, and a convolution with groups and a dilation."""
+
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv1d(4, 8, 3, stride=2, padding=3, dilation=2, groups=2)
+
+    def forward(self, x):
+        norms = [torch.linalg.vector_norm(x * (x > -0.5), order, dim=1) for order in (0, 1, 3, 2.5, float('inf'), float('-inf'))]
+        return torch.cat([*norms, F.normalize(x, p=1.0, dim=1).sum(1), self.conv(x).flatten(1)], -1)
+
+
+class Apart(nn.Module):
+    """Places along axes that do not lie side by side, and of two axes in one tensor."""
+
+    def forward(self, x):
+        rows = torch.tensor([[0, 2, 1], [1, 1, 0]])
+        planes = torch.tensor([3, 0, 2])
+        return torch.cat([x[rows, :, planes].flatten(), x[:, torch.tensor([1, -1]), :, torch.tensor([0, 1])].flatten()])
+
+
+class BothHalves(nn.Module):
+    def forward(self, x):
+        window = torch.hann_window(32)
+        spectrum = torch.stft(x, 32, 8, window=window, onesided=False, return_complex=True)
+        back = torch.istft(spectrum * 0.5, 32, 8, window=window, onesided=False)
+        return torch.cat([spectrum.real.flatten(1), spectrum.imag.flatten(1), back], 1)
+
+
+class SampledPlaces(nn.Module):
+    """Planes by a cubic and volumes, at places inside and far outside them."""
+
+    def forward(self, x):
+        plane, volume = x[:, :2, 0], x[:, :2]
+        at = 1.7 * torch.tanh(x[:, 2].unflatten(-1, (4, 2)))
+        deep = 1.7 * torch.tanh(x[:, 2:5].permute(0, 2, 3, 4, 1))
+        out = []
+        for edge in ('zeros', 'border', 'reflection'):
+            for aligned in (False, True):
+                out.append(F.grid_sample(plane, at.flatten(1, 2), mode='bicubic', padding_mode=edge, align_corners=aligned))
+                out.append(F.grid_sample(volume, deep, mode='bilinear', padding_mode=edge, align_corners=aligned))
+                out.append(F.grid_sample(volume, deep, mode='nearest', padding_mode=edge, align_corners=aligned))
+        return 0.25 * torch.cat([part.flatten(1) for part in out], 1)
+
+
+class Stretches(nn.Module):
+    """interpolate by whole factors over a length that varies."""
+
+    def forward(self, x):
+        line = [F.interpolate(x, scale_factor=k, mode=how) for k in (2, 3) for how in ('nearest', 'linear')]
+        line.append(F.interpolate(x, scale_factor=3, mode='linear', align_corners=True))
+        plane = x.unflatten(1, (2, 3))
+        planes = [F.interpolate(plane, scale_factor=(2, 3), mode='bicubic'), F.interpolate(plane, scale_factor=(1, 2), mode='bilinear')]
+        return torch.cat([part.flatten(1).flatten() for part in line + planes])
+
+
+class StretchesByHalf(nn.Module):
+    def forward(self, x):
+        return F.interpolate(x, scale_factor=1.5, mode='linear')
+
+
+write('projects', Projects(), torch.randn(1, 7, 4))
+write('lengths', Lengths(), torch.randn(3, 4, 12))
+write('apart', Apart(), torch.randn(3, 2, 5, 4))
+write('both_halves', BothHalves(), torch.randn(2, 96), exact=True)
+write('sampled', SampledPlaces(), torch.randn(2, 5, 4, 6, 8))
+write('stretches', Stretches(), 0.25 * torch.randn(1, 6, 9), 2, 0.25 * torch.randn(1, 6, 40), exact=True)
+write('stretches_by_half', StretchesByHalf(), torch.randn(1, 6, 9), 2, runs=False)
