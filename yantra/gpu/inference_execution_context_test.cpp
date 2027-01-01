@@ -1181,6 +1181,137 @@ namespace {
         EXPECT_EQ(run_one(nn::Fourier { .axis = 0, .points = 7 }, { { { 10 }, values } }), run_one(nn::Fourier { .axis = 0 }, { { { 7 }, { values.begin(), values.begin() + 7 } } }));
     }
 
+    TYPED_TEST(InferenceExecutionContextTest, LinesOfAnyLengthAreSortedAsAStableSortOnTheHostDoes)
+    {
+        using Limits = std::numeric_limits<float>;
+        for (const Shape& shape : { Shape { 1 }, Shape { 2 }, Shape { 3, 7, 2 }, Shape { 2, 256 }, Shape { 511 }, Shape { 513, 3 }, Shape { 2, 1500, 2 }, Shape { 4096 }, Shape { 100000 } }) {
+            for (uint32_t axis = 0; axis < shape.size(); ++axis) {
+                auto values = noise(count_of(shape), 17, 40.0F);
+                for (size_t i = 0; i < values.size(); ++i) {
+                    values[i] = i % 3 == 0 ? std::round(values[i]) : values[i];
+                    values[i] = i % 29 == 5 ? Limits::quiet_NaN() : i % 31 == 7 ? Limits::infinity() : i % 37 == 9 ? -Limits::infinity() : i % 41 == 3 ? -0.0F : values[i];
+                }
+                const size_t extent = shape[axis];
+                size_t inner = 1;
+                for (size_t i = axis + 1; i < shape.size(); ++i) {
+                    inner *= shape[i];
+                }
+                for (const bool descending : { false, true }) {
+                    SCOPED_TRACE(std::format("{} axes, along {} of {}, descending {}", shape.size(), axis, extent, descending));
+                    std::vector<float> want(values.size());
+                    std::vector<float> places(values.size());
+                    for (size_t line = 0; line < values.size() / extent; ++line) {
+                        const size_t base = line / inner * extent * inner + line % inner;
+                        std::vector<size_t> order(extent);
+                        std::iota(order.begin(), order.end(), size_t { 0 });
+                        std::ranges::stable_sort(order, [&](size_t a, size_t b) {
+                            const float x = values[base + a * inner];
+                            const float y = values[base + b * inner];
+                            if (std::isnan(x) || std::isnan(y)) {
+                                return descending ? std::isnan(x) && !std::isnan(y) : !std::isnan(x) && std::isnan(y);
+                            }
+                            return descending ? x > y : x < y;
+                        });
+                        for (size_t i = 0; i < extent; ++i) {
+                            want[base + i * inner] = values[base + order[i] * inner];
+                            places[base + i * inner] = static_cast<float>(order[i]);
+                        }
+                    }
+                    const auto got = run_one(nn::Sort { .axis = axis, .descending = descending }, { { shape, values } });
+                    ASSERT_TRUE(std::ranges::equal(got, want, [](float a, float b) { return a == b || (std::isnan(a) && std::isnan(b)); }));
+                    ASSERT_EQ(run_one(nn::Sort { .axis = axis, .descending = descending, .places = true }, { { shape, values } }), places);
+                }
+            }
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, PlacesPickForEveryLineOrForEachItsOwn)
+    {
+        const Shape shape { 3, 5, 4, 2 };
+        const auto values = noise(count_of(shape), 8);
+        for (uint32_t axis = 0; axis < 4; ++axis) {
+            for (uint32_t own = 0; own < 16; ++own) {
+                Shape places = shape;
+                for (uint32_t other = 0; other < 4; ++other) {
+                    places[other] = other == axis ? 7 : ((own >> other) & 1U) != 0 ? shape[other] : 1;
+                }
+                SCOPED_TRACE(std::format("along {}, places {} {} {} {}", axis, places[0], places[1], places[2], places[3]));
+                const auto limit = static_cast<float>(shape[axis]);
+                auto picks = noise(count_of(places), own + 1, limit + 0.99F);
+                std::ranges::for_each(picks, [](float& pick) { pick = std::trunc(pick); });
+                if (!nn::pick_shapes(shape, places, axis)) {
+                    continue;
+                }
+                const auto got = run_one(nn::Gather { .axis = axis }, { { shape, values }, { places, picks } });
+                Shape result = shape;
+                result[axis] = 7;
+                ASSERT_EQ(got.size(), count_of(result));
+                for (size_t i = 0; i < got.size(); ++i) {
+                    std::array<size_t, 4> at {};
+                    size_t rest = i;
+                    size_t place = 0;
+                    for (size_t a = 4; a-- > 0;) {
+                        at[a] = rest % result[a];
+                        rest /= result[a];
+                    }
+                    for (size_t a = 0; a < 4; ++a) {
+                        place = place * places[a] + (places[a] == 1 ? 0 : at[a]);
+                    }
+                    const float pick = picks[place] < 0.0F ? picks[place] + limit : picks[place];
+                    if (pick < 0.0F || pick >= limit) {
+                        ASSERT_TRUE(std::isnan(got[i])) << i;
+                        continue;
+                    }
+                    at[axis] = static_cast<size_t>(pick);
+                    ASSERT_EQ(got[i], values[((at[0] * shape[1] + at[1]) * shape[2] + at[2]) * shape[3] + at[3]]) << i;
+                }
+            }
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, WhereTheLargestSoFarLiesIsTheLastOfEqualOnes)
+    {
+        using Portal::Graphics::KernelOp;
+        for (const size_t count : { 5, 256, 700, 3000 }) {
+            auto values = noise(count * 2, 6, 9.0F);
+            std::ranges::for_each(values, [](float& value) { value = std::round(value); });
+            for (const auto op : { KernelOp::Max, KernelOp::Min }) {
+                std::vector<float> want(values.size());
+                for (size_t i = 0; i < values.size(); ++i) {
+                    const size_t before = i < 2 ? i : static_cast<size_t>(want[i - 2]) * 2 + i % 2;
+                    const bool over = op == KernelOp::Max ? values[i] >= values[before] : values[i] <= values[before];
+                    want[i] = over ? static_cast<float>(i / 2) : want[i - 2];
+                }
+                ASSERT_EQ(run_one(nn::Scan { .axis = 0, .op = op, .places = true }, { { { count, 2 }, values } }), want) << count;
+            }
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AComplexTransformOfAnyLengthAgreesWithItsSumsAndComesBack)
+    {
+        for (const uint32_t points : { 1U, 2U, 7U, 64U, 300U, 513U, 2048U, 3001U, 4096U }) {
+            SCOPED_TRACE(points);
+            const auto values = noise(size_t { 4 } * points, points);
+            std::vector<double> want(values.size());
+            for (size_t line = 0; line < 2; ++line) {
+                for (size_t k = 0; k < points; ++k) {
+                    std::complex<double> sum {};
+                    for (size_t t = 0; t < points; ++t) {
+                        const size_t at = 2 * (t * 2 + line);
+                        sum += std::complex<double>(values[at], values[at + 1]) * std::polar(1.0, -2.0 * std::numbers::pi * static_cast<double>(k * t % points) / points);
+                    }
+                    want[2 * (k * 2 + line)] = sum.real();
+                    want[2 * (k * 2 + line) + 1] = sum.imag();
+                }
+            }
+            const Shape shape { points, 2, 2 };
+            const auto bins = run_one(nn::Fourier { .axis = 0, .complex = true }, { { shape, values } });
+            ASSERT_NO_FATAL_FAILURE(expect_near(bins, want, 2.0e-6 * std::sqrt(points) + 2.0e-7));
+            ASSERT_NO_FATAL_FAILURE(expect_near(run_one(nn::Fourier { .axis = 0, .inverse = true, .complex = true }, { { shape, bins } }),
+                std::vector<double>(values.begin(), values.end()), 2.0e-6));
+        }
+    }
+
     TYPED_TEST(InferenceExecutionContextTest, OneGraphFeedsAnotherOnTheDeviceInOneSubmission)
     {
         InferenceGraph graph;

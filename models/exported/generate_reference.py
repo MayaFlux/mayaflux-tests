@@ -686,6 +686,80 @@ class Volumes(nn.Module):
         return torch.cat([part.flatten(1) for part in parts], 1)
 
 
+class Taken(nn.Module):
+    """Elements picked by places known beforehand and worked out on each run, repeated, turned around and moved on."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer('order', torch.tensor([2, 0, 3, 1]))
+        self.register_buffer('table', torch.randn(5, 4))
+
+    def forward(self, x):
+        n = x.shape[0]
+        at = x[:, 0].argmax(-1)
+        each = torch.topk(x, 3)[1]
+        parts = [x[:, self.order], x[..., torch.tensor([[0, 5], [-1, 2]])], x.index_select(2, torch.tensor([6, 6, 1])), torch.gather(x, 2, each), torch.gather(x, 1, each[:, :2] % 4),
+            x[:, torch.tensor([0, 3, 1]), torch.tensor([-1, 2, 0])], self.table.T[x[:, :, 0].argmax(1)], x[:, :, 1::2], x[:, -3:, :-1:3], x.flip(-1), x.flip([0, 2]) * 0.5, x.roll(2, 2),
+            x.roll((-1, 3), (1, 2)), x.repeat(1, 2, 3), x.tile(1, 2), x.repeat_interleave(3, 1), torch.arange(1.0, 15.0, 2.0) * x, self.table.flip(1)[:, 1:3].sum() * x[:, 0], x[:, :, 0].index_select(1, at[:1] % 4)]
+        return torch.cat([part.reshape(n, -1) for part in parts], 1)
+
+
+class Sorts(nn.Module):
+    """Lines in order along any axis, where their values were, more of the largest than one pass keeps, and where extremes so far lie."""
+
+    def forward(self, x):
+        n = x.shape[0]
+        steps = torch.floor_divide(x, 0.5)
+        up, at = x.sort(-1)
+        most, where = x.cummax(-1)
+        parts = [up, at, x.sort(1, descending=True)[0], x.argsort(1), torch.sort(steps, dim=-1, stable=True)[1], torch.sort(steps, dim=2, descending=True, stable=True)[1], x.topk(40)[0], x.topk(35, largest=False)[1],
+            most, where, x.cummin(1).indices, steps.cummax(2).indices]
+        return torch.cat([part.reshape(n, -1).to(x.dtype) for part in parts], 1)
+
+
+class PlanesOfBins(nn.Module):
+    """Transforms over planes and of complex numbers, scaled each way, and their bins moved to the middle and back."""
+
+    def forward(self, x):
+        flat = lambda z: torch.view_as_real(z)
+        z = torch.fft.fft(x[..., 0])
+        w = torch.fft.rfft2(x, norm='ortho')
+        parts = [flat(z), torch.fft.ifft(z * 1.0).real, flat(w), torch.fft.irfft2(w, s=x.shape[-2:], norm='ortho'), flat(torch.fft.fft2(x, s=(8, 5))), flat(torch.fft.fftn(x, dim=(1, 3))),
+            flat(torch.fft.ifft2(torch.fft.fft2(x), norm='forward')) * 0.1, torch.fft.fftshift(x), torch.fft.ifftshift(x, dim=2), flat(torch.fft.fftshift(w, dim=-2)), torch.fft.irfftn(torch.fft.rfftn(x), s=x.shape)]
+        return torch.cat([part.flatten() for part in parts])
+
+
+class Names(nn.Module):
+    """einsum with an ellipsis, on either side and repeated, and with three tensors."""
+
+    def __init__(self):
+        super().__init__()
+        self.a = nn.Parameter(torch.randn(4, 6))
+        self.b = nn.Parameter(torch.randn(6, 5))
+        self.c = nn.Parameter(torch.randn(1, 3, 1, 5))
+
+    def forward(self, x):
+        n = x.shape[0]
+        parts = [torch.einsum('...i,ij->...j', x, self.a), torch.einsum('...ij->...ji', x), torch.einsum('b...i,ij,jk->b...k', x, self.a, self.b), torch.einsum('...ti,...si->...ts', x, x),
+            torch.einsum('bhti,ij,bhtj->bht', x, self.a, torch.einsum('...i,ij->...j', x, self.a)), torch.einsum('...i,...i->...', torch.einsum('...i,ij->...j', x, self.a @ self.b), self.c)]
+        return torch.cat([part.reshape(n, -1) for part in parts], 1)
+
+
+class Roomier(nn.Module):
+    """Pools whose last window reaches past the end, and the way back up and resizing over volumes."""
+
+    def __init__(self):
+        super().__init__()
+        self.up = nn.ConvTranspose3d(2, 4, (2, 3, 4), stride=(1, 2, 3), padding=(0, 1, 2), output_padding=(0, 1, 2), groups=2, dilation=(2, 1, 1))
+
+    def forward(self, x):
+        plane = x[:, :, 1]
+        parts = [self.up(x), F.interpolate(x, size=(5, 9, 7), mode='trilinear'), F.interpolate(x, scale_factor=2), F.max_pool2d(plane, 2, ceil_mode=True), F.max_pool2d(plane, 3, stride=2, padding=1, ceil_mode=True),
+            F.avg_pool2d(plane, 3, stride=2, padding=1, ceil_mode=True), F.avg_pool2d(plane, 3, stride=2, padding=1, ceil_mode=True, count_include_pad=False), F.avg_pool1d(plane[:, 0], 4, ceil_mode=True),
+            F.max_pool3d(x, 2, ceil_mode=True), F.max_pool2d(plane, 1, stride=4, ceil_mode=True)]
+        return torch.cat([part.flatten() for part in parts])
+
+
 class WritesOverZeros(nn.Module):
     def forward(self, x):
         kept = torch.zeros(8)
@@ -769,5 +843,10 @@ write('running', Running(), torch.randn(3, 4, 30), 2, torch.randn(3, 4, 301), ex
 write('turns', Turns(), torch.randn(2, 3, 40), 0, torch.randn(5, 3, 40), exact=True)
 write('plain_cells', PlainCells(), torch.randn(3, 8, 5))
 write('volumes', Volumes(), torch.randn(2, 2, 5, 9, 8), 0, torch.randn(3, 2, 5, 9, 8))
+write('taken', Taken(), torch.randn(2, 4, 7), 0, torch.randn(6, 4, 7))
+write('sorts', Sorts(), torch.randn(2, 3, 50), 0, torch.randn(4, 3, 50))
+write('planes_of_bins', PlanesOfBins(), 0.25 * torch.randn(2, 3, 6, 5), exact=True)
+write('names', Names(), 0.5 * torch.randn(2, 3, 7, 4), 0, 0.5 * torch.randn(5, 3, 7, 4), exact=True)
+write('roomier', Roomier(), torch.randn(2, 2, 3, 6, 5))
 write('writes_over_zeros', WritesOverZeros(), torch.randn(8), runs=False)
 write('cubic', Cubic(), torch.randn(1, 2, 6, 7), runs=False)

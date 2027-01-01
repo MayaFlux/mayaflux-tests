@@ -906,6 +906,19 @@ namespace {
         expect_shape(plan_one(nn::Pool { .width = { .kernel = 3, .stride = 2, .pad = 1 }, .average = true }, { floats({ 4, 1, 1, 9 }) }), { 4, 1, 1, 5 });
         expect_refusal(plan_one(nn::Pool { .width = { .kernel = 3 } }, { floats({ 4, 1, 1, 2 }) }), "Pool");
         expect_refusal(plan_one(nn::Pool { .width = { .kernel = 3, .stride = 0 } }, { floats({ 4, 1, 1, 9 }) }), "Pool");
+        expect_shape(plan_one(nn::Fourier { .axis = 0, .points = 6, .inverse = true, .complex = true }, { floats({ 9, 3, 2 }) }), { 6, 3, 2 });
+        expect_refusal(plan_one(nn::Fourier { .axis = 0, .complex = true }, { floats({ 9, 3 }) }), "Fourier");
+        expect_refusal(plan_one(nn::Scan { .axis = 0, .places = true }, { floats({ 9 }) }), "Scan");
+        expect_shape(plan_one(nn::Sort { .axis = 1 }, { floats({ 3, 700, 2 }) }), { 3, 700, 2 });
+        expect_refusal(plan_one(nn::Sort { .axis = 3 }, { floats({ 3, 700, 2 }) }), "Sort");
+        expect_shape(plan_one(nn::Gather { .axis = 1 }, { floats({ 3, 7, 2 }), floats({ 1, 9, 1 }) }), { 3, 9, 2 });
+        expect_shape(plan_one(nn::Gather { .axis = 0 }, { floats({ 7, 1 }), floats({ 2, 5 }) }), { 2, 5 });
+        expect_refusal(plan_one(nn::Gather { .axis = 1 }, { floats({ 3, 7, 2 }), floats({ 4, 9, 1 }) }), "Gather");
+        expect_refusal(plan_one(nn::Gather { .axis = 0 }, { floats({ 3, 7 }), floats({ 9 }) }), "Gather");
+        expect_shape(plan_one(nn::Pool { .width = { .kernel = 2, .stride = 2 }, .rounds_up = true }, { floats({ 4, 1, 1, 9 }) }), { 4, 1, 1, 5 });
+        expect_shape(plan_one(nn::Pool { .width = { .kernel = 1, .stride = 4 }, .rounds_up = true }, { floats({ 4, 1, 1, 8 }) }), { 4, 1, 1, 2 });
+        expect_shape(plan_one(nn::ConvTranspose { .c_in = 2, .c_out = 4, .groups = 2, .width = { .kernel = 4, .stride = 3 }, .height = { .kernel = 3, .stride = 2 }, .depth = { .kernel = 2 } },
+                         { floats({ 1, 2, 3, 6, 5 }) }, { { 2, 2, 2, 3, 4 } }), { 1, 4, 4, 13, 16 });
         expect_shape(plan_one(nn::Rnn { .hidden = 8, .width = 5 }, { floats({ 4, 3, 5 }) }, { { 8, 5 }, { 8, 8 }, { 8 }, { 8 } }, { { 4, 1, 8 } }), { 4, 3, 8 });
     }
 
