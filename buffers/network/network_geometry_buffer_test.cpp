@@ -275,7 +275,7 @@ namespace {
         attach(physics_particles(16));
         render(RenderConfig { .topology = PrimitiveTopology::LINE_LIST });
 
-        const bool has_geometry_stage = Portal::Graphics::get_shader_foundry()
+        const bool has_geometry_stage = Portal::Graphics::get_command_relay()
                                             .get_physical_device()
                                             .getFeatures()
                                             .geometryShader;

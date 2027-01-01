@@ -5,6 +5,8 @@
 
 #include "../../support/vulkan_test_support.hpp"
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/AudioCompute/AudioComputeProcessor.hpp"
 #include "MayaFlux/Buffers/Root/RootParallelAudioBuffer.hpp"
@@ -113,7 +115,7 @@ void main() {
 
     bool device_supports_shader_float64()
     {
-        return Portal::Graphics::get_shader_foundry()
+        return Portal::Graphics::get_command_relay()
             .get_physical_device()
             .getFeatures()
             .shaderFloat64;
@@ -132,9 +134,9 @@ void main() {
             if (IsSkipped())
                 return;
             Portal::Graphics::get_compute_press().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             auto borrowed_backend = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) {});
-            ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(borrowed_backend));
+            ASSERT_TRUE(start_portal_device(borrowed_backend));
             ASSERT_TRUE(Portal::Graphics::get_compute_press().initialize());
         }
 
@@ -145,7 +147,7 @@ void main() {
             }
             attachments.clear();
             Portal::Graphics::get_compute_press().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             VulkanDeviceTest::TearDown();
         }
 

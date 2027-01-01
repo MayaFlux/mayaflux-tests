@@ -130,7 +130,7 @@ void main() { out_values[gl_GlobalInvocationID.x] = in_values[gl_GlobalInvocatio
         for (size_t i = 0; i < 20 * deliveries && answers.size() < deliveries; ++i) {
             frames.scheduler->process_buffer_cycle_tasks();
             frames.tick();
-            GpuDispatch::foundry().wait_submitted();
+            GpuDispatch::relay().wait_submitted();
         }
         earshot->stop();
         return answers;

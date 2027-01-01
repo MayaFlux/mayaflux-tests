@@ -4,6 +4,8 @@
 #include "../support/vulkan_test_support.hpp"
 #include "../support/native_window_test_support.hpp"
 
+#include "../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
@@ -13,6 +15,7 @@
 #include "MayaFlux/Kinesis/Viewport/ViewTransform.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
 #include "MayaFlux/Portal/Graphics/SamplerForge.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 #include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
@@ -54,9 +57,8 @@ void main() {
                 return;
 
             s_backend_ref = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) { });
-            auto& foundry = Portal::Graphics::get_shader_foundry();
-            foundry.shutdown();
-            s_foundry_ready = foundry.initialize(s_backend_ref);
+            end_portal_device();
+            s_foundry_ready = start_portal_device(s_backend_ref);
             if (!s_foundry_ready)
                 return;
 
@@ -71,7 +73,7 @@ void main() {
             if (s_texture_ready)
                 Portal::Graphics::get_texture_manager().shutdown();
             if (s_foundry_ready)
-                Portal::Graphics::get_shader_foundry().shutdown();
+                end_portal_device();
             s_texture_ready = false;
             s_foundry_ready = false;
             s_backend_ref.reset();
@@ -308,9 +310,9 @@ void main() { color = texture(tex, vec2(0.5)); }
                 return;
 
             Portal::Graphics::get_render_flow().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             auto borrowed_backend = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) {});
-            ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(borrowed_backend));
+            ASSERT_TRUE(start_portal_device(borrowed_backend));
             foundry_ready = true;
             ASSERT_TRUE(Portal::Graphics::get_render_flow().initialize());
             flow_ready = true;
@@ -349,7 +351,7 @@ void main() { color = texture(tex, vec2(0.5)); }
             if (flow_ready)
                 Portal::Graphics::get_render_flow().shutdown();
             if (foundry_ready)
-                Portal::Graphics::get_shader_foundry().shutdown();
+                end_portal_device();
             PresentingVulkanTest::TearDown();
         }
 
@@ -551,10 +553,10 @@ void main() { color = texture(tex, vec2(0.5)); }
             if (!target)
                 return std::nullopt;
 
-            auto& foundry = Portal::Graphics::get_shader_foundry();
+            auto& relay = Portal::Graphics::get_command_relay();
             auto& flow = Portal::Graphics::get_render_flow();
-            const auto id = foundry.begin_commands(Portal::Graphics::ShaderFoundry::CommandBufferType::GRAPHICS);
-            auto cmd = foundry.get_command_buffer(id);
+            const auto id = relay.begin_commands(Portal::Graphics::CommandRelay::CommandBufferType::GRAPHICS);
+            auto cmd = relay.get_command_buffer(id);
 
             vk::RenderingAttachmentInfo attachment {};
             attachment.imageView = target->get_image_view();
@@ -575,7 +577,7 @@ void main() { color = texture(tex, vec2(0.5)); }
             cmd.setScissor(0, vk::Rect2D { { 0, 0 }, { extent, extent } });
             flow.draw(id, 3);
             cmd.endRendering();
-            foundry.submit_and_wait(id);
+            relay.submit_and_wait(id);
 
             const auto downloaded = loom.download_image(target);
             if (!downloaded || downloaded->byte_size() < 4)

@@ -30,13 +30,13 @@ namespace {
 
         void mark(Portal::Graphics::CommandBufferID cmd, size_t word) const
         {
-            foundry().get_command_buffer(cmd).fillBuffer(m_buffer.buffer(), word * sizeof(uint32_t), sizeof(uint32_t), k_mark);
+            relay().get_command_buffer(cmd).fillBuffer(m_buffer.buffer(), word * sizeof(uint32_t), sizeof(uint32_t), k_mark);
         }
 
         void copy(Portal::Graphics::CommandBufferID cmd, size_t from, size_t to) const
         {
             const vk::BufferCopy region { from * sizeof(uint32_t), to * sizeof(uint32_t), sizeof(uint32_t) };
-            foundry().get_command_buffer(cmd).copyBuffer(m_buffer.buffer(), m_buffer.buffer(), region);
+            relay().get_command_buffer(cmd).copyBuffer(m_buffer.buffer(), m_buffer.buffer(), region);
         }
 
         [[nodiscard]] uint32_t operator[](size_t word) const
@@ -117,7 +117,7 @@ namespace {
         EXPECT_NE(fence, Portal::Graphics::INVALID_FENCE);
         EXPECT_TRUE(piece->is_submitted());
         EXPECT_FALSE(recorder.is_open());
-        foundry().wait_for_fence(fence);
+        relay().wait_for_fence(fence);
         EXPECT_TRUE(recorder.is_complete(*piece));
         EXPECT_TRUE(recorder.is_complete(fence));
         EXPECT_TRUE(recorder.wait(*piece));
@@ -217,7 +217,7 @@ namespace {
 
         EXPECT_EQ(words[0], 0U);
         EXPECT_EQ(*released, 1);
-        EXPECT_FALSE(foundry().get_command_buffer(command));
+        EXPECT_FALSE(relay().get_command_buffer(command));
     }
 
     TYPED_TEST(GpuDispatchPieceTest, APieceWithNothingRecordedIsCompleteOnceItIsReached)
@@ -239,7 +239,7 @@ namespace {
         GpuDispatchRecorder recorder(true);
         const auto released = std::make_shared<int>(0);
         const auto broken = recorder.begin_piece();
-        foundry().submit_and_wait(broken->command());
+        relay().submit_and_wait(broken->command());
         broken->release_after([released] { ++*released; });
         recorder.push(broken);
 
@@ -293,31 +293,31 @@ namespace {
 
     TYPED_TEST(GpuDispatchPieceTest, OneSubmissionWaitsForWhatEveryBufferInItWaitsFor)
     {
-        using CommandType = Portal::Graphics::ShaderFoundry::CommandBufferType;
-        auto& foundry = GpuDispatch::foundry();
+        using CommandType = Portal::Graphics::CommandRelay::CommandBufferType;
+        auto& relay = GpuDispatch::relay();
         const auto& manager = this->backend()->get_command_manager();
-        const uint32_t graphics = manager.timeline_index(foundry.get_graphics_queue());
-        if (graphics == manager.timeline_index(foundry.get_compute_queue())) {
+        const uint32_t graphics = manager.timeline_index(relay.get_graphics_queue());
+        if (graphics == manager.timeline_index(relay.get_compute_queue())) {
             GTEST_SKIP() << "the device has no compute queue of its own";
         }
 
         const uint64_t submitted = manager.submitted_value(graphics);
-        const auto first = foundry.begin_commands(CommandType::COMPUTE);
-        const auto second = foundry.begin_commands(CommandType::COMPUTE);
-        foundry.wait_on(first, { .timeline = graphics, .value = submitted + 2 }, vk::PipelineStageFlagBits2::eAllCommands);
-        foundry.wait_on(second, { .timeline = graphics, .value = submitted + 1 }, vk::PipelineStageFlagBits2::eAllCommands);
-        const auto fence = foundry.submit_async(std::array { first, second });
+        const auto first = relay.begin_commands(CommandType::COMPUTE);
+        const auto second = relay.begin_commands(CommandType::COMPUTE);
+        relay.wait_on(first, { .timeline = graphics, .value = submitted + 2 }, vk::PipelineStageFlagBits2::eAllCommands);
+        relay.wait_on(second, { .timeline = graphics, .value = submitted + 1 }, vk::PipelineStageFlagBits2::eAllCommands);
+        const auto fence = relay.submit_async(std::array { first, second });
         EXPECT_NE(fence, Portal::Graphics::INVALID_FENCE);
-        const auto point = foundry.fence_point(fence);
+        const auto point = relay.fence_point(fence);
 
-        foundry.submit_and_wait(foundry.begin_commands(CommandType::GRAPHICS));
+        relay.submit_and_wait(relay.begin_commands(CommandType::GRAPHICS));
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        EXPECT_FALSE(foundry.is_complete(point)) << "the later of the two waits was dropped";
+        EXPECT_FALSE(relay.is_complete(point)) << "the later of the two waits was dropped";
 
-        foundry.submit_and_wait(foundry.begin_commands(CommandType::GRAPHICS));
-        foundry.wait_for(point);
-        EXPECT_TRUE(foundry.is_complete(point));
-        foundry.release_fence(fence);
+        relay.submit_and_wait(relay.begin_commands(CommandType::GRAPHICS));
+        relay.wait_for(point);
+        EXPECT_TRUE(relay.is_complete(point));
+        relay.release_fence(fence);
     }
 
     TYPED_TEST(GpuDispatchPieceTest, ThreadsThatRecordWaitAndReleaseOnOneRecorderKeepEveryDependency)

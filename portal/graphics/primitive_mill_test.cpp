@@ -5,6 +5,8 @@
 #include "../../support/vulkan_test_support.hpp"
 #include "../../support/live_commands.hpp"
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Portal/Graphics/LayoutTranslator.hpp"
 #include "MayaFlux/Portal/Graphics/PrimitiveMill.hpp"
@@ -294,7 +296,7 @@ namespace {
                 GTEST_SKIP() << "No usable Vulkan device: " << vulkan_unavailable_reason();
             }
             teardown_portal();
-            ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(s_backend));
+            ASSERT_TRUE(start_portal_device(s_backend));
             ASSERT_TRUE(Portal::Graphics::get_compute_press().initialize());
         }
 
@@ -307,7 +309,7 @@ namespace {
         static void teardown_portal()
         {
             Portal::Graphics::get_compute_press().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
         }
 
         static Registry::Service::BufferService& service()
@@ -344,7 +346,7 @@ namespace {
 
         static std::vector<uint8_t> read_back(const std::shared_ptr<VKBuffer>& buffer, size_t bytes)
         {
-            Portal::Graphics::get_shader_foundry().get_graphics_queue().waitIdle();
+            Portal::Graphics::get_command_relay().get_graphics_queue().waitIdle();
             auto staging = std::make_shared<VKBuffer>(bytes, VKBuffer::Usage::STAGING, DataModality::UNKNOWN);
             service().initialize_buffer(staging);
             service().copy_buffer(

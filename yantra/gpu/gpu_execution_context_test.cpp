@@ -247,8 +247,8 @@ void main()
     void wait_and_release(FenceID fence)
     {
         ASSERT_NE(fence, INVALID_FENCE);
-        foundry().wait_for_fence(fence);
-        foundry().release_fence(fence);
+        relay().wait_for_fence(fence);
+        relay().release_fence(fence);
     }
 
     GpuBufferBinding binding_of(uint32_t binding, GpuBufferBinding::Direction direction,
@@ -421,7 +421,7 @@ void main()
         node->set_dirty();
         for (int frame = 0; frame < 400; ++frame) {
             node->compute_frame();
-            foundry().wait_submitted();
+            relay().wait_submitted();
         }
 
         EXPECT_EQ(completed, 200);
@@ -446,7 +446,7 @@ void main()
         const auto settle = [&] {
             for (int i = 0; i < 4; ++i) {
                 node->compute_frame();
-                foundry().wait_submitted();
+                relay().wait_submitted();
             }
         };
         settle();
@@ -461,7 +461,7 @@ void main()
         node->compute_frame();
         EXPECT_TRUE(node->is_pending());
         node->set_dirty();
-        foundry().wait_submitted();
+        relay().wait_submitted();
         settle();
         EXPECT_EQ(completed, 27) << "asked again while one was pending";
         EXPECT_EQ(commands.count(), 0U);

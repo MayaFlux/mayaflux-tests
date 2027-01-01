@@ -11,6 +11,8 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Network/InstanceNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
@@ -87,15 +89,14 @@ protected:
         if (!vulkan_unavailable_reason().empty())
             return;
         auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) { });
-        auto& foundry = Portal::Graphics::get_shader_foundry();
-        foundry.shutdown();
-        s_foundry_ready = foundry.initialize(borrowed);
+        end_portal_device();
+        s_foundry_ready = start_portal_device(borrowed);
     }
 
     static void TearDownTestSuite()
     {
         if (s_foundry_ready)
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
         s_foundry_ready = false;
         VulkanDeviceTest::TearDownTestSuite();
     }
@@ -1201,9 +1202,9 @@ protected:
 
         Portal::Graphics::get_render_flow().shutdown();
         Portal::Graphics::get_compute_press().shutdown();
-        Portal::Graphics::get_shader_foundry().shutdown();
+        end_portal_device();
         auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) { });
-        ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(borrowed));
+        ASSERT_TRUE(start_portal_device(borrowed));
         foundry_ready = true;
         ASSERT_TRUE(Portal::Graphics::get_compute_press().initialize());
         compute_ready = true;
@@ -1264,7 +1265,7 @@ protected:
         if (compute_ready)
             Portal::Graphics::get_compute_press().shutdown();
         if (foundry_ready)
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
         PresentingVulkanTest::TearDown();
     }
 

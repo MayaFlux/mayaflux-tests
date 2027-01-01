@@ -3,6 +3,8 @@
 
 #include "../support/vulkan_test_support.hpp"
 
+#include "../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
@@ -15,7 +17,7 @@
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
 #include "MayaFlux/Portal/Graphics/SamplerForge.hpp"
-#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
@@ -212,10 +214,10 @@ void main() { color = texture(tex, vec2(0.5)); }
 
             auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) { });
             Portal::Graphics::get_render_flow().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             Portal::Graphics::get_texture_manager().shutdown();
             Portal::Graphics::SamplerForge::instance().shutdown();
-            ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(borrowed));
+            ASSERT_TRUE(start_portal_device(borrowed));
             ASSERT_TRUE(Portal::Graphics::get_render_flow().initialize());
             ASSERT_TRUE(Portal::Graphics::get_texture_manager().initialize(borrowed));
             ASSERT_TRUE(Portal::Graphics::SamplerForge::instance().initialize(borrowed));
@@ -245,7 +247,7 @@ void main() { color = texture(tex, vec2(0.5)); }
                 Portal::Graphics::SamplerForge::instance().shutdown();
                 Portal::Graphics::get_texture_manager().shutdown();
                 Portal::Graphics::get_render_flow().shutdown();
-                Portal::Graphics::get_shader_foundry().shutdown();
+                end_portal_device();
             }
             VulkanDeviceTest::TearDown();
         }
@@ -2491,7 +2493,7 @@ void main() { color = texture(tex, vec2(0.5)); }
         EXPECT_EQ(pixel(target, 28, 16).r, 0);
         drawable.buffer->clear_pipeline_commands();
         const std::array<Portal::Graphics::CommandBufferID, 1> done { command };
-        Portal::Graphics::get_shader_foundry().retire_after_submit(done);
+        Portal::Graphics::get_command_relay().retire_after_submit(done);
     }
 
     TEST_F(ImageTargetRenderTest, ASecondScopeCompletesAfterTheFirst)
@@ -2548,7 +2550,7 @@ void main() { color = texture(tex, vec2(0.5)); }
         EXPECT_EQ(pixel(target, 28, 16).b, 255);
         drawable.buffer->clear_pipeline_commands();
         const std::array<Portal::Graphics::CommandBufferID, 1> done { command };
-        Portal::Graphics::get_shader_foundry().retire_after_submit(done);
+        Portal::Graphics::get_command_relay().retire_after_submit(done);
     }
 
     TEST_F(ImageTargetRenderTest, ATargetWithDepthTakesAScopeWithOrWithoutItsDepthAttachment)

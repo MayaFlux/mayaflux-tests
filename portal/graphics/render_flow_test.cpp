@@ -6,6 +6,8 @@
 #include "../../support/concurrent_support.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKGraphicsPipeline.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
@@ -78,6 +80,11 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
         return Portal::Graphics::get_shader_foundry();
     }
 
+    Portal::Graphics::CommandRelay& render_flow_relay()
+    {
+        return Portal::Graphics::get_command_relay();
+    }
+
     TextureLoom& loom()
     {
         return Portal::Graphics::get_texture_manager();
@@ -113,7 +120,7 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
                 GTEST_SKIP() << "No usable Vulkan device: " << vulkan_unavailable_reason();
             }
             teardown_portal();
-            ASSERT_TRUE(render_flow_foundry().initialize(s_backend));
+            ASSERT_TRUE(start_portal_device(s_backend));
             ASSERT_TRUE(flow().initialize());
         }
 
@@ -128,7 +135,7 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
         {
             flow().shutdown();
             loom().shutdown();
-            render_flow_foundry().shutdown();
+            end_portal_device();
         }
 
         static ShaderID vertex_shader() { return render_flow_foundry().load_shader(std::string(k_render_flow_vertex_source), ShaderStage::VERTEX); }
@@ -163,7 +170,7 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
     TEST_F(RenderFlowTest, InitializeNeedsAnInitializedShaderFoundry)
     {
         flow().shutdown();
-        render_flow_foundry().shutdown();
+        end_portal_device();
 
         EXPECT_FALSE(flow().initialize());
         EXPECT_FALSE(flow().is_initialized());
@@ -475,8 +482,8 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
         const auto draw_and_check = [&](auto pipeline, const std::array<uint8_t, 4>& expected) {
             const auto target = loom().create_render_target(k_extent, k_extent, ImageFormat::RGBA8);
             ASSERT_NE(target, nullptr);
-            const auto id = render_flow_foundry().begin_commands(Portal::Graphics::ShaderFoundry::CommandBufferType::GRAPHICS);
-            auto cmd = render_flow_foundry().get_command_buffer(id);
+            const auto id = render_flow_relay().begin_commands(Portal::Graphics::CommandRelay::CommandBufferType::GRAPHICS);
+            auto cmd = render_flow_relay().get_command_buffer(id);
 
             vk::RenderingAttachmentInfo attachment {};
             attachment.imageView = target->get_image_view();
@@ -497,7 +504,7 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
             cmd.setScissor(0, vk::Rect2D { { 0, 0 }, { k_extent, k_extent } });
             flow().draw(id, 3);
             cmd.endRendering();
-            render_flow_foundry().submit_and_wait(id);
+            render_flow_relay().submit_and_wait(id);
 
             const auto downloaded = loom().download_image(target);
             ASSERT_TRUE(downloaded.has_value());
@@ -601,7 +608,7 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
     {
         const auto pipeline = flow().create_pipeline(basic_config(), { k_color_format });
         ASSERT_NE(pipeline, INVALID_RENDER_PIPELINE);
-        const auto cmd = render_flow_foundry().begin_commands(Portal::Graphics::ShaderFoundry::CommandBufferType::GRAPHICS);
+        const auto cmd = render_flow_relay().begin_commands(Portal::Graphics::CommandRelay::CommandBufferType::GRAPHICS);
         const std::array<float, 4> color { 1.0F, 0.0F, 0.0F, 1.0F };
 
         EXPECT_NO_THROW(flow().bind_pipeline(cmd, 9999));
@@ -616,7 +623,7 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
         EXPECT_NO_THROW(flow().draw_mesh_tasks(9999, 1, 1, 1));
         EXPECT_NO_THROW(flow().draw_mesh_tasks_indirect(9999, nullptr, 0, 1));
 
-        render_flow_foundry().submit_and_wait(cmd);
+        render_flow_relay().submit_and_wait(cmd);
     }
 
     TEST_F(RenderFlowTest, PushingDescriptorsIsIgnoredWithoutAPushSetOrWithUnknownIds)
@@ -625,14 +632,14 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
         const auto pushable = flow().create_pipeline(basic_config(), { k_color_format }, vk::Format::eUndefined, 0U);
         ASSERT_NE(plain, INVALID_RENDER_PIPELINE);
         ASSERT_NE(pushable, INVALID_RENDER_PIPELINE);
-        const auto cmd = render_flow_foundry().begin_commands(Portal::Graphics::ShaderFoundry::CommandBufferType::GRAPHICS);
+        const auto cmd = render_flow_relay().begin_commands(Portal::Graphics::CommandRelay::CommandBufferType::GRAPHICS);
         const std::vector<vk::WriteDescriptorSet> writes(1);
 
         EXPECT_NO_THROW(flow().push_descriptors(cmd, plain, writes));
         EXPECT_NO_THROW(flow().push_descriptors(cmd, 9999, writes));
         EXPECT_NO_THROW(flow().push_descriptors(9999, pushable, writes));
 
-        render_flow_foundry().submit_and_wait(cmd);
+        render_flow_relay().submit_and_wait(cmd);
     }
 
     TEST_F(RenderFlowTest, TheFirstUnwrittenPushBindingNamesAUsedBindingNobodyWrites)
@@ -673,8 +680,8 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
         ASSERT_NE(pipeline, INVALID_RENDER_PIPELINE);
         const std::array<float, 4> green { 0.0F, 1.0F, 0.0F, 1.0F };
 
-        const auto id = render_flow_foundry().begin_commands(Portal::Graphics::ShaderFoundry::CommandBufferType::GRAPHICS);
-        auto cmd = render_flow_foundry().get_command_buffer(id);
+        const auto id = render_flow_relay().begin_commands(Portal::Graphics::CommandRelay::CommandBufferType::GRAPHICS);
+        auto cmd = render_flow_relay().get_command_buffer(id);
 
         vk::RenderingAttachmentInfo attachment {};
         attachment.imageView = target->get_image_view();
@@ -696,7 +703,7 @@ void main() { color = vec4(float(selected == 0u), float(selected == 1u), 0.0, 1.
         flow().push_constants(id, pipeline, green.data(), sizeof(green));
         flow().draw(id, 3);
         cmd.endRendering();
-        render_flow_foundry().submit_and_wait(id);
+        render_flow_relay().submit_and_wait(id);
 
         const auto downloaded = loom().download_image(target);
         ASSERT_TRUE(downloaded.has_value());

@@ -8,6 +8,8 @@
 #include "../../support/scripted_window.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Geometry/ComputeMeshBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
@@ -90,9 +92,8 @@ namespace {
                 return;
 
             auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) { });
-            auto& foundry = Portal::Graphics::get_shader_foundry();
-            foundry.shutdown();
-            s_foundry_ready = foundry.initialize(borrowed);
+            end_portal_device();
+            s_foundry_ready = start_portal_device(borrowed);
             if (s_foundry_ready) {
                 auto& press = Portal::Graphics::get_compute_press();
                 press.shutdown();
@@ -105,7 +106,7 @@ namespace {
             if (s_compute_ready)
                 Portal::Graphics::get_compute_press().shutdown();
             if (s_foundry_ready)
-                Portal::Graphics::get_shader_foundry().shutdown();
+                end_portal_device();
             s_compute_ready = false;
             s_foundry_ready = false;
             VulkanDeviceTest::TearDownTestSuite();
@@ -841,9 +842,9 @@ namespace {
 
             Portal::Graphics::get_render_flow().shutdown();
             Portal::Graphics::get_compute_press().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) { });
-            ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(borrowed));
+            ASSERT_TRUE(start_portal_device(borrowed));
             foundry_ready = true;
             ASSERT_TRUE(Portal::Graphics::get_compute_press().initialize());
             compute_ready = true;
@@ -890,7 +891,7 @@ namespace {
             if (compute_ready)
                 Portal::Graphics::get_compute_press().shutdown();
             if (foundry_ready)
-                Portal::Graphics::get_shader_foundry().shutdown();
+                end_portal_device();
             PresentingVulkanTest::TearDown();
         }
 

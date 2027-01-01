@@ -67,7 +67,7 @@ namespace {
         static_cast<void>(recording.command());
         const auto fence = recording.submit();
         ASSERT_NE(fence, INVALID_FENCE);
-        foundry().wait_for_fence(fence);
+        relay().wait_for_fence(fence);
 
         EXPECT_TRUE(recording.is_complete(fence));
         recording.wait();
@@ -83,7 +83,7 @@ namespace {
         const auto second = recording.submit();
         ASSERT_NE(second, INVALID_FENCE);
 
-        foundry().wait_for_fence(second);
+        relay().wait_for_fence(second);
 
         EXPECT_TRUE(recording.is_complete(first));
         recording.wait();
@@ -94,7 +94,7 @@ namespace {
         GpuDispatchRecorder recording(true);
         static_cast<void>(recording.command());
         const auto first = recording.submit();
-        foundry().wait_submitted();
+        relay().wait_submitted();
         EXPECT_TRUE(recording.is_complete(first));
         EXPECT_TRUE(recording.is_complete(first));
         recording.wait();
@@ -104,7 +104,7 @@ namespace {
             static_cast<void>(recording.command());
             static_cast<void>(recording.submit());
         }
-        foundry().wait_submitted();
+        relay().wait_submitted();
         EXPECT_TRUE(recording.is_complete(first));
         recording.wait();
     }

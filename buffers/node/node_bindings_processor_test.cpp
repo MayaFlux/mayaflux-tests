@@ -5,6 +5,8 @@
 
 #include "../../support/vulkan_test_support.hpp"
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/Node/NodeBindingsProcessor.hpp"
 #include "MayaFlux/Nodes/Conduit/Constant.hpp"
 #include "MayaFlux/Nodes/Generators/Sine.hpp"
@@ -66,9 +68,9 @@ void main() {
             if (IsSkipped())
                 return;
 
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) {});
-            ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(borrowed));
+            ASSERT_TRUE(start_portal_device(borrowed));
 
             shader = std::make_unique<NodeBindingsShaderFile>(this);
 
@@ -94,7 +96,7 @@ void main() {
             target.reset();
             shader.reset();
 
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             VulkanDeviceTest::TearDown();
         }
 

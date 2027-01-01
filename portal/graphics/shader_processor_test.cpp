@@ -7,6 +7,8 @@
 
 #include "../../support/live_commands.hpp"
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/Shaders/ShaderProcessor.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
@@ -125,9 +127,9 @@ namespace {
             if (!m_dispatch)
                 return;
 
-            auto& foundry = Portal::Graphics::get_shader_foundry();
+            auto& relay = Portal::Graphics::get_command_relay();
             auto& press = Portal::Graphics::get_compute_press();
-            const auto command = foundry.begin_commands(Portal::Graphics::ShaderFoundry::CommandBufferType::COMPUTE);
+            const auto command = relay.begin_commands(Portal::Graphics::CommandRelay::CommandBufferType::COMPUTE);
             m_last_command_buffer = command;
             m_last_processed_buffer = buffer;
             press.bind_pipeline(command, m_pipeline);
@@ -534,9 +536,9 @@ void main() {
             if (IsSkipped())
                 return;
             Portal::Graphics::get_compute_press().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             auto borrowed_backend = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) {});
-            ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(borrowed_backend));
+            ASSERT_TRUE(start_portal_device(borrowed_backend));
             ASSERT_TRUE(Portal::Graphics::get_compute_press().initialize());
         }
 
@@ -552,7 +554,7 @@ void main() {
             }
             buffers.clear();
             Portal::Graphics::get_compute_press().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             VulkanDeviceTest::TearDown();
         }
 
@@ -1106,7 +1108,7 @@ void main() {
         for (size_t cycle = 0; cycle < k_cycles; ++cycle) {
             processor.processing_function(buffer);
             EXPECT_EQ(processor.dispatch_completions, cycle) << "told before or twice";
-            Portal::Graphics::get_shader_foundry().wait_submitted();
+            Portal::Graphics::get_command_relay().wait_submitted();
         }
         EXPECT_TRUE(processor.resolve_pending_dispatch(false));
         EXPECT_FALSE(processor.resolve_pending_dispatch(false));

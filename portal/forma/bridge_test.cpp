@@ -4,6 +4,8 @@
 #include "../../support/frame_scheduler.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Core/GlobalInputConfig.hpp"
 #include "MayaFlux/Portal/Forma/ControlSource.hpp"
 #include "MayaFlux/Portal/Forma/Mirrored.hpp"
@@ -519,14 +521,14 @@ protected:
             return;
 
         auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) {});
-        Portal::Graphics::get_shader_foundry().shutdown();
-        s_foundry_ready = Portal::Graphics::get_shader_foundry().initialize(borrowed);
+        end_portal_device();
+        s_foundry_ready = start_portal_device(borrowed);
     }
 
     static void TearDownTestSuite()
     {
         if (s_foundry_ready)
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
         s_foundry_ready = false;
         VulkanDeviceTest::TearDownTestSuite();
     }

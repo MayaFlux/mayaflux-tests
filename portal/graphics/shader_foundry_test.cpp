@@ -263,7 +263,7 @@ void main() {
     MAYAFLUX_TEST_WITH(TEST_F, ShaderFoundryTest, UserKernelWithADoubleBindingLoadsWhenTheDeviceSupportsIt, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::shader_float64, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
     {
         ASSERT_TRUE(shader_foundry().initialize(backend()));
-        if (!shader_foundry().get_physical_device().getFeatures().shaderFloat64) {
+        if (!backend()->get_context().get_physical_device().getFeatures().shaderFloat64) {
             GTEST_SKIP() << "Selected device does not report shaderFloat64";
         }
         const auto spec = ShaderSpec::Assemble {}

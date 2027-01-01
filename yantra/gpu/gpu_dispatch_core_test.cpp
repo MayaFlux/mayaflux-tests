@@ -243,7 +243,7 @@ void main()
 
     bool device_supports_shader_float64()
     {
-        return foundry().get_physical_device().getFeatures().shaderFloat64;
+        return relay().get_physical_device().getFeatures().shaderFloat64;
     }
 
     GpuBufferBinding make_binding(uint32_t index, GpuBufferBinding::Direction direction,
@@ -978,9 +978,9 @@ void main()
                 recording->wait();
             } else {
                 ASSERT_NE(fence, INVALID_FENCE);
-                foundry().wait_for_fence(fence);
-                EXPECT_TRUE(foundry().is_fence_signaled(fence));
-                foundry().release_fence(fence);
+                relay().wait_for_fence(fence);
+                EXPECT_TRUE(relay().is_fence_signaled(fence));
+                relay().release_fence(fence);
             }
 
             EXPECT_EQ(read_binding(core, 1, k_words), scaled(ascending(k_words), 3));

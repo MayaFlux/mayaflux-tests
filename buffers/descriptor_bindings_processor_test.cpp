@@ -5,6 +5,8 @@
 
 #include "../support/vulkan_test_support.hpp"
 
+#include "../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/DescriptorBindingsProcessor.hpp"
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
@@ -74,9 +76,9 @@ void main() {
             if (IsSkipped())
                 return;
 
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) {});
-            ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(borrowed));
+            ASSERT_TRUE(start_portal_device(borrowed));
 
             shader = std::make_unique<DescriptorBindingsShaderFile>(this);
 
@@ -109,7 +111,7 @@ void main() {
             target.reset();
             shader.reset();
 
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             VulkanDeviceTest::TearDown();
         }
 

@@ -5,6 +5,8 @@
 #include "text_test_support.hpp"
 #include "vulkan_test_support.hpp"
 
+#include "portal_device.hpp"
+
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Forma/FormaBuffer.hpp"
@@ -41,10 +43,10 @@ protected:
             return;
 
         auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) { });
-        Portal::Graphics::get_shader_foundry().shutdown();
+        end_portal_device();
         Portal::Graphics::get_texture_manager().shutdown();
         Portal::Graphics::SamplerForge::instance().shutdown();
-        s_ready = Portal::Graphics::get_shader_foundry().initialize(borrowed)
+        s_ready = start_portal_device(borrowed)
             && Portal::Graphics::SamplerForge::instance().initialize(borrowed)
             && Portal::Graphics::get_texture_manager().initialize(borrowed);
     }
@@ -54,7 +56,7 @@ protected:
         if (s_ready) {
             Portal::Graphics::get_texture_manager().shutdown();
             Portal::Graphics::SamplerForge::instance().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
         }
         s_ready = false;
         VulkanDeviceTest::TearDownTestSuite();

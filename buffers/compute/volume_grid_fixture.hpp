@@ -6,6 +6,8 @@
 #include "../../support/scripted_window.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/State/VolumeGridBuffer.hpp"
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
@@ -58,9 +60,8 @@ protected:
             return;
 
         auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) { });
-        auto& foundry = Portal::Graphics::get_shader_foundry();
-        foundry.shutdown();
-        s_foundry_ready = foundry.initialize(borrowed);
+        end_portal_device();
+        s_foundry_ready = start_portal_device(borrowed);
         if (s_foundry_ready) {
             auto& press = Portal::Graphics::get_compute_press();
             press.shutdown();
@@ -73,7 +74,7 @@ protected:
         if (s_compute_ready)
             Portal::Graphics::get_compute_press().shutdown();
         if (s_foundry_ready)
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
         s_compute_ready = false;
         s_foundry_ready = false;
         VulkanDeviceTest::TearDownTestSuite();

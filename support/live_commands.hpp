@@ -1,6 +1,6 @@
 #pragma once
 
-#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 
 namespace MayaFlux::Test {
 
@@ -21,12 +21,12 @@ public:
     /** @brief Waits for everything submitted, lets finished buffers be collected, and counts the rest. */
     [[nodiscard]] size_t count() const
     {
-        auto& foundry = Portal::Graphics::get_shader_foundry();
-        foundry.wait_submitted();
+        auto& relay = Portal::Graphics::get_command_relay();
+        relay.wait_submitted();
         const auto last = pass_one();
         size_t kept = 0;
         for (auto id = m_first + 1; id < last; ++id) {
-            kept += foundry.get_command_buffer(id) ? 1 : 0;
+            kept += relay.get_command_buffer(id) ? 1 : 0;
         }
         return kept;
     }
@@ -34,9 +34,9 @@ public:
 private:
     static Portal::Graphics::CommandBufferID pass_one()
     {
-        auto& foundry = Portal::Graphics::get_shader_foundry();
-        const auto id = foundry.begin_commands(Portal::Graphics::ShaderFoundry::CommandBufferType::GRAPHICS);
-        foundry.submit_and_wait(id);
+        auto& relay = Portal::Graphics::get_command_relay();
+        const auto id = relay.begin_commands(Portal::Graphics::CommandRelay::CommandBufferType::GRAPHICS);
+        relay.submit_and_wait(id);
         return id;
     }
 

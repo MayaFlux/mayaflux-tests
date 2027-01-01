@@ -113,7 +113,7 @@ void main() {
         {
             std::ranges::copy(input, child->get_data().begin());
             child->process_default();
-            foundry().wait_submitted();
+            relay().wait_submitted();
         }
     };
 
@@ -300,7 +300,7 @@ void main() {
         child->process_default();
 
         EXPECT_NO_THROW(processor->on_detach(child));
-        foundry().wait_submitted();
+        relay().wait_submitted();
     }
 
     TYPED_TEST(AudioContextProcessorGpuTest, ALongRunKeepsNoFinishedDispatchAndDetachingKeepsNone)

@@ -5,6 +5,8 @@
 #include "volume_grid_fixture.hpp"
 #include "../../support/native_window_test_support.hpp"
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Shaders/SDFMeshProcessor.hpp"
@@ -370,9 +372,9 @@ namespace {
 
             Portal::Graphics::get_render_flow().shutdown();
             Portal::Graphics::get_compute_press().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) { });
-            ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(borrowed));
+            ASSERT_TRUE(start_portal_device(borrowed));
             foundry_ready = true;
             ASSERT_TRUE(Portal::Graphics::get_compute_press().initialize());
             compute_ready = true;
@@ -428,7 +430,7 @@ namespace {
             if (compute_ready)
                 Portal::Graphics::get_compute_press().shutdown();
             if (foundry_ready)
-                Portal::Graphics::get_shader_foundry().shutdown();
+                end_portal_device();
             PresentingVulkanTest::TearDown();
         }
 

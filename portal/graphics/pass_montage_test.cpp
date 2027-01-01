@@ -3,10 +3,13 @@
 
 #include "../../support/vulkan_test_support.hpp"
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKGraphicsPipeline.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Portal/Graphics/PassMontage.hpp"
 #include "MayaFlux/Portal/Graphics/SamplerForge.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 #include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
@@ -88,7 +91,7 @@ void main() { value = 1u; }
                 GTEST_SKIP() << "No usable Vulkan device: " << vulkan_unavailable_reason();
             }
             teardown_portal();
-            ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(s_backend));
+            ASSERT_TRUE(start_portal_device(s_backend));
             ASSERT_TRUE(Portal::Graphics::get_texture_manager().initialize(s_backend));
             ASSERT_TRUE(Portal::Graphics::SamplerForge::instance().initialize(s_backend));
             ASSERT_TRUE(Portal::Graphics::get_render_flow().initialize());
@@ -106,7 +109,7 @@ void main() { value = 1u; }
             Portal::Graphics::get_render_flow().shutdown();
             Portal::Graphics::SamplerForge::instance().shutdown();
             Portal::Graphics::get_texture_manager().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
         }
 
         static ShaderID shader(std::string_view source, ShaderStage stage)
@@ -922,17 +925,17 @@ void main() { value = 1u; }
         static CommandBufferID record_triangle(std::span<const RenderPipelineID> pipelines,
             std::span<const vk::Format> colors, vk::Format depth)
         {
-            auto& foundry = Portal::Graphics::get_shader_foundry();
+            auto& relay = Portal::Graphics::get_command_relay();
             auto& flow = Portal::Graphics::get_render_flow();
-            const auto id = foundry.begin_secondary_commands(colors, depth);
-            auto cmd = foundry.get_command_buffer(id);
+            const auto id = relay.begin_secondary_commands(colors, depth);
+            auto cmd = relay.get_command_buffer(id);
             cmd.setViewport(0, vk::Viewport { 0.0F, 0.0F, k_montage_extent, k_montage_extent, 0.0F, 1.0F });
             cmd.setScissor(0, vk::Rect2D { {}, { k_montage_extent, k_montage_extent } });
             for (const auto pipeline : pipelines) {
                 flow.bind_pipeline(id, pipeline);
                 flow.draw(id, 3);
             }
-            foundry.end_commands(id);
+            relay.end_commands(id);
             return id;
         }
 

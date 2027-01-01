@@ -5,6 +5,8 @@
 #include "log_capture.hpp"
 #include "vulkan_test_support.hpp"
 
+#include "portal_device.hpp"
+
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
 #include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
 
@@ -13,6 +15,11 @@ namespace MayaFlux::Test::GpuDispatch {
 inline Portal::Graphics::ShaderFoundry& foundry()
 {
     return Portal::Graphics::get_shader_foundry();
+}
+
+inline Portal::Graphics::CommandRelay& relay()
+{
+    return Portal::Graphics::get_command_relay();
 }
 
 inline Portal::Graphics::ComputePress& press()
@@ -87,7 +94,7 @@ inline std::vector<uint8_t> push_bytes(uint32_t value)
  */
 inline void flush_retired_resources()
 {
-    foundry().wait_submitted();
+    relay().wait_submitted();
     Yantra::GpuDispatchRecorder flush(true);
     static_cast<void>(flush.command());
     flush.wait();
@@ -159,7 +166,7 @@ protected:
         LogCapture::install();
         LogCapture::clear();
         teardown_portal();
-        ASSERT_TRUE(foundry().initialize(s_backend));
+        ASSERT_TRUE(start_portal_device(s_backend));
         ASSERT_TRUE(press().initialize());
     }
 
@@ -174,7 +181,7 @@ protected:
     static void teardown_portal()
     {
         press().shutdown();
-        foundry().shutdown();
+        end_portal_device();
     }
 
     static const std::shared_ptr<Core::VulkanBackend>& backend()

@@ -10,6 +10,8 @@
 #include "../support/scripted_window.hpp"
 #include "../support/vulkan_test_support.hpp"
 
+#include "../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Geometry/CompositeGeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
@@ -113,15 +115,14 @@ protected:
             return;
 
         auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) {});
-        auto& foundry = Portal::Graphics::get_shader_foundry();
-        foundry.shutdown();
-        s_foundry_ready = foundry.initialize(borrowed);
+        end_portal_device();
+        s_foundry_ready = start_portal_device(borrowed);
     }
 
     static void TearDownTestSuite()
     {
         if (s_foundry_ready)
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
         s_foundry_ready = false;
         VulkanDeviceTest::TearDownTestSuite();
     }
@@ -451,9 +452,9 @@ protected:
             return;
 
         Portal::Graphics::get_render_flow().shutdown();
-        Portal::Graphics::get_shader_foundry().shutdown();
+        end_portal_device();
         auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) {});
-        ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(borrowed));
+        ASSERT_TRUE(start_portal_device(borrowed));
         foundry_ready = true;
         ASSERT_TRUE(Portal::Graphics::get_render_flow().initialize());
         flow_ready = true;
@@ -490,7 +491,7 @@ protected:
         if (flow_ready)
             Portal::Graphics::get_render_flow().shutdown();
         if (foundry_ready)
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
         for (const auto& path : temporary_shaders)
             std::filesystem::remove(path);
         temporary_shaders.clear();

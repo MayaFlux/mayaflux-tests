@@ -8,6 +8,8 @@
 #include "../../support/log_capture.hpp"
 #include "../../support/vulkan_test_support.hpp"
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -23,7 +25,7 @@ namespace {
     using Portal::Graphics::ShaderID;
     using Portal::Graphics::ShaderStage;
 
-    using CommandType = Portal::Graphics::ShaderFoundry::CommandBufferType;
+    using CommandType = Portal::Graphics::CommandRelay::CommandBufferType;
 
     constexpr uint32_t k_words = 16;
     constexpr size_t k_bytes = k_words * sizeof(uint32_t);
@@ -83,6 +85,11 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         return Portal::Graphics::get_shader_foundry();
     }
 
+    Portal::Graphics::CommandRelay& relay()
+    {
+        return Portal::Graphics::get_command_relay();
+    }
+
     class ComputePressTest : public ::testing::Test {
     protected:
         static void SetUpTestSuite()
@@ -107,7 +114,7 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
                 GTEST_SKIP() << "No usable Vulkan device: " << vulkan_unavailable_reason();
             }
             teardown_portal();
-            ASSERT_TRUE(foundry().initialize(s_backend));
+            ASSERT_TRUE(start_portal_device(s_backend));
             ASSERT_TRUE(press().initialize());
         }
 
@@ -121,7 +128,7 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         static void teardown_portal()
         {
             press().shutdown();
-            foundry().shutdown();
+            end_portal_device();
         }
 
         static ShaderID compute_shader() { return foundry().load_shader(std::string(k_compute_source), ShaderStage::COMPUTE); }
@@ -223,7 +230,7 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
     TEST_F(ComputePressTest, InitializeNeedsAnInitializedShaderFoundry)
     {
         press().shutdown();
-        foundry().shutdown();
+        end_portal_device();
 
         EXPECT_FALSE(press().initialize());
         EXPECT_FALSE(press().is_initialized());
@@ -320,10 +327,10 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         foundry().update_descriptor_buffer(sets[0], 0, vk::DescriptorType::eStorageBuffer, buffer->buffer(), 0, k_bytes);
         const uint32_t factor = 3;
 
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
         press().bind_all(cmd, id, sets, &factor, sizeof(factor));
         press().dispatch(cmd, 1, 1, 1);
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
 
         EXPECT_EQ(words(*buffer), ascending_times(3));
     }
@@ -344,12 +351,12 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         zero(*out);
         const uint32_t factor = 3;
 
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
         press().bind_pipeline(cmd, id);
         press().push_descriptors(cmd, id, { storage_write(0, *in), storage_write(1, *out) });
         press().push_constants(cmd, id, &factor, sizeof(factor));
         press().dispatch(cmd, 1, 1, 1);
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
 
         EXPECT_EQ(words(*out), ascending_times(3));
         EXPECT_EQ(words(*in), ascending_times(1));
@@ -369,7 +376,7 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         const uint32_t twice = 2;
         const uint32_t five_times = 5;
 
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
         press().bind_pipeline(cmd, id);
         press().push_descriptors(cmd, id, { storage_write(0, *in), storage_write(1, *first) });
         press().push_constants(cmd, id, &twice, sizeof(twice));
@@ -377,7 +384,7 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         press().push_descriptors(cmd, id, { storage_write(0, *in), storage_write(1, *second) });
         press().push_constants(cmd, id, &five_times, sizeof(five_times));
         press().dispatch(cmd, 1, 1, 1);
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
 
         EXPECT_EQ(words(*first), ascending_times(2));
         EXPECT_EQ(words(*second), ascending_times(5));
@@ -397,12 +404,12 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         foundry().update_descriptor_buffer(sets[0], 0, vk::DescriptorType::eStorageBuffer,
             extra->buffer(), 0, k_bytes);
 
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
         press().bind_pipeline(cmd, id);
         press().bind_descriptor_sets(cmd, id, sets);
         press().push_descriptors(cmd, id, { storage_write(0, *data) });
         press().dispatch(cmd, 1, 1, 1);
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
 
         EXPECT_EQ(words(*data), ascending_times(2));
     }
@@ -421,12 +428,12 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         foundry().update_descriptor_buffer(sets[0], 0, vk::DescriptorType::eStorageBuffer,
             data->buffer(), 0, k_bytes);
 
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
         press().bind_pipeline(cmd, id);
         press().bind_descriptor_sets(cmd, id, sets);
         press().push_descriptors(cmd, id, { storage_write(0, *extra) });
         press().dispatch(cmd, 1, 1, 1);
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
 
         EXPECT_EQ(words(*data), ascending_times(2));
     }
@@ -453,11 +460,11 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         ASSERT_NE(pushed, INVALID_COMPUTE_PIPELINE);
         const auto buffer = storage_buffer();
 
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
         EXPECT_NO_THROW(press().push_descriptors(cmd, plain, { storage_write(0, *buffer) }));
         EXPECT_NO_THROW(press().push_descriptors(cmd, 9999, { storage_write(0, *buffer) }));
         EXPECT_NO_THROW(press().push_descriptors(9999, pushed, { storage_write(0, *buffer) }));
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
     }
 
     TEST_F(ComputePressTest, IndirectDispatchReadsItsGroupCountFromABuffer)
@@ -473,10 +480,10 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         std::memcpy(indirect->mapped(), groups.data(), sizeof(groups));
         const uint32_t factor = 5;
 
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
         press().bind_all(cmd, id, sets, &factor, sizeof(factor));
         press().dispatch_indirect(cmd, indirect->buffer(), 0);
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
 
         EXPECT_EQ(words(*data), ascending_times(5));
     }
@@ -500,9 +507,9 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
             return stage;
         };
 
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
         press().record_sequence(cmd, { stage_with(2), stage_with(3) });
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
 
         EXPECT_EQ(words(*buffer), ascending_times(6));
     }
@@ -521,11 +528,11 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         const std::array<uint32_t, 2> block { 2U, 100U };
         const uint32_t bias = 7;
 
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
         press().bind_all(cmd, id, sets, block.data(), sizeof(block));
         press().push_constants(cmd, id, &bias, sizeof(bias), sizeof(uint32_t));
         press().dispatch(cmd, 1, 1, 1);
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
 
         std::vector<uint32_t> expected = ascending_times(2);
         for (auto& value : expected) {
@@ -548,13 +555,13 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         const std::array<uint32_t, 2> block { 2U, 100U };
         const uint32_t stray = 9;
 
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
         press().bind_all(cmd, id, sets, block.data(), sizeof(block));
         press().push_constants(cmd, id, &stray, sizeof(stray), 2 * sizeof(uint32_t));
         press().push_constants(cmd, id, block.data(), sizeof(block), sizeof(uint32_t));
         press().push_constants(9999, id, &stray, sizeof(stray), 0);
         press().dispatch(cmd, 1, 1, 1);
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
 
         std::vector<uint32_t> expected = ascending_times(2);
         for (auto& value : expected) {
@@ -565,19 +572,19 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
 
     TEST_F(ComputePressTest, PushingAtAnOffsetOnAnUnknownPipelineIsIgnored)
     {
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
         const uint32_t value = 1;
 
         EXPECT_NO_THROW(press().push_constants(cmd, 9999, &value, sizeof(value), 0));
 
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
     }
 
     TEST_F(ComputePressTest, RecordingWithUnknownIdsIsIgnored)
     {
         const auto id = press().create_pipeline(compute_shader(), one_storage_binding(), sizeof(uint32_t));
         ASSERT_NE(id, INVALID_COMPUTE_PIPELINE);
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
         const uint32_t factor = 1;
 
         EXPECT_NO_THROW(press().bind_pipeline(cmd, 9999));
@@ -588,18 +595,18 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
         EXPECT_NO_THROW(press().dispatch(9999, 1, 1, 1));
         EXPECT_NO_THROW(press().dispatch_indirect(9999, vk::Buffer {}, 0));
 
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
     }
 
     TEST_F(ComputePressTest, BindingAnUnknownDescriptorSetThrowsFromTheFoundry)
     {
         const auto id = press().create_pipeline(compute_shader(), one_storage_binding(), sizeof(uint32_t));
         ASSERT_NE(id, INVALID_COMPUTE_PIPELINE);
-        const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+        const auto cmd = relay().begin_commands(CommandType::COMPUTE);
 
         EXPECT_THROW(press().bind_descriptor_sets(cmd, id, { 9999 }), std::invalid_argument);
 
-        foundry().submit_and_wait(cmd);
+        relay().submit_and_wait(cmd);
     }
 
 
@@ -638,10 +645,10 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
             foundry().update_descriptor_buffer(sets[0], 0, vk::DescriptorType::eStorageBuffer, buffer.buffer(), 0, k_bytes);
             const auto factor = static_cast<uint32_t>(thread + 2);
 
-            const auto cmd = foundry().begin_commands(CommandType::COMPUTE);
+            const auto cmd = relay().begin_commands(CommandType::COMPUTE);
             press().bind_all(cmd, id, sets, &factor, sizeof(factor));
             press().dispatch(cmd, 1, 1, 1);
-            foundry().submit_and_wait(cmd);
+            relay().submit_and_wait(cmd);
 
             EXPECT_EQ(words(buffer), ascending_times(factor)) << "thread " << thread;
         });
@@ -712,9 +719,9 @@ void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
             EXPECT_FALSE(press().has_pipeline(id)) << "round " << round;
         }
 
-        foundry().submit_and_wait(foundry().begin_commands(CommandType::COMPUTE));
-        foundry().wait_submitted();
-        foundry().submit_and_wait(foundry().begin_commands(CommandType::COMPUTE));
+        relay().submit_and_wait(relay().begin_commands(CommandType::COMPUTE));
+        relay().wait_submitted();
+        relay().submit_and_wait(relay().begin_commands(CommandType::COMPUTE));
         expect_no_validation_messages();
     }
 

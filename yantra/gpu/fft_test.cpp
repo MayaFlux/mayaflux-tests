@@ -398,7 +398,7 @@ namespace {
             context.stage(interleaved, geometry);
             const auto fence = context.dispatch_async(Yantra::Datum<std::vector<Kakshya::DataVariant>> {});
             EXPECT_NE(fence, Portal::Graphics::INVALID_FENCE);
-            foundry().wait_for_fence(fence);
+            relay().wait_for_fence(fence);
             return context.decode_primary(context.collect_result());
         };
 

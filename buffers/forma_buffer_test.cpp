@@ -6,6 +6,8 @@
 #include "../support/native_window_test_support.hpp"
 #include "../support/vulkan_test_support.hpp"
 
+#include "../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Forma/FormaBindingsProcessor.hpp"
 #include "MayaFlux/Buffers/Forma/FormaBuffer.hpp"
@@ -15,7 +17,7 @@
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexLayout.hpp"
-#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
 #include "MayaFlux/Portal/Graphics/SamplerForge.hpp"
@@ -63,14 +65,14 @@ protected:
             return;
 
         auto borrowed = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) {});
-        Portal::Graphics::get_shader_foundry().shutdown();
-        s_foundry_ready = Portal::Graphics::get_shader_foundry().initialize(borrowed);
+        end_portal_device();
+        s_foundry_ready = start_portal_device(borrowed);
     }
 
     static void TearDownTestSuite()
     {
         if (s_foundry_ready)
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
         s_foundry_ready = false;
         VulkanDeviceTest::TearDownTestSuite();
     }
@@ -476,7 +478,7 @@ TEST_P(FormaBufferShaderTest, RenderingSelectsShadersForTopologyAndTextureMode)
     const auto chosen = buffer->get_render_config();
     const bool line_topology = c.topology == PrimitiveTopology::LINE_LIST
         || c.topology == PrimitiveTopology::LINE_STRIP;
-    const auto features = Portal::Graphics::get_shader_foundry()
+    const auto features = Portal::Graphics::get_command_relay()
                               .get_physical_device()
                               .getFeatures();
     const bool expected_triangulate = c.triangulate
@@ -553,8 +555,8 @@ protected:
         Portal::Graphics::get_render_flow().shutdown();
         Portal::Graphics::get_texture_manager().shutdown();
         Portal::Graphics::SamplerForge::instance().shutdown();
-        Portal::Graphics::get_shader_foundry().shutdown();
-        ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(borrowed));
+        end_portal_device();
+        ASSERT_TRUE(start_portal_device(borrowed));
         foundry_ready = true;
         ASSERT_TRUE(Portal::Graphics::get_render_flow().initialize());
         flow_ready = true;
@@ -595,7 +597,7 @@ protected:
         if (flow_ready)
             Portal::Graphics::get_render_flow().shutdown();
         if (foundry_ready)
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
         PresentingVulkanTest::TearDown();
         window.reset();
     }

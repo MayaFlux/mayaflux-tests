@@ -5,6 +5,8 @@
 
 #include "../../support/vulkan_test_support.hpp"
 
+#include "../../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/Shaders/ComputeProcessor.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
@@ -112,9 +114,9 @@ void main() {
             if (IsSkipped())
                 return;
             Portal::Graphics::get_compute_press().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             auto borrowed_backend = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) {});
-            ASSERT_TRUE(Portal::Graphics::get_shader_foundry().initialize(borrowed_backend));
+            ASSERT_TRUE(start_portal_device(borrowed_backend));
             ASSERT_TRUE(Portal::Graphics::get_compute_press().initialize());
         }
 
@@ -130,7 +132,7 @@ void main() {
             }
             buffers.clear();
             Portal::Graphics::get_compute_press().shutdown();
-            Portal::Graphics::get_shader_foundry().shutdown();
+            end_portal_device();
             VulkanDeviceTest::TearDown();
         }
 

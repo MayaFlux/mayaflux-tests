@@ -8,6 +8,8 @@
 #include "../support/scripted_window.hpp"
 #include "../support/vulkan_test_support.hpp"
 
+#include "../support/portal_device.hpp"
+
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Buffers/Textures/TextureArrayBuffer.hpp"
 #include "MayaFlux/Portal/Graphics/SamplerForge.hpp"
@@ -35,9 +37,8 @@ namespace {
                 return;
 
             s_backend_ref = std::shared_ptr<Core::VulkanBackend>(&backend(), [](Core::VulkanBackend*) { });
-            auto& foundry = Portal::Graphics::get_shader_foundry();
-            foundry.shutdown();
-            s_foundry_ready = foundry.initialize(s_backend_ref);
+            end_portal_device();
+            s_foundry_ready = start_portal_device(s_backend_ref);
             if (!s_foundry_ready)
                 return;
 
@@ -52,7 +53,7 @@ namespace {
             if (s_texture_ready)
                 Portal::Graphics::get_texture_manager().shutdown();
             if (s_foundry_ready)
-                Portal::Graphics::get_shader_foundry().shutdown();
+                end_portal_device();
             s_texture_ready = false;
             s_foundry_ready = false;
             s_backend_ref.reset();

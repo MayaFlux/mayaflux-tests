@@ -204,7 +204,7 @@ TEST_F(RenderConfigCarryTest, PickImageAskedOverAndOverKeepsAtMostTheCopyItWaits
         for (int i = 0; i < 40; ++i) {
             static_cast<void>(to_local({ 0.F, 0.F }));
             static_cast<void>(to_local({ 0.1F, 0.F }));
-            Portal::Graphics::get_shader_foundry().wait_submitted();
+            Portal::Graphics::get_command_relay().wait_submitted();
         }
         EXPECT_LE(commands.count(), 1U);
         static_cast<void>(to_local({ 0.2F, 0.F }));

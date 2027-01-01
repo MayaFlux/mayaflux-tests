@@ -249,9 +249,9 @@ void main()
 
         const auto fence = manager.dispatch_async("scale", k_gpu_resource_manager_one, factor.data(), factor.size());
         ASSERT_NE(fence, INVALID_FENCE);
-        foundry().wait_for_fence(fence);
-        EXPECT_TRUE(foundry().is_fence_signaled(fence));
-        foundry().release_fence(fence);
+        relay().wait_for_fence(fence);
+        EXPECT_TRUE(relay().is_fence_signaled(fence));
+        relay().release_fence(fence);
 
         EXPECT_EQ(download_words(manager, "scale", 0, k_gpu_resource_manager_words), scaled(ascending(k_gpu_resource_manager_words), 4));
     }
