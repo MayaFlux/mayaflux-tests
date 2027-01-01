@@ -642,6 +642,13 @@ namespace {
     }
 
     /** Runs a plan with a tag for every float of scratch: which value wrote it last. */
+    InferenceGraph::Custom changes_its_input()
+    {
+        return { .shape = [](std::span<const TensorSpec> inputs) -> std::expected<TensorSpec, std::string> { return inputs[0]; },
+            .stages = [](const InferenceGraph::CustomCall&) { return std::vector<DependencyStage> {}; },
+            .in_place = true };
+    }
+
     void expect_no_value_is_lost(const InferenceGraph& graph, const InferencePlan& plan, uint32_t seed)
     {
         constexpr uint32_t nobody = std::numeric_limits<uint32_t>::max();
@@ -659,6 +666,12 @@ namespace {
             const bool view = std::holds_alternative<nn::Reshape>(step.layer);
             const bool may_overwrite = std::holds_alternative<nn::Add>(step.layer) || std::holds_alternative<nn::Map>(step.layer) || std::holds_alternative<nn::Combine>(step.layer)
                 || std::holds_alternative<nn::Softmax>(step.layer) || std::holds_alternative<nn::Normalize>(step.layer);
+            const auto* custom = std::get_if<InferenceGraph::Custom>(&step.layer);
+            if (custom) {
+                ASSERT_TRUE(custom->in_place);
+                const bool first_is_changed = in_scratch && plan.places[step.from[0].index].home == Home::Scratch && range_of(step.from[0].index) == range_of(result);
+                ASSERT_NE(plan.steps[i].copies_input, first_is_changed) << "seed " << seed << " step " << i;
+            }
 
             for (const auto from : step.from) {
                 if (plan.places[from.index].home != Home::Scratch) {
@@ -669,7 +682,10 @@ namespace {
                 for (size_t at = range.first; at < range.second; ++at) {
                     ASSERT_EQ(tags[at], plan.places[from.index].root) << "seed " << seed << " step " << i << " reads value " << from.index;
                 }
-                if (in_scratch && !view && overlap(range, range_of(result))) {
+                if (custom && in_scratch && overlap(range, range_of(result))) {
+                    ASSERT_EQ(from.index, step.from[0].index) << "seed " << seed << " step " << i;
+                    ASSERT_EQ(std::ranges::count_if(step.from, [&](auto value) { return plan.places[value.index].root == plan.places[from.index].root; }), 1);
+                } else if (in_scratch && !view && overlap(range, range_of(result))) {
                     ASSERT_TRUE(may_overwrite && range == range_of(result)) << "seed " << seed << " step " << i;
                 }
             }
@@ -707,7 +723,7 @@ namespace {
             const size_t steps = 1 + pick(30);
             for (size_t i = 0; i < steps; ++i) {
                 const auto [value, shape] = made[pick(made.size())];
-                switch (pick(8)) {
+                switch (pick(9)) {
                 case 0: {
                     const uint64_t out = 1 + pick(9);
                     made.emplace_back(graph.add(nn::Linear { .in = static_cast<uint32_t>(shape[0]), .out = static_cast<uint32_t>(out) },
@@ -752,6 +768,11 @@ namespace {
                     made.emplace_back(graph.add(nn::Combine {}, { value, other }), together);
                     break;
                 }
+                case 7: {
+                    const auto other = made[pick(made.size())].first;
+                    made.emplace_back(graph.add(changes_its_input(), { value, other }), shape);
+                    break;
+                }
                 default:
                     made.emplace_back(graph.add(nn::Map {}, { value }), shape);
                     break;
@@ -766,6 +787,30 @@ namespace {
             ASSERT_TRUE(plan) << "seed " << seed << ": " << plan.error();
             ASSERT_NO_FATAL_FAILURE(expect_no_value_is_lost(graph, *plan, seed));
         }
+    }
+
+    TEST(InferenceGraphTest, AStepInPlaceTakesItsFirstInputAndNoOtherAndIsAsLargeAsIt)
+    {
+        const auto in = std::vector { floats({ 6 }) };
+        const auto plan_with = [&](bool read_later, bool twice) {
+            InferenceGraph graph;
+            const auto input = graph.input(in[0]);
+            const auto value = graph.add(nn::Map {}, { input });
+            const auto other = graph.add(nn::Map {}, { input });
+            const auto changed = graph.add(changes_its_input(), { value, twice ? value : other });
+            graph.output(graph.add(nn::Add {}, { changed, read_later ? value : input }));
+            const auto plan = graph.plan(in);
+            EXPECT_TRUE(plan) << plan.error();
+            return std::pair { plan->steps[2].copies_input, plan->places[changed.index].offset == plan->places[value.index].offset };
+        };
+        EXPECT_EQ(plan_with(false, false), (std::pair { false, true }));
+        EXPECT_EQ(plan_with(true, false), (std::pair { true, false })) << "a later step reads the input";
+        EXPECT_EQ(plan_with(false, true), (std::pair { true, false })) << "the step reads it a second time";
+
+        auto shorter = changes_its_input();
+        shorter.shape = [](std::span<const TensorSpec>) -> std::expected<TensorSpec, std::string> { return floats({ 5 }); };
+        expect_refusal(plan_one(shorter, in), "Custom");
+        expect_refusal(plan_one(shorter, {}), "Custom");
     }
 
     TEST(InferenceGraphTest, AStreamCutsWhatGrowsToTheResultsAskedForAndLeavesTheRest)

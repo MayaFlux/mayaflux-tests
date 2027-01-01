@@ -987,6 +987,57 @@ namespace {
         EXPECT_EQ(context.read(out), (std::vector<float> { 106, 108, 110, 112, 114 }));
     }
 
+    TYPED_TEST(InferenceExecutionContextTest, AStepInPlaceKeepsWhatItLeavesAloneAndChangesNothingAnotherReads)
+    {
+        constexpr uint32_t count = 200;
+        const InferenceGraph::Custom replaces_three {
+            .shape = [](std::span<const TensorSpec> inputs) -> std::expected<TensorSpec, std::string> { return inputs[0]; },
+            .stages = [](const InferenceGraph::CustomCall& call) {
+                EXPECT_EQ(call.input_addresses[0], call.result_address);
+                return std::vector { nn::map_stage(call.input_addresses[1], call.result_address + 7 * sizeof(float), 1, 3, 3, 3) };
+            },
+            .in_place = true,
+        };
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ count }));
+        const auto doubled = graph.add(nn::Map { .scale = 2.0F }, { in });
+        const auto alone = graph.add(replaces_three, { doubled, in });
+        const auto read_later = graph.add(nn::Map { .scale = 3.0F }, { in });
+        const auto beside = graph.add(replaces_three, { read_later, in });
+        const auto of_input = graph.add(replaces_three, { in, in });
+        const auto kept = graph.add(nn::Map { .scale = 5.0F }, { in });
+        const auto of_kept = graph.add(replaces_three, { kept, kept });
+        for (const auto value : { of_input, kept, of_kept }) {
+            graph.output(value);
+        }
+        std::vector<InferenceGraph::Value> passed_on;
+        for (const auto value : { alone, beside, read_later }) {
+            passed_on.push_back(graph.add(nn::Map { .shift = 1.0F }, { value }));
+            graph.output(passed_on.back());
+        }
+        InferenceExecutionContext context(graph, TensorSet {});
+        const auto values = noise(count, 4);
+        context.set(in, { count }, values);
+
+        const auto expect = [&](InferenceGraph::Value value, float scale, float put, float shift) {
+            const auto got = context.read(value);
+            ASSERT_EQ(got.size(), count);
+            for (size_t i = 0; i < count; ++i) {
+                const float want = i >= 7 && i < 10 && put != 0.0F ? values[i - 7] * put : values[i] * scale;
+                ASSERT_FLOAT_EQ(got[i], want + shift) << i;
+            }
+        };
+        for (size_t run = 0; run < 2; ++run) {
+            context.record();
+            ASSERT_NO_FATAL_FAILURE(expect(of_input, 1.0F, 1.0F, 0.0F));
+            ASSERT_NO_FATAL_FAILURE(expect(kept, 5.0F, 0.0F, 0.0F));
+            ASSERT_NO_FATAL_FAILURE(expect(of_kept, 5.0F, 5.0F, 0.0F));
+            ASSERT_NO_FATAL_FAILURE(expect(passed_on[0], 2.0F, 1.0F, 1.0F));
+            ASSERT_NO_FATAL_FAILURE(expect(passed_on[1], 3.0F, 1.0F, 1.0F));
+            ASSERT_NO_FATAL_FAILURE(expect(passed_on[2], 3.0F, 0.0F, 1.0F));
+        }
+    }
+
     TYPED_TEST(InferenceExecutionContextTest, OneGraphFeedsAnotherOnTheDeviceInOneSubmission)
     {
         InferenceGraph graph;
