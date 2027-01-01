@@ -972,6 +972,11 @@ namespace {
         expect_shape(plan_one(nn::Gather { .axis = 1 }, { floats({ 3, 7, 2 }), floats({ 1, 9, 1 }) }), { 3, 9, 2 });
         expect_shape(plan_one(nn::Gather { .axis = 0 }, { floats({ 7, 1 }), floats({ 2, 5 }) }), { 2, 5 });
         expect_refusal(plan_one(nn::Gather { .axis = 1 }, { floats({ 3, 7, 2 }), floats({ 4, 9, 1 }) }), "Gather");
+        expect_shape(plan_one(nn::Scatter { .axis = 1 }, { floats({ 3, 7, 2 }), floats({ 1, 9, 1 }), floats({ 3, 9, 2 }) }), { 3, 7, 2 });
+        expect_refusal(plan_one(nn::Scatter { .axis = 1 }, { floats({ 3, 7, 2 }), floats({ 1, 8, 1 }), floats({ 3, 9, 2 }) }), "Scatter");
+        expect_refusal(plan_one(nn::Scatter { .axis = 1 }, { floats({ 3, 7, 2 }), floats({ 1, 9, 1 }), floats({ 1, 9, 2 }) }), "Scatter");
+        expect_refusal(plan_one(nn::Scatter { .axis = 2 }, { floats({ 3, 7, 2 }), floats({ 3, 1, 4 }), floats({ 3, 7, 4 }) }), "Scatter");
+        expect_refusal(plan_one(nn::Scatter { .axis = 1, .op = Portal::Graphics::KernelOp::Scale }, { floats({ 3, 7, 2 }), floats({ 1, 9, 1 }), floats({ 3, 9, 2 }) }), "Scatter");
         expect_refusal(plan_one(nn::Gather { .axis = 0 }, { floats({ 3, 7 }), floats({ 9 }) }), "Gather");
         expect_shape(plan_one(nn::Pool { .width = { .kernel = 2, .stride = 2 }, .rounds_up = true }, { floats({ 4, 1, 1, 9 }) }), { 4, 1, 1, 5 });
         expect_shape(plan_one(nn::Pool { .width = { .kernel = 1, .stride = 4 }, .rounds_up = true }, { floats({ 4, 1, 1, 8 }) }), { 4, 1, 1, 2 });

@@ -110,7 +110,7 @@ namespace {
                  "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked", "by_hand", "made_masks", "products", "tokens", "language", "views",
                  "last_state", "recurrent", "separate", "up_planes", "spreads", "listen", "spectra", "masks_spectrum",
                  "ends", "sizes", "letters", "trims", "axes", "places", "picks", "finds", "running", "turns", "plain_cells", "volumes",
-                 "taken", "sorts", "planes_of_bins", "names", "roomier", "projected", "cubic", "projects", "lengths", "apart", "both_halves", "sampled", "stretches", "upward" }) {
+                 "taken", "sorts", "planes_of_bins", "names", "roomier", "projected", "cubic", "projects", "lengths", "apart", "both_halves", "sampled", "stretches", "upward", "writes", "writes_apart", "some_of", "crowd", "clones" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -121,7 +121,7 @@ namespace {
 
     MAYAFLUX_EXPORTED_GPU_TEST(ALengthTheFileLeavesFreeMayBeAnother)
     {
-        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes", "taken", "sorts", "names", "stretches", "upward" }) {
+        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes", "taken", "sorts", "names", "stretches", "upward", "writes", "some_of", "crowd" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -173,6 +173,39 @@ namespace {
                     want.insert(want.end(), start, start + static_cast<std::ptrdiff_t>(taken * shape[2]));
                 }
                 EXPECT_EQ(cut.read(part), want) << from << " and " << taken;
+            }
+        }
+    }
+
+    MAYAFLUX_EXPORTED_GPU_TEST(ResultsOfWhichThereAreAsManyAsTheValuesSayComeWithTheirCount)
+    {
+        const auto model = read_exported_model(exported_path("how_many"));
+        ASSERT_TRUE(model) << model.error();
+        InferenceExecutionContext context(*model);
+        const auto& outputs = model->graph.outputs();
+        ASSERT_EQ(outputs.size(), 4U) << "the places, what is there, and how many of each";
+        for (const size_t rows : { size_t { 4 }, size_t { 61 }, size_t { 1 } }) {
+            for (const float shift : { 0.0F, 9.0F, -9.0F }) {
+                SCOPED_TRACE(std::format("{} rows, shifted {}", rows, shift));
+                std::vector<float> in(rows * 6);
+                std::vector<float> places;
+                std::vector<float> values;
+                for (size_t i = 0; i < in.size(); ++i) {
+                    in[i] = static_cast<float>((i * 37) % 23) / 11.0F - 1.0F + shift;
+                    if (in[i] > 0.5F) {
+                        places.insert(places.end(), { static_cast<float>(i / 6), static_cast<float>(i % 6) });
+                        values.push_back(in[i] * 2.0F);
+                    }
+                }
+                const auto count = static_cast<float>(values.size());
+                places.resize(2 * in.size(), 0.0F);
+                values.resize(in.size(), 0.0F);
+                context.set(model->graph.inputs().front(), { rows, 6 }, in);
+                context.record();
+                EXPECT_EQ(context.read(outputs[0]), places);
+                EXPECT_EQ(context.read(outputs[1]), values);
+                EXPECT_EQ(context.read(outputs[2]), std::vector { count });
+                EXPECT_EQ(context.read(outputs[3]), std::vector { count });
             }
         }
     }
@@ -333,6 +366,10 @@ namespace {
         expect_refused(exported_path("writes_over_view"), "views of");
         expect_refused(exported_path("writes_over_zeros"), "views of");
         expect_refused(exported_path("stretches_by_half"), "not by a whole factor");
+        expect_refused(exported_path("how_many_more"), "depends on the values");
+        const auto crowd = read_exported_model(exported_path("crowd"), InferenceGraph::StateUse::Carried);
+        ASSERT_FALSE(crowd);
+        EXPECT_NE(crowd.error().find("no state can be carried"), std::string::npos) << crowd.error();
     }
 
     TEST(ExportedModelTest, AnInputThatWouldBeRoundedIsRefused)

@@ -1009,3 +1009,99 @@ class Upward(nn.Module):
 
 
 write('upward', Upward(), 0.5 * torch.randn(1, 4, 9), 2, 0.5 * torch.randn(1, 4, 31))
+
+
+class Writes(nn.Module):
+    """Every way to write by place, with places that meet and places that are left out."""
+
+    def forward(self, x):
+        places = x.argsort(1) // 2
+        rows = torch.tensor([2, 0, 2])
+        out = [torch.zeros_like(x).scatter(1, x.argsort(1), x), torch.ones_like(x).scatter(1, places, x), x.scatter(1, x.argmax(1, keepdim=True), 9.0)]
+        out += [torch.zeros_like(x).scatter_add(1, places, x), x.scatter(1, places[:, :3], x[:, 2:5], reduce='multiply')]
+        for how in ('sum', 'prod', 'mean', 'amax', 'amin'):
+            for include in (True, False):
+                out.append(x.scatter_reduce(1, places[:, :5], x[:, 1:6], reduce=how, include_self=include))
+        out += [x.index_add(1, rows, x[:, :3], alpha=0.5), x.index_copy(1, rows, x[:, 3:6]), x.index_fill(1, rows, 3.0), x.index_add(0, torch.tensor([1, 1]), x[:2])]
+        y = x.clone()
+        y[:, rows] = x[:, 4:7]
+        y[x > 0.5] = -1.0
+        y[torch.tensor([-1, 1, -1]), rows] = 4.0
+        out.append(y)
+        cube = x.unflatten(1, (2, 2, 2)).clone()
+        cube[:, torch.tensor([0, 1, 1]), torch.tensor([1, 0, 0])] = x[:, :6].unflatten(1, (3, 2))
+        out += [cube.flatten(1), x.index_put((torch.tensor([1, 0, 1]),), x[:1] * 0.5, accumulate=True)]
+        out.append(F.one_hot(x.argmax(1), 8).to(x.dtype))
+        return torch.cat(out, 1)
+
+
+class WritesApart(nn.Module):
+    def forward(self, x):
+        rows, last = torch.tensor([0, 2, 0]), torch.tensor([1, 3, 1])
+        y = x.clone()
+        y[rows, :, last] = x[1, :, :3].transpose(0, 1) * 2.0
+        whole = x.index_put((rows, last - 1), x[0, 0, :2], accumulate=True) if x.shape[1] == x.shape[0] else x
+        return y + whole + x.index_put((rows, last * 0), x[0, :, :1].transpose(0, 1).expand(3, 2)[:, :1] * 3.0, accumulate=True) + x.scatter(2, torch.tensor([[[3], [0]]]), 5.0)
+
+
+class SomeOf(nn.Module):
+    """What there is as many of as the values say, and what is made of it."""
+
+    def __init__(self):
+        super().__init__()
+        self.dense = nn.Linear(6, 3)
+
+    def forward(self, x):
+        above = x > 0.3
+        some = x[above]
+        rows = x[x[:, 0] > 0.0]
+        at = torch.nonzero(above)
+        i, j = torch.where(x < -0.2)
+        changed = x.clone()
+        changed[above] = torch.tanh(some) * 2.0 - 1.0
+        kept = rows.softmax(1)
+        out = [some.sum(), some.mean(), some.amax(), some.amin(), torch.masked_select(x, x[:1] > 0.0).mean(), x[i, j].sum(), (j + 1).to(x.dtype).mean(), x.index_select(0, at[:, 0]).sum()]
+        return torch.cat([torch.stack(out), self.dense(torch.relu(rows)).sum(0), kept.mean(0), rows.amax(0), rows.mean().unsqueeze(0), changed.flatten()])
+
+
+class Crowd(nn.Module):
+    """Recurrent layers over as many sequences as there are."""
+
+    def __init__(self):
+        super().__init__()
+        self.lstm = nn.LSTM(4, 5, num_layers=2, bidirectional=True, batch_first=True)
+        self.gru = nn.GRU(10, 3, batch_first=True)
+
+    def forward(self, x):
+        y, (h, c) = self.lstm(x)
+        z, last = self.gru(y)
+        return torch.cat([z.flatten(1), last.transpose(0, 1).flatten(1), h.transpose(0, 1).flatten(1), c.transpose(0, 1).flatten(1)], 1)
+
+
+class HowMany(nn.Module):
+    def forward(self, x):
+        return torch.nonzero(x > 0.5), x[x > 0.5] * 2.0
+
+
+class HowManyMore(nn.Module):
+    def forward(self, x):
+        return x[x > 0.5].sort()[0]
+
+
+write('writes', Writes(), torch.randn(3, 8), 0, torch.randn(7, 8))
+write('writes_apart', WritesApart(), torch.randn(3, 2, 4))
+write('some_of', SomeOf(), torch.randn(4, 6), 0, torch.randn(130, 6))
+write('crowd', Crowd(), torch.randn(3, 6, 4), 0, torch.randn(8, 6, 4))
+write('how_many', HowMany(), torch.randn(4, 6), 0, runs=False)
+write('how_many_more', HowManyMore(), torch.randn(4, 6), runs=False)
+
+
+class Clones(nn.Module):
+    def forward(self, x):
+        y = (2.0 * x).clone()
+        z = y.clone()
+        z.sigmoid_()
+        return torch.cat([x, y, z, y.unflatten(1, (2, 3)).clone().tanh_().flatten(1), y], 1)
+
+
+write('clones', Clones(), torch.randn(2, 6))

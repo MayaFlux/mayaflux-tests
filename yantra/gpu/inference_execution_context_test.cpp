@@ -1269,6 +1269,98 @@ namespace {
         }
     }
 
+    TYPED_TEST(InferenceExecutionContextTest, AScatterWritesEachElementAtItsPlaceAndNowhereElse)
+    {
+        using Portal::Graphics::KernelOp;
+        const std::array<std::optional<KernelOp>, 5> ops { std::nullopt, KernelOp::Sum, KernelOp::Multiply, KernelOp::Max, KernelOp::Min };
+        uint32_t seed = 0;
+        for (const auto& shape : { Shape { 3, 5, 4 }, Shape { 1, 300, 1 }, Shape { 40, 2, 30 } }) {
+            for (const auto& op : ops) {
+                for (const auto& each : { Shape { 1, 1 }, Shape { shape[0], 1 }, Shape { 1, shape[2] }, Shape { shape[0], shape[2] } }) {
+                    SCOPED_TRACE(std::format("{} by {} by {}, op {}, places for {} by {}", shape[0], shape[1], shape[2], op ? static_cast<int>(*op) : -1, each[0], each[1]));
+                    constexpr uint64_t count = 9;
+                    const Shape places { each[0], count, each[1] };
+                    const Shape source { shape[0], count, shape[2] };
+                    const auto whole = [&](const Shape& of, float most) {
+                        auto values = noise(count_of(of), ++seed, most);
+                        std::ranges::for_each(values, [](float& value) { value = std::trunc(value); });
+                        return values;
+                    };
+                    const auto before = whole(shape, 5.0F);
+                    const auto values = whole(source, op == KernelOp::Multiply ? 2.5F : 50.0F);
+                    auto picks = whole(places, static_cast<float>(shape[1]) + 1.5F);
+                    picks[seed % picks.size()] = std::numeric_limits<float>::quiet_NaN();
+                    picks[(seed + 1) % picks.size()] = -std::numeric_limits<float>::infinity();
+
+                    auto want = before;
+                    for (uint64_t k = 0; k < count; ++k) {
+                        for (uint64_t o = 0; o < shape[0]; ++o) {
+                            for (uint64_t i = 0; i < shape[2]; ++i) {
+                                const float pick = picks[((each[0] == 1 ? 0 : o) * count + k) * each[1] + (each[1] == 1 ? 0 : i)];
+                                const float place = pick < 0.0F ? pick + static_cast<float>(shape[1]) : pick;
+                                if (!(place >= 0.0F && place < static_cast<float>(shape[1]))) {
+                                    continue;
+                                }
+                                float& to = want[(o * shape[1] + static_cast<uint64_t>(place)) * shape[2] + i];
+                                const float from = values[(o * count + k) * shape[2] + i];
+                                to = !op ? from : (*op == KernelOp::Sum ? to + from : (*op == KernelOp::Multiply ? to * from : (*op == KernelOp::Max ? std::max(to, from) : std::min(to, from))));
+                            }
+                        }
+                    }
+
+                    InferenceGraph graph;
+                    const auto onto = graph.input(TensorSpec::contiguous(TensorDType::of<float>(), shape));
+                    const auto at = graph.input(TensorSpec::contiguous(TensorDType::of<float>(), places));
+                    const auto given = graph.input(TensorSpec::contiguous(TensorDType::of<float>(), source));
+                    const auto first = graph.add(nn::Map {}, { onto });
+                    const auto written = graph.add(nn::Scatter { .axis = 1, .op = op }, { first, at, given });
+                    graph.output(written);
+                    graph.output(graph.add(nn::Map {}, { first }));
+                    InferenceExecutionContext context(graph, {});
+                    context.set(onto, shape, before);
+                    context.set(at, places, picks);
+                    context.set(given, source, values);
+                    context.record();
+                    EXPECT_EQ(context.read(graph.outputs()[0]), want);
+                    EXPECT_EQ(context.read(graph.outputs()[1]), before) << "what it writes over is read by another step";
+                }
+            }
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AStateThatFollowsItsInputStartsFromZeroForAnyNumberOfSequences)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(TensorSpec::contiguous(TensorDType::of<float>(), { 0, 5, 4 }));
+        std::vector<InferenceGraph::Weight> cell;
+        uint32_t seed = 70;
+        for (const Shape& shape : std::initializer_list<Shape> { { 12, 4 }, { 12, 4 }, { 12 }, { 12 } }) {
+            cell.push_back(graph.weight(*TensorData::from_values<float>(noise(count_of(shape), ++seed, 0.7F), shape)));
+        }
+        const auto state = graph.state({ 0, 1, 4 }, InferenceGraph::StateUse::Fresh);
+        graph.output(graph.add(nn::Gru { .hidden = 4 }, { in }, cell, { state }));
+        graph.output(graph.add(nn::Recall {}, {}, {}, { state }));
+        EXPECT_THROW(std::ignore = graph.state({ 0, 1, 4 }), std::invalid_argument);
+
+        InferenceExecutionContext context(graph, {});
+        const auto all = noise(40 * 20, 90);
+        std::vector<std::vector<float>> alone;
+        for (const uint64_t sequences : { uint64_t { 40 }, uint64_t { 1 }, uint64_t { 7 }, uint64_t { 40 } }) {
+            const auto some = std::span(all).first(sequences * 20);
+            context.set(in, { sequences, 5, 4 }, some);
+            context.record();
+            const auto steps = context.read(graph.outputs()[0]);
+            const auto last = context.read(graph.outputs()[1]);
+            ASSERT_EQ(steps.size(), sequences * 20);
+            ASSERT_EQ(last.size(), sequences * 4);
+            if (alone.empty()) {
+                alone = { steps, last };
+            }
+            EXPECT_TRUE(std::ranges::equal(steps, std::span(alone[0]).first(steps.size())));
+            EXPECT_TRUE(std::ranges::equal(last, std::span(alone[1]).first(last.size())));
+        }
+    }
+
     TYPED_TEST(InferenceExecutionContextTest, WhereTheLargestSoFarLiesIsTheLastOfEqualOnes)
     {
         using Portal::Graphics::KernelOp;
