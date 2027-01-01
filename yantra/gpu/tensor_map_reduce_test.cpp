@@ -164,6 +164,30 @@ namespace {
         }
     }
 
+    TYPED_TEST(MapReduceGpuTest, WavesAndTheErrorFunctionHoldToTheLastDigitsAndStayInBounds)
+    {
+        constexpr uint32_t count = 20000;
+        MapReduceBuffers buffers(count);
+        const auto check = [&](Activation function, float reach, double tolerance, double (*host)(double)) {
+            SCOPED_TRACE(std::format("{} to {}", static_cast<int>(function), reach));
+            auto values = map_reduce_values(count, 7, -reach, reach);
+            std::ranges::copy(std::vector<float> { 0.0F, -0.0F, 1.0F, -1.0F, 1.0e-20F, 1.5707964F, 3.1415927F, -3.1415927F, 6.2831855F }, values.begin());
+            buffers.load(MapReduceBuffers::source, values);
+            buffers.context.record_stages({ map_stage(buffers.at(MapReduceBuffers::source), buffers.at(MapReduceBuffers::destination), 1, count, count, count, function) });
+            const auto got = buffers.read(MapReduceBuffers::destination);
+            for (size_t i = 0; i < count; ++i) {
+                ASSERT_NEAR(got[i], host(values[i]), tolerance) << values[i];
+            }
+        };
+        for (const auto& [reach, tolerance] : { std::pair { 4.0F, 1.5e-7 }, std::pair { 10000.0F, 1.5e-7 }, std::pair { 100000.0F, 1.2e-6 }, std::pair { 1.0e30F, 2.0 + 1.0e-6 } }) {
+            ASSERT_NO_FATAL_FAILURE(check(Activation::Sin, reach, tolerance, [](double x) { return std::sin(x); }));
+            ASSERT_NO_FATAL_FAILURE(check(Activation::Cos, reach, tolerance, [](double x) { return std::cos(x); }));
+        }
+        for (const float reach : { 1.0F, 5.0F, 1.0e20F }) {
+            ASSERT_NO_FATAL_FAILURE(check(Activation::Erf, reach, 2.5e-7, [](double x) { return std::erf(x); }));
+        }
+    }
+
     TYPED_TEST(MapReduceGpuTest, AFractionalPowerOfANegativeNumberIsNotANumber)
     {
         MapReduceBuffers buffers(4);

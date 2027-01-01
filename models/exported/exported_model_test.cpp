@@ -109,7 +109,7 @@ namespace {
         for (const std::string name : { "detector", "holds_length", "encoder", "vit", "residual", "sequence", "shared", "planes",
                  "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked", "by_hand", "made_masks", "products", "tokens", "language", "views",
                  "last_state", "recurrent", "separate", "up_planes", "spreads", "listen", "spectra", "masks_spectrum",
-                 "ends", "sizes", "letters", "trims", "axes", "places", "picks" }) {
+                 "ends", "sizes", "letters", "trims", "axes", "places", "picks", "finds", "running", "turns", "plain_cells", "volumes" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -120,7 +120,7 @@ namespace {
 
     MAYAFLUX_EXPORTED_GPU_TEST(ALengthTheFileLeavesFreeMayBeAnother)
     {
-        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks" }) {
+        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -301,9 +301,9 @@ namespace {
     {
         const auto model = read_exported_model(exported_path("unknown"));
         ASSERT_FALSE(model);
-        EXPECT_NE(model.error().find("sin.default"), std::string::npos) << model.error();
-        EXPECT_NE(model.error().find("erf.default"), std::string::npos) << model.error();
-        EXPECT_NE(model.error().find("return torch.sin(x) + torch.erf(x + 1.0)"), std::string::npos) << model.error();
+        EXPECT_NE(model.error().find("sinh.default"), std::string::npos) << model.error();
+        EXPECT_NE(model.error().find("atan.default"), std::string::npos) << model.error();
+        EXPECT_NE(model.error().find("return torch.sinh(x) + torch.atan(x + 1.0)"), std::string::npos) << model.error();
         EXPECT_NE(model.error().find("2 of the model's 4 steps"), std::string::npos) << model.error();
     }
 

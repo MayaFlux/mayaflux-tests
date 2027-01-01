@@ -1579,6 +1579,9 @@ namespace {
     TEST(AsmGeneratorTest, StridedKernelsAreEmittedOnlyInTheirOwnShapeAndWithAnOperationTheyHave)
     {
         EXPECT_FALSE(emit_spirv_asm(strided_asm_spec(KernelTemplate::StridedMap, KernelOp::Gelu, 1, 4, 4)).empty());
+        for (const auto op : { KernelOp::Sin, KernelOp::Cos, KernelOp::Erf }) {
+            EXPECT_FALSE(emit_spirv_asm(strided_asm_spec(KernelTemplate::StridedMap, op, 1, 4, 4)).empty());
+        }
         EXPECT_FALSE(emit_spirv_asm(strided_asm_spec(KernelTemplate::StridedPair, KernelOp::Fill, 2, 13, 1)).empty());
         EXPECT_FALSE(emit_spirv_asm(strided_asm_spec(KernelTemplate::Elementwise, KernelOp::Add, 2, 1, 0)).empty());
 

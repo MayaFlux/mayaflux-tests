@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 #include "../../support/test_metadata.hpp"
 
+#include <complex>
 #include <random>
 
 #include "../../support/concurrent_support.hpp"
@@ -1036,6 +1037,148 @@ namespace {
             ASSERT_NO_FATAL_FAILURE(expect(passed_on[1], 3.0F, 1.0F, 1.0F));
             ASSERT_NO_FATAL_FAILURE(expect(passed_on[2], 3.0F, 0.0F, 1.0F));
         }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, RunningStepsTogetherGivesTheBitsOfRunningThemOneByOne)
+    {
+        const InferenceGraph::Custom doubles_a_corner {
+            .shape = [](std::span<const TensorSpec> inputs) -> std::expected<TensorSpec, std::string> { return inputs[0]; },
+            .stages = [](const InferenceGraph::CustomCall& call) {
+                return std::vector { nn::map_stage(call.input_addresses[1], call.result_address, 1, 5, 5, 5, nn::Activation::None, 2.0F) };
+            },
+            .in_place = true,
+        };
+        constexpr uint32_t width = 12;
+        for (uint32_t seed = 0; seed < 60; ++seed) {
+            SCOPED_TRACE(seed);
+            std::mt19937 engine(seed);
+            const auto pick = [&](size_t below) { return std::uniform_int_distribution<size_t>(0, below - 1)(engine); };
+            InferenceGraph graph;
+            Checkpoint weights;
+            const auto input = graph.input(floats({ 5, width, 9 }));
+            const auto state = graph.state({ 5, 1, 9 });
+            std::vector<InferenceGraph::Value> made { input };
+            for (size_t i = 0; i < 40; ++i) {
+                const auto value = made[pick(made.size())];
+                const auto other = made[pick(made.size())];
+                switch (pick(9)) {
+                case 0:
+                    made.push_back(graph.add(nn::Linear { .in = width, .out = width }, { value }, { weights.add(graph, { width, width }, 0.2F) }));
+                    break;
+                case 1:
+                    made.push_back(graph.add(nn::AttentionMix {}, { graph.add(nn::Softmax { .axis = 3 }, { graph.add(nn::AttentionScores { .heads = 3 }, { value, other }) }), value }));
+                    break;
+                case 2:
+                    made.push_back(graph.add(nn::Normalize { .axis = static_cast<uint32_t>(pick(3)), .affine = nn::NormAffine::None }, { value }));
+                    break;
+                case 3:
+                    made.push_back(graph.add(nn::Softmax { .axis = static_cast<uint32_t>(pick(3)) }, { value }));
+                    break;
+                case 4: {
+                    const auto apart = graph.add(nn::Concat { .axis = 1 }, { graph.add(nn::Slice { .axis = 1, .first = 4 }, { value }), graph.add(nn::Slice { .axis = 1, .count = 4 }, { other }) });
+                    made.push_back(graph.add(nn::Reshape { { 5, width, 9 } }, { apart }));
+                    break;
+                }
+                case 5:
+                    made.push_back(graph.add(doubles_a_corner, { value, other }));
+                    break;
+                case 6:
+                    made.push_back(graph.add(nn::Rnn { .hidden = 9 }, { value }, { weights.add(graph, { 9, 9 }, 0.2F), weights.add(graph, { 9, 9 }, 0.2F) }, { state }));
+                    break;
+                case 7:
+                    made.push_back(graph.add(nn::Map { .function = nn::Activation::Sin, .scale = 0.7F }, { value }));
+                    break;
+                default:
+                    made.push_back(graph.add(nn::Add {}, { value, other }));
+                    break;
+                }
+            }
+            for (size_t i = 0; i < 4; ++i) {
+                graph.output(graph.add(nn::Map { .scale = 0.5F }, { made[made.size() - 1 - i] }));
+            }
+
+            std::vector<std::vector<float>> wanted;
+            for (const float most : { 0.0F, 1.0F, 1.5F, 100.0F }) {
+                graph.memory_for_concurrency(most);
+                InferenceExecutionContext context(graph, weights.set);
+                std::vector<std::vector<float>> got;
+                for (uint32_t run = 0; run < 2; ++run) {
+                    context.set(input, { 5, width, 9 }, noise(size_t { 5 } * width * 9, seed + run));
+                    context.record();
+                    for (const auto value : graph.outputs()) {
+                        got.push_back(context.read(value));
+                    }
+                }
+                if (most == 0.0F) {
+                    wanted = got;
+                    continue;
+                }
+                for (size_t i = 0; i < got.size(); ++i) {
+                    ASSERT_TRUE(std::ranges::equal(got[i], wanted[i], {}, [](float v) { return std::bit_cast<uint32_t>(v); }, [](float v) { return std::bit_cast<uint32_t>(v); }))
+                        << "output " << i << " with " << most << " times the memory";
+                }
+            }
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AScanGivesWhatEveryElementAndThoseBeforeItComeTo)
+    {
+        using Portal::Graphics::KernelOp;
+        for (const Shape& shape : { Shape { 7 }, Shape { 256 }, Shape { 257 }, Shape { 3, 1000, 4 }, Shape { 300, 513 }, Shape { 70000 }, Shape { 600, 2 } }) {
+            for (uint32_t axis = 0; axis < shape.size(); ++axis) {
+                const auto values = noise(count_of(shape), 3, 1.05F);
+                const size_t extent = shape[axis];
+                size_t inner = 1;
+                for (size_t i = axis + 1; i < shape.size(); ++i) {
+                    inner *= shape[i];
+                }
+                for (const auto op : { KernelOp::Sum, KernelOp::Multiply, KernelOp::Max, KernelOp::Min }) {
+                    SCOPED_TRACE(std::format("{} axes, along {} of {}, {}", shape.size(), axis, extent, static_cast<int>(op)));
+                    std::vector<double> want(values.begin(), values.end());
+                    for (size_t i = 0; i < want.size(); ++i) {
+                        if (i / inner % extent != 0) {
+                            const double before = want[i - inner];
+                            want[i] = op == KernelOp::Sum ? before + want[i] : op == KernelOp::Multiply ? before * want[i] : op == KernelOp::Max ? std::max(before, want[i]) : std::min(before, want[i]);
+                        }
+                    }
+                    ASSERT_NO_FATAL_FAILURE(expect_near(run_one(nn::Scan { .axis = axis, .op = op }, { { shape, values } }), want, op == KernelOp::Sum ? 5.0e-5 : 2.0e-6));
+                }
+            }
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, ATransformOfAnyLengthAgreesWithTheSumsItStandsForAndComesBack)
+    {
+        for (const auto& [outer, points, inner] : std::vector<std::array<uint32_t, 3>> { { 2, 1, 3 }, { 1, 2, 1 }, { 3, 3, 2 }, { 1, 5, 1 }, { 2, 16, 2 }, { 1, 400, 2 }, { 2, 512, 1 }, { 1, 513, 2 },
+                 { 1, 2000, 1 }, { 1, 2048, 1 }, { 2, 4096, 1 }, { 2, 3001, 2 } }) {
+            SCOPED_TRACE(std::format("{} x {} x {}", outer, points, inner));
+            const Shape shape { outer, points, inner };
+            const auto values = noise(count_of(shape), points);
+            const uint32_t bins = points / 2 + 1;
+            std::vector<double> want(size_t { 2 } * outer * bins * inner);
+            for (size_t o = 0; o < outer; ++o) {
+                for (size_t i = 0; i < inner; ++i) {
+                    for (size_t k = 0; k < bins; ++k) {
+                        std::complex<double> sum {};
+                        for (size_t t = 0; t < points; ++t) {
+                            sum += static_cast<double>(values[(o * points + t) * inner + i]) * std::polar(1.0, -2.0 * std::numbers::pi * static_cast<double>(k * t % points) / points);
+                        }
+                        want[2 * ((o * bins + k) * inner + i)] = sum.real();
+                        want[2 * ((o * bins + k) * inner + i) + 1] = sum.imag();
+                    }
+                }
+            }
+            const auto spectrum = run_one(nn::Fourier { .axis = 1 }, { { shape, values } });
+            ASSERT_NO_FATAL_FAILURE(expect_near(spectrum, want, 1.5e-6 * std::sqrt(points) + 2.0e-7));
+            const auto back = run_one(nn::Fourier { .axis = 1, .points = points, .inverse = true }, { { { outer, bins, inner, 2 }, spectrum } });
+            ASSERT_NO_FATAL_FAILURE(expect_near(back, std::vector<double>(values.begin(), values.end()), 1.5e-6));
+        }
+
+        const auto values = noise(10, 5);
+        auto longer = values;
+        longer.resize(16, 0.0F);
+        EXPECT_EQ(run_one(nn::Fourier { .axis = 0, .points = 16 }, { { { 10 }, values } }), run_one(nn::Fourier { .axis = 0 }, { { { 16 }, longer } }));
+        EXPECT_EQ(run_one(nn::Fourier { .axis = 0, .points = 7 }, { { { 10 }, values } }), run_one(nn::Fourier { .axis = 0 }, { { { 7 }, { values.begin(), values.begin() + 7 } } }));
     }
 
     TYPED_TEST(InferenceExecutionContextTest, OneGraphFeedsAnotherOnTheDeviceInOneSubmission)

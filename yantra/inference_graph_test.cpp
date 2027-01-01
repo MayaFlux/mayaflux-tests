@@ -5,6 +5,7 @@
 #include "../support/test_metadata.hpp"
 
 #include <random>
+#include <set>
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
 
@@ -652,59 +653,88 @@ namespace {
     void expect_no_value_is_lost(const InferenceGraph& graph, const InferencePlan& plan, uint32_t seed)
     {
         constexpr uint32_t nobody = std::numeric_limits<uint32_t>::max();
+        using Range = std::pair<size_t, size_t>;
         std::vector<uint32_t> tags(plan.scratch, nobody);
-        const auto count_of = [&](uint32_t value) { return *plan.values[value].element_count(); };
         const auto range_of = [&](uint32_t value) {
-            return std::pair { plan.places[value].offset, plan.places[value].offset + count_of(value) };
+            return Range { plan.places[value].offset, plan.places[value].offset + *plan.values[value].element_count() };
         };
-        const auto overlap = [](std::pair<size_t, size_t> a, std::pair<size_t, size_t> b) { return a.first < b.second && b.first < a.second; };
+        const auto overlap = [](Range a, Range b) { return a.first < b.second && b.first < a.second; };
+        const auto& steps = graph.steps();
 
-        for (size_t i = 0; i < graph.steps().size(); ++i) {
-            const auto& step = graph.steps()[i];
-            const uint32_t result = step.result.index;
-            const bool in_scratch = plan.places[result].home == Home::Scratch;
-            const bool view = std::holds_alternative<nn::Reshape>(step.layer);
-            const bool may_overwrite = std::holds_alternative<nn::Add>(step.layer) || std::holds_alternative<nn::Map>(step.layer) || std::holds_alternative<nn::Combine>(step.layer)
-                || std::holds_alternative<nn::Softmax>(step.layer) || std::holds_alternative<nn::Normalize>(step.layer);
-            const auto* custom = std::get_if<InferenceGraph::Custom>(&step.layer);
-            if (custom) {
-                ASSERT_TRUE(custom->in_place);
-                const bool first_is_changed = in_scratch && plan.places[step.from[0].index].home == Home::Scratch && range_of(step.from[0].index) == range_of(result);
-                ASSERT_NE(plan.steps[i].copies_input, first_is_changed) << "seed " << seed << " step " << i;
+        ASSERT_EQ(plan.order.size(), steps.size());
+        ASSERT_EQ(std::set<uint32_t>(plan.order.begin(), plan.order.end()).size(), steps.size());
+        std::set<uint32_t> made;
+        for (const auto input : graph.inputs()) {
+            made.insert(input.index);
+        }
+        for (size_t begin = 0, end = 0; begin < plan.order.size(); begin = end) {
+            const uint32_t group = plan.steps[plan.order[begin]].group;
+            while (end < plan.order.size() && plan.steps[plan.order[end]].group == group) {
+                ++end;
             }
+            ASSERT_TRUE(end == plan.order.size() || plan.steps[plan.order[end]].group > group);
+            const auto together = std::span(plan.order).subspan(begin, end - begin);
 
-            for (const auto from : step.from) {
-                if (plan.places[from.index].home != Home::Scratch) {
+            std::vector<std::pair<uint32_t, Range>> written;
+            for (const uint32_t i : together) {
+                const auto& step = steps[i];
+                const uint32_t result = step.result.index;
+                if (std::holds_alternative<nn::Reshape>(step.layer)) {
+                    made.insert(result);
                     continue;
                 }
-                const auto range = range_of(from.index);
-                ASSERT_LE(range.second, plan.scratch);
-                for (size_t at = range.first; at < range.second; ++at) {
-                    ASSERT_EQ(tags[at], plan.places[from.index].root) << "seed " << seed << " step " << i << " reads value " << from.index;
+                if (plan.places[result].home == Home::Scratch) {
+                    written.emplace_back(i, range_of(result));
+                    ASSERT_EQ(written.back().second.first % 4, 0U);
                 }
-                if (custom && in_scratch && overlap(range, range_of(result))) {
-                    ASSERT_EQ(from.index, step.from[0].index) << "seed " << seed << " step " << i;
-                    ASSERT_EQ(std::ranges::count_if(step.from, [&](auto value) { return plan.places[value.index].root == plan.places[from.index].root; }), 1);
-                } else if (in_scratch && !view && overlap(range, range_of(result))) {
-                    ASSERT_TRUE(may_overwrite && range == range_of(result)) << "seed " << seed << " step " << i;
+                if (const auto work = plan.steps[i].work) {
+                    const auto axis = std::get<nn::Normalize>(step.layer).axis;
+                    written.emplace_back(i, Range { *work, *work + 2 * *plan.values[result].element_count() / plan.values[result].shape[axis] });
                 }
             }
-            if (const auto work = plan.steps[i].work) {
-                ASSERT_TRUE(std::holds_alternative<nn::Normalize>(step.layer));
-                const auto axis = std::get<nn::Normalize>(step.layer).axis;
-                const std::pair range { *work, *work + 2 * count_of(result) / plan.values[result].shape[axis] };
-                ASSERT_LE(range.second, plan.scratch);
-                ASSERT_FALSE(in_scratch && overlap(range, range_of(result))) << "seed " << seed << " step " << i;
-                std::fill(tags.begin() + static_cast<long>(range.first), tags.begin() + static_cast<long>(range.second), nobody);
+            for (size_t a = 0; a < written.size(); ++a) {
+                ASSERT_LE(written[a].second.second, plan.scratch);
+                for (size_t b = 0; b < a; ++b) {
+                    ASSERT_FALSE(overlap(written[a].second, written[b].second)) << "seed " << seed << " steps " << written[a].first << " and " << written[b].first;
+                }
+            }
+            for (const uint32_t i : together) {
+                const auto& step = steps[i];
+                const uint32_t result = step.result.index;
+                if (std::holds_alternative<nn::Reshape>(step.layer)) {
+                    continue;
+                }
+                const auto* custom = std::get_if<InferenceGraph::Custom>(&step.layer);
+                const bool may_overwrite = std::holds_alternative<nn::Add>(step.layer) || std::holds_alternative<nn::Map>(step.layer) || std::holds_alternative<nn::Combine>(step.layer)
+                    || std::holds_alternative<nn::Softmax>(step.layer) || std::holds_alternative<nn::Normalize>(step.layer) || custom;
+                if (custom) {
+                    const bool takes_it = plan.places[result].home == Home::Scratch && plan.places[step.from[0].index].home == Home::Scratch && range_of(step.from[0].index) == range_of(result);
+                    ASSERT_NE(plan.steps[i].copies_input, takes_it) << "seed " << seed << " step " << i;
+                }
                 for (const auto from : step.from) {
-                    ASSERT_FALSE(plan.places[from.index].home == Home::Scratch && overlap(range, range_of(from.index))) << "seed " << seed << " step " << i;
+                    ASSERT_TRUE(made.contains(from.index)) << "seed " << seed << " step " << i << " reads value " << from.index << " of its own group or a later one";
+                    if (plan.places[from.index].home != Home::Scratch) {
+                        continue;
+                    }
+                    const auto range = range_of(from.index);
+                    for (size_t at = range.first; at < range.second; ++at) {
+                        ASSERT_EQ(tags[at], plan.places[from.index].root) << "seed " << seed << " step " << i << " reads value " << from.index;
+                    }
+                    for (const auto& [writer, over] : written) {
+                        if (overlap(range, over)) {
+                            ASSERT_TRUE(writer == i && may_overwrite && over == range) << "seed " << seed << ": step " << writer << " writes over what step " << i << " reads";
+                            ASSERT_TRUE(!custom || from.index == step.from[0].index) << "seed " << seed << " step " << i;
+                        }
+                    }
                 }
             }
-            if (in_scratch && !view) {
-                const auto range = range_of(result);
-                ASSERT_LE(range.second, plan.scratch);
-                ASSERT_EQ(range.first % 4, 0U);
-                std::fill(tags.begin() + static_cast<long>(range.first), tags.begin() + static_cast<long>(range.second), result);
+            for (const auto& [i, range] : written) {
+                const uint32_t result = steps[i].result.index;
+                const bool is_result = range == range_of(result);
+                std::fill(tags.begin() + static_cast<long>(range.first), tags.begin() + static_cast<long>(range.second), is_result ? result : nobody);
+            }
+            for (const uint32_t i : together) {
+                made.insert(steps[i].result.index);
             }
         }
     }
@@ -783,9 +813,18 @@ namespace {
             }
             graph.output(made.back().first);
 
-            const auto plan = graph.plan(in);
-            ASSERT_TRUE(plan) << "seed " << seed << ": " << plan.error();
-            ASSERT_NO_FATAL_FAILURE(expect_no_value_is_lost(graph, *plan, seed));
+            graph.memory_for_concurrency(0.0F);
+            const auto alone = graph.plan(in);
+            ASSERT_TRUE(alone) << "seed " << seed << ": " << alone.error();
+            ASSERT_NO_FATAL_FAILURE(expect_no_value_is_lost(graph, *alone, seed));
+            ASSERT_TRUE(std::ranges::is_sorted(alone->order));
+            for (const float most : { 1.0F, 1.5F, 1000.0F }) {
+                graph.memory_for_concurrency(most);
+                const auto plan = graph.plan(in);
+                ASSERT_TRUE(plan) << "seed " << seed << ": " << plan.error();
+                ASSERT_LE(static_cast<float>(plan->scratch), most * static_cast<float>(alone->scratch));
+                ASSERT_NO_FATAL_FAILURE(expect_no_value_is_lost(graph, *plan, seed));
+            }
         }
     }
 
@@ -799,6 +838,7 @@ namespace {
             const auto other = graph.add(nn::Map {}, { input });
             const auto changed = graph.add(changes_its_input(), { value, twice ? value : other });
             graph.output(graph.add(nn::Add {}, { changed, read_later ? value : input }));
+            graph.memory_for_concurrency(0.0F);
             const auto plan = graph.plan(in);
             EXPECT_TRUE(plan) << plan.error();
             return std::pair { plan->steps[2].copies_input, plan->places[changed.index].offset == plan->places[value.index].offset };
@@ -811,6 +851,62 @@ namespace {
         shorter.shape = [](std::span<const TensorSpec>) -> std::expected<TensorSpec, std::string> { return floats({ 5 }); };
         expect_refusal(plan_one(shorter, in), "Custom");
         expect_refusal(plan_one(shorter, {}), "Custom");
+    }
+
+    TEST(InferenceGraphTest, StepsThatNeedNothingOfEachOtherShareAGroupAndThoseOnOneStateDoNot)
+    {
+        InferenceGraph graph;
+        const auto input = graph.input(floats({ 4, 8 }));
+        std::vector<InferenceGraph::Value> branches;
+        for (size_t i = 0; i < 4; ++i) {
+            branches.push_back(graph.add(nn::Reduce { .axis = 1 }, { graph.add(nn::Softmax { .axis = 1 }, { graph.add(nn::Map {}, { input }) }) }));
+        }
+        graph.output(graph.add(nn::Concat { .axis = 0 }, branches));
+        graph.memory_for_concurrency(8.0F);
+        const auto wide = graph.plan(std::vector { floats({ 4, 8 }) });
+        ASSERT_TRUE(wide);
+        EXPECT_EQ(wide->steps[wide->order.back()].group, 3U) << "four branches of three steps and what joins them";
+        graph.memory_for_concurrency(0.0F);
+        const auto alone = graph.plan(std::vector { floats({ 4, 8 }) });
+        EXPECT_EQ(alone->steps[alone->order.back()].group, 12U);
+        EXPECT_LT(alone->scratch, wide->scratch);
+
+        InferenceGraph kept;
+        const auto state = kept.state({ 1, 3 });
+        std::vector<InferenceGraph::Weight> cell { kept.weight(nn::TensorRequirement { "a", { 3, 2 } }), kept.weight(nn::TensorRequirement { "b", { 3, 3 } }) };
+        const auto steps = kept.input(floats({ 5, 2 }));
+        kept.output(kept.add(nn::Rnn { .hidden = 3, .width = 2 }, { steps }, cell, { state }));
+        kept.output(kept.add(nn::Recall {}, {}, {}, { state }));
+        const auto plan = kept.plan(std::vector { floats({ 5, 2 }) });
+        ASSERT_TRUE(plan) << plan.error();
+        EXPECT_LT(plan->steps[0].group, plan->steps[1].group);
+    }
+
+    TEST(InferenceGraphTest, ScansTransformsAndVolumesSayTheirShapesAndWhatTheyCannotTake)
+    {
+        using Portal::Graphics::KernelOp;
+        expect_shape(plan_one(nn::Scan { .axis = 1 }, { floats({ 3, 700, 2 }) }), { 3, 700, 2 });
+        expect_refusal(plan_one(nn::Scan { .axis = 3 }, { floats({ 3, 700, 2 }) }), "Scan");
+        expect_refusal(plan_one(nn::Scan { .axis = 0, .op = KernelOp::Sub }, { floats({ 3 }) }), "Scan");
+
+        expect_shape(plan_one(nn::Fourier { .axis = 1 }, { floats({ 3, 7, 2 }) }), { 3, 4, 2, 2 });
+        expect_shape(plan_one(nn::Fourier { .axis = 0, .points = 16 }, { floats({ 5 }) }), { 9, 2 });
+        expect_shape(plan_one(nn::Fourier { .axis = 1, .inverse = true }, { floats({ 3, 4, 2, 2 }) }), { 3, 6, 2 });
+        expect_shape(plan_one(nn::Fourier { .axis = 0, .points = 7, .inverse = true }, { floats({ 4, 2 }) }), { 7 });
+        expect_refusal(plan_one(nn::Fourier { .axis = 1, .inverse = true }, { floats({ 4, 2 }) }), "Fourier");
+        expect_refusal(plan_one(nn::Fourier { .axis = 0, .inverse = true }, { floats({ 4, 3 }) }), "Fourier");
+        expect_refusal(plan_one(nn::Fourier { .axis = 0, .inverse = true }, { floats({ 1, 2 }) }), "Fourier");
+        expect_refusal(plan_one(nn::Fourier { .axis = 0, .points = 70000 }, { floats({ 4 }) }), "Fourier");
+        expect_shape(plan_one(nn::Fourier { .axis = 0, .points = 1U << 17U }, { floats({ 4 }) }), { (1U << 16U) + 1, 2 });
+
+        const nn::Conv3d layer { .c_in = 4, .c_out = 6, .groups = 2, .depth = { .kernel = 3, .pad = 1 }, .height = { .kernel = 2, .stride = 2 }, .width = { .kernel = 2, .dilation = 3 } };
+        expect_shape(plan_one(layer, { floats({ 2, 4, 5, 8, 9 }) }, { { 6, 2, 3, 2, 2 }, { 6 } }), { 2, 6, 5, 4, 6 });
+        expect_refusal(plan_one(layer, { floats({ 2, 4, 5, 8, 9 }) }, { { 6, 4, 3, 2, 2 } }), "Conv3d");
+        expect_refusal(plan_one(layer, { floats({ 2, 4, 5, 8, 3 }) }, { { 6, 2, 3, 2, 2 } }), "Conv3d");
+        expect_shape(plan_one(nn::Pool { .width = { .kernel = 3, .stride = 2, .pad = 1 }, .average = true }, { floats({ 4, 1, 1, 9 }) }), { 4, 1, 1, 5 });
+        expect_refusal(plan_one(nn::Pool { .width = { .kernel = 3 } }, { floats({ 4, 1, 1, 2 }) }), "Pool");
+        expect_refusal(plan_one(nn::Pool { .width = { .kernel = 3, .stride = 0 } }, { floats({ 4, 1, 1, 9 }) }), "Pool");
+        expect_shape(plan_one(nn::Rnn { .hidden = 8, .width = 5 }, { floats({ 4, 3, 5 }) }, { { 8, 5 }, { 8, 8 }, { 8 }, { 8 } }, { { 4, 1, 8 } }), { 4, 3, 8 });
     }
 
     TEST(InferenceGraphTest, AStreamCutsWhatGrowsToTheResultsAskedForAndLeavesTheRest)

@@ -135,7 +135,7 @@ class WritesOverView(nn.Module):
 
 class Unknown(nn.Module):
     def forward(self, x):
-        return torch.sin(x) + torch.erf(x + 1.0)
+        return torch.sinh(x) + torch.atan(x + 1.0)
 
 
 class Masked(nn.Module):
@@ -610,6 +610,82 @@ class Picks(nn.Module):
         return torch.cat([part.flatten(1).to(x.dtype) for part in parts], 1)
 
 
+class Finds(nn.Module):
+    """Where the largest and smallest lie, the first of equal ones, and sines far out, as of positions worked out on each run."""
+
+    def forward(self, x):
+        n = x.shape[0]
+        steps = torch.floor_divide(x, 0.5)
+        most, at = x.max(-1)
+        rate = torch.exp(torch.arange(6.0) * -0.7)
+        turns = torch.arange(4.0)[:, None] * rate
+        places = torch.cat([torch.sin(turns), torch.cos(turns)], -1)
+        parts = [torch.sin(x * 64.0), torch.cos(x * 64.0), torch.sin(x), torch.cos(x), torch.erf(x), F.selu(x), F.mish(x), F.logsigmoid(4.0 * x),
+            x.argmax(-1), x.argmin(1), steps.argmax(2, keepdim=True), steps.argmin(-1), steps.argmax(1), most, at, x.max(1)[1],
+            x.min(-1, keepdim=True).indices, x.transpose(1, 2).argmax(1), x + places, x + 0.25 * x.argmax(0), x * x.argmin(0, keepdim=True),
+            x[:, 0] + 0.5 * x.argmax(), x[:, 1] - 0.5 * x.argmin(), steps[:, 1] + steps.argmax()]
+        return torch.cat([part.reshape(n, -1).to(x.dtype) for part in parts], 1)
+
+
+class Running(nn.Module):
+    """Running sums, products and extremes, along any axis and over a length that varies, and the positions a mask gives."""
+
+    def forward(self, x):
+        seen = (x > 0.0).to(x.dtype)
+        low = 0.25 * x
+        parts = [low.cumsum(-1), low.cumsum(1), low.transpose(1, 2).cumsum(1), (1.0 + 0.1 * x).cumprod(1), x.cummax(-1)[0], x.cummin(1).values, seen.cumsum(-1) * seen]
+        return torch.cat([part.flatten(1) for part in parts], 1)
+
+
+class Turns(nn.Module):
+    """rfft and irfft by themselves and around a filter, of lengths that are powers of two and not, padded and cut."""
+
+    def __init__(self):
+        super().__init__()
+        self.gains = nn.Parameter(torch.rand(3, 21, 2))
+
+    def forward(self, x):
+        z = torch.fft.rfft(x, norm='ortho')
+        w = torch.view_as_complex(torch.view_as_real(torch.fft.rfft(x, n=64)) * 0.5)
+        y = torch.fft.rfft(0.25 * x.transpose(1, 2), dim=1)
+        parts = [torch.view_as_real(z), torch.fft.irfft(torch.view_as_complex(torch.view_as_real(z) * self.gains), n=40, norm='ortho'),
+            torch.fft.irfft(w), torch.view_as_real(y), torch.fft.irfft(y, dim=1, n=33), torch.view_as_real(torch.fft.rfft(x, n=25, norm='forward')), z.abs()]
+        return torch.cat([part.flatten(1) for part in parts], 1)
+
+
+class PlainCells(nn.Module):
+    """Plain recurrent layers by tanh and by ReLU, both ways and more than one, with their last states."""
+
+    def __init__(self):
+        super().__init__()
+        self.a = nn.RNN(5, 7, 2, batch_first=True, bidirectional=True)
+        self.b = nn.RNN(14, 6, nonlinearity='relu', bias=False)
+
+    def forward(self, x):
+        x, h = self.a(x)
+        y, g = self.b(x.transpose(0, 1))
+        return torch.cat([y.transpose(0, 1).flatten(1), h[0], h[3], g[0]], 1)
+
+
+class Volumes(nn.Module):
+    """Convolutions and pools over volumes, and pools over planes and sequences whose axes differ."""
+
+    def __init__(self):
+        super().__init__()
+        self.a = nn.Conv3d(2, 6, 3, padding=1)
+        self.norm = nn.BatchNorm3d(6)
+        self.b = nn.Conv3d(6, 4, (1, 3, 2), stride=(1, 2, 1), padding=(0, 1, 0), dilation=(1, 1, 2), groups=2, bias=False)
+
+    def forward(self, x):
+        y = F.relu(self.norm(self.a(x)))
+        plane = x[:, :, 1]
+        line = x[:, :, 0, 0]
+        parts = [self.b(F.max_pool3d(y, 2, stride=1)), F.avg_pool3d(y, (2, 3, 3), stride=(1, 2, 1), padding=(1, 1, 0)), F.adaptive_avg_pool3d(y, 1),
+            F.avg_pool3d(y, 3, padding=1, count_include_pad=False), F.max_pool2d(plane, (3, 2), stride=(1, 2), padding=(1, 0)), F.avg_pool2d(plane, 2),
+            F.max_pool2d(plane, 2, stride=1, dilation=2), F.avg_pool1d(line, 3, stride=2, padding=1), F.max_pool1d(line, 3)]
+        return torch.cat([part.flatten(1) for part in parts], 1)
+
+
 class WritesOverZeros(nn.Module):
     def forward(self, x):
         kept = torch.zeros(8)
@@ -688,5 +764,10 @@ write('trims', Trims(), torch.randn(2, 100), 1, torch.randn(2, 333), exact=True)
 write('axes', Axes(), torch.randn(2, 4, 21, 17))
 write('places', Places(), torch.randn(2, 3, 7, 9), 0, torch.randn(5, 3, 7, 9))
 write('picks', Picks(), torch.randn(3, 40), 0, torch.randn(11, 40))
+write('finds', Finds(), 1.5 * torch.randn(3, 4, 12), 0, 2.0 * torch.randn(9, 4, 12), exact=True)
+write('running', Running(), torch.randn(3, 4, 30), 2, torch.randn(3, 4, 301), exact=True)
+write('turns', Turns(), torch.randn(2, 3, 40), 0, torch.randn(5, 3, 40), exact=True)
+write('plain_cells', PlainCells(), torch.randn(3, 8, 5))
+write('volumes', Volumes(), torch.randn(2, 2, 5, 9, 8), 0, torch.randn(3, 2, 5, 9, 8))
 write('writes_over_zeros', WritesOverZeros(), torch.randn(8), runs=False)
 write('cubic', Cubic(), torch.randn(1, 2, 6, 7), runs=False)
