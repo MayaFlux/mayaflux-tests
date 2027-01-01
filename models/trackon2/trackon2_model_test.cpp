@@ -6,8 +6,8 @@
 #include "../../support/gpu_dispatch_test_support.hpp"
 #include "trackon2_support.hpp"
 
-#include "MayaFlux/Yantra/Executors/Vision/DinoV2Model.hpp"
-#include "MayaFlux/Yantra/Executors/Vision/TrackOnModel.hpp"
+#include "MayaFlux/Yantra/Inference/Models/DinoV2Model.hpp"
+#include "MayaFlux/Yantra/Inference/Models/TrackOnModel.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::trackon_weights, ::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -118,6 +118,20 @@ namespace {
         EXPECT_EQ(frames[k_hidden_frame + 1][0].previous, frames[k_hidden_frame + 1][0].position) << "nor is the way back from one";
         EXPECT_EQ(frames[k_late_frame][k_early].previous, frames[k_late_frame][k_early].position);
         EXPECT_EQ(frames[k_late_frame][k_early].age, 0U);
+    }
+
+    TEST_F(TrackOnModelGpuTest, TheBackboneMayGoOnceTheTrackerIsMade)
+    {
+        const auto want = trackon_fixture("trackon2_reference_tracks.f32");
+        if (!trackon_present() || want.empty()) {
+            GTEST_SKIP() << "the Track-On2 weights or the reference fixture are not present";
+        }
+        auto trunk = std::make_unique<DinoV2Model>(*backbone());
+        TrackOnModel model(*trunk, *checkpoint());
+        trunk.reset();
+        GpuDispatch::flush_retired_resources();
+        model.add_points(normalised_points(0, k_early));
+        expect_frame(step(model, 0), want, 0);
     }
 
     TEST_F(TrackOnModelGpuTest, SupportPointsAreTrackedAsTheTorchReadingTracksThemAndNeverReturned)

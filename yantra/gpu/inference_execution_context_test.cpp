@@ -1182,6 +1182,96 @@ namespace {
         expect_no_validation_messages();
     }
 
+    TYPED_TEST(InferenceExecutionContextTest, AWeightOfOneContextServesAnotherInWholeOrInPartAndOutlivesIt)
+    {
+        const auto values = noise(12, 8);
+        InferenceGraph owner;
+        const auto from = owner.input(floats({ 4, 0 }));
+        const auto taps = owner.weight(*TensorData::from_values<float>(values, { 3, 4 }));
+        const auto owned = owner.add(nn::Linear { .in = 4, .out = 3 }, { from }, { taps });
+        owner.output(owned);
+
+        InferenceGraph borrower;
+        const auto in = borrower.input(floats({ 4, 0 }));
+        InferenceGraph::Value whole {};
+        InferenceGraph::Value last_row {};
+        const auto x = noise(20, 9);
+        std::vector<float> want;
+        {
+            InferenceExecutionContext context(owner, TensorSet {});
+            EXPECT_EQ(std::get<std::shared_ptr<const TensorData>>(context.graph().weights()[0].from), nullptr) << "the host still holds what was uploaded";
+            context.set(from, { 4, 5 }, x);
+            context.record();
+            want = context.read(owned);
+
+            const auto held = context.weight(taps);
+            EXPECT_EQ(values_of(held), values);
+            EXPECT_EQ(held->spec().shape, (Shape { 3, 4 }));
+            EXPECT_THROW(static_cast<void>(context.weight({ 1 })), std::invalid_argument);
+            const auto borrowed = borrower.weight(held);
+            whole = borrower.add(nn::Linear { .in = 4, .out = 3 }, { in }, { borrowed });
+            last_row = borrower.add(nn::Linear { .in = 4, .out = 1 }, { in }, { borrower.part(borrowed, 8, { 1, 4 }) });
+            borrower.output(whole);
+            borrower.output(last_row);
+        }
+        flush_retired_resources();
+        InferenceExecutionContext context(borrower, TensorSet {});
+        context.set(in, { 4, 5 }, x);
+        context.record();
+        EXPECT_EQ(context.read(whole), want);
+        EXPECT_EQ(context.read(last_row), std::vector<float>(want.begin() + 10, want.end()));
+        InferenceExecutionContext again(context.graph(), TensorSet {});
+        EXPECT_EQ(again.weight({ 0 })->device_address(), context.weight({ 0 })->device_address()) << "a shared weight was copied";
+
+        EXPECT_THROW(borrower.weight(std::make_shared<TensorContainer>(*TensorData::from_values<float>(values, { 3, 4 }))), std::invalid_argument);
+        EXPECT_THROW(borrower.weight(Tensor {}), std::invalid_argument);
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AGraphThatLetItsValuesGoIsRefusedAndOneThatSharesThemIsNot)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 2, 0 }));
+        graph.output(graph.add(nn::Linear { .in = 2, .out = 1 }, { in }, { graph.weight(*TensorData::from_values<float>(std::vector<float> { 2.0F, 3.0F }, { 1, 2 })) }));
+        const InferenceGraph shares = graph;
+        const InferenceExecutionContext first(graph, TensorSet {});
+        EXPECT_THROW(InferenceExecutionContext(first.graph(), TensorSet {}), std::invalid_argument);
+        graph.release_values();
+        EXPECT_THROW(InferenceExecutionContext(graph, TensorSet {}), std::invalid_argument);
+        InferenceExecutionContext second(shares, TensorSet {});
+        EXPECT_EQ(second.run(std::vector<float> { 1.0F, 1.0F }), std::vector<float> { 5.0F });
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, OtherWorkMayWriteAnInputInPlaceAndReadAResultOnAnotherRecording)
+    {
+        const Line line;
+        const auto recording = std::make_shared<GpuDispatchRecorder>(true);
+        InferenceExecutionContext context(line.graph, TensorSet {}, recording);
+        EXPECT_THROW(static_cast<void>(context.input_slot(line.in, { 0 })), std::invalid_argument);
+        EXPECT_THROW(static_cast<void>(context.input_slot(line.out, { 4 })), std::invalid_argument);
+
+        Yantra::GpuResourceManager writer;
+        writer.set_recording(recording);
+        for (const uint64_t count : { uint64_t { 32 }, uint64_t { 700 }, uint64_t { 9 } }) {
+            writer.import_shared(0, 0, context.input_slot(line.in, { count }), Yantra::GpuBufferBinding::ElementType::FLOAT32);
+            const std::vector<float> values(count, static_cast<float>(count));
+            writer.upload_shared_raw(0, 0, reinterpret_cast<const uint8_t*>(values.data()), values.size() * sizeof(float));
+            context.record();
+            EXPECT_EQ(context.read(line.out), std::vector<float>(count, 2.0F * static_cast<float>(count) + 1.0F));
+        }
+
+        const auto slot = context.slot(line.out);
+        EXPECT_TRUE(slot.handle().buffer);
+        EXPECT_GE(slot.handle().size_bytes, 700U * sizeof(float));
+        GpuDispatchRecorder graphics(false);
+        context.hand_over(line.out, graphics);
+        EXPECT_FALSE(recording->is_open());
+        EXPECT_TRUE(graphics.is_open());
+        graphics.wait();
+        EXPECT_EQ(context.read(line.out).front(), 19.0F);
+        InferenceExecutionContext fresh(line.graph, TensorSet {});
+        EXPECT_THROW(fresh.hand_over(line.out, graphics), std::invalid_argument);
+    }
+
     TYPED_TEST(InferenceExecutionContextTest, AnInputMayBeLetGoOfRightAfterTheRunThatReadsItIsRecorded)
     {
         const Line line;

@@ -8,7 +8,7 @@
 #include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/IO/Tensor/SafetensorsFormat.hpp"
 #include "MayaFlux/IO/Tensor/TorchFormat.hpp"
-#include "MayaFlux/Yantra/Executors/Vision/DinoV2Model.hpp"
+#include "MayaFlux/Yantra/Inference/Models/DinoV2Model.hpp"
 #include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::dinov2_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
