@@ -909,38 +909,277 @@ namespace {
         EXPECT_LE(places.size(), 3U);
     }
 
-    TYPED_TEST(InferenceExecutionContextTest, AChainRunsOnTheDeviceInOneSubmissionOnOneRecordingAndInOneEachWithout)
+    /** Feed a context, run it, and take what it gives. */
+    template <typename Values>
+    Tensor pass_on(InferenceExecutionContext& context, const Line& line, const Values& values, uint64_t count)
     {
-        const auto submissions = [this] {
-            const auto& manager = this->backend()->get_command_manager();
-            uint64_t total = 0;
-            for (uint32_t timeline = 0; timeline < manager.timeline_count(); ++timeline) {
-                total += manager.submitted_value(timeline);
-            }
-            return total;
-        };
+        context.set(line.in, { count }, values);
+        context.record();
+        return context.tensor(line.out);
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AChainIsOneSubmissionUnlessEachContextIsGivenARecordingOfItsOwn)
+    {
+        enum class Recordings : uint8_t { None,
+            One,
+            Each };
         const Line line;
         const auto values = noise(500, 4);
-        for (const bool together : { true, false }) {
-            const auto recording = together ? std::make_shared<GpuDispatchRecorder>(true) : nullptr;
-            InferenceExecutionContext first(line.graph, TensorSet {}, recording);
-            InferenceExecutionContext second(line.graph, TensorSet {}, recording);
-            InferenceExecutionContext third(line.graph, TensorSet {}, recording);
+        for (const auto given : { Recordings::None, Recordings::One, Recordings::Each }) {
+            const auto one = given == Recordings::One ? std::make_shared<GpuDispatchRecorder>(true) : nullptr;
+            const auto next = [&] { return given == Recordings::Each ? std::make_shared<GpuDispatchRecorder>(true) : one; };
+            InferenceExecutionContext first(line.graph, TensorSet {}, next());
+            InferenceExecutionContext second(line.graph, TensorSet {}, next());
+            InferenceExecutionContext third(line.graph, TensorSet {}, next());
 
-            const uint64_t before = submissions();
-            first.set(line.in, { 500 }, values);
-            first.record();
-            second.set(line.in, { 500 }, first.tensor(line.out));
-            second.record();
-            third.set(line.in, { 500 }, second.tensor(line.out));
-            third.record();
-            const auto got = third.read(line.out);
-            EXPECT_EQ(submissions() - before, together ? 1U : 3U);
-            ASSERT_EQ(got.size(), values.size());
-            for (size_t i = 0; i < got.size(); ++i) {
-                ASSERT_NEAR(got[i], 8.0F * values[i] + 7.0F, 1.0e-5F);
+            for (int run = 0; run < 3; ++run) {
+                const uint64_t before = submissions_on(*this->backend());
+                const auto last = pass_on(third, line, pass_on(second, line, pass_on(first, line, values, 500), 500), 500);
+                const auto got = values_of(last);
+                EXPECT_EQ(submissions_on(*this->backend()) - before, given == Recordings::Each ? 3U : 1U) << "run " << run;
+                ASSERT_EQ(got.size(), values.size());
+                for (size_t i = 0; i < got.size(); ++i) {
+                    ASSERT_NEAR(got[i], 8.0F * values[i] + 7.0F, 1.0e-5F);
+                }
             }
         }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, ARecordingTheCallerGaveIsJoinedByNobodyAndOneOfItsOwnIsNotLeft)
+    {
+        const Line line;
+        const std::vector<float> values(64, 1.0F);
+        const auto mine = std::make_shared<GpuDispatchRecorder>(true);
+        InferenceExecutionContext given(line.graph, TensorSet {}, mine);
+        InferenceExecutionContext free(line.graph, TensorSet {});
+
+        pass_on(free, line, pass_on(given, line, values, 64), 64);
+        EXPECT_FALSE(mine->is_open()) << "the work before it is submitted";
+        uint64_t before = submissions_on(*this->backend());
+        mine->wait();
+        EXPECT_EQ(submissions_on(*this->backend()), before) << "the second run was put on the caller's recording";
+        EXPECT_EQ(free.read(line.out), std::vector<float>(64, 7.0F));
+
+        InferenceExecutionContext source(line.graph, TensorSet {});
+        const auto made = pass_on(source, line, values, 64);
+        before = submissions_on(*this->backend());
+        pass_on(given, line, made, 64);
+        EXPECT_EQ(submissions_on(*this->backend()), before + 1) << "the work before it starts at once";
+        EXPECT_TRUE(mine->is_open());
+        EXPECT_EQ(given.read(line.out), std::vector<float>(64, 7.0F));
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, InputsFromSeveralRecordingsAllArriveWhicheverIsJoined)
+    {
+        InferenceGraph graph;
+        const auto a = graph.input(floats({ 0 }));
+        const auto b = graph.input(floats({ 0 }));
+        const auto out = graph.add(nn::Combine { .op = nn::Arithmetic::Subtract }, { a, b });
+        graph.output(out);
+        const Line line;
+        InferenceExecutionContext left(line.graph, TensorSet {});
+        InferenceExecutionContext right(line.graph, TensorSet {});
+        InferenceExecutionContext both(graph, TensorSet {});
+        for (int run = 1; run < 8; ++run) {
+            const uint64_t count = 40U * static_cast<uint64_t>(run % 3 + 1);
+            const auto value = static_cast<float>(run);
+            const auto from_left = pass_on(left, line, std::vector<float>(count, value), count);
+            const auto from_right = pass_on(right, line, std::vector<float>(count, 10.0F * value), count);
+            both.set(run % 2 == 0 ? a : b, { count }, run % 2 == 0 ? from_left : from_right);
+            if (run % 4 == 3) {
+                both.set(a, { count }, std::vector<float>(count, 0.5F));
+            } else {
+                both.set(run % 2 == 0 ? b : a, { count }, run % 2 == 0 ? from_right : from_left);
+            }
+            both.record();
+            const float first = run % 4 == 3 ? 0.5F : 2.0F * value + 1.0F;
+            EXPECT_EQ(both.read(out), std::vector<float>(count, first - (20.0F * value + 1.0F))) << "run " << run;
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, MovingBetweenRecordingsKeepsEveryResultAndFreesNothingInUse)
+    {
+        LogCapture::install();
+        LogCapture::clear();
+        const Line line;
+        std::array<std::unique_ptr<InferenceExecutionContext>, 3> sources;
+        for (auto& source : sources) {
+            source = std::make_unique<InferenceExecutionContext>(line.graph, TensorSet {});
+        }
+        auto reader = std::make_unique<InferenceExecutionContext>(line.graph, TensorSet {});
+        std::vector<std::pair<Tensor, std::vector<float>>> kept;
+        for (size_t run = 0; run < 60; ++run) {
+            const uint64_t count = 100 + (run * 7919) % 5000;
+            const auto value = static_cast<float>(run);
+            auto result = pass_on(*reader, line, pass_on(*sources[run % 3], line, std::vector<float>(count, value), count), count);
+            if (run % 4 == 0) {
+                kept.emplace_back(std::move(result), std::vector<float>(count, 4.0F * value + 3.0F));
+            }
+            if (run % 11 == 0) {
+                EXPECT_EQ(reader->read(line.out), std::vector<float>(count, 4.0F * value + 3.0F)) << "run " << run;
+            }
+            if (run % 17 == 16) {
+                sources[run % 3] = std::make_unique<InferenceExecutionContext>(line.graph, TensorSet {});
+            }
+        }
+        reader.reset();
+        for (auto& source : sources) {
+            source.reset();
+        }
+        for (const auto& [tensor, want] : kept) {
+            EXPECT_EQ(values_of(tensor), want);
+        }
+        kept.clear();
+        flush_retired_resources();
+        expect_no_validation_messages();
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, AContextMayGoWhileItsWorkWaitsOnTheRecordingOfAnother)
+    {
+        LogCapture::install();
+        LogCapture::clear();
+        const Line line;
+        auto source = std::make_unique<InferenceExecutionContext>(line.graph, TensorSet {});
+        Tensor last;
+        {
+            InferenceExecutionContext reader(line.graph, TensorSet {});
+            last = pass_on(reader, line, pass_on(*source, line, std::vector<float>(300, 2.0F), 300), 300);
+        }
+        EXPECT_EQ(pass_on(*source, line, std::vector<float>(300, 5.0F), 300)->get_total_elements(), 300U);
+        EXPECT_EQ(source->read(line.out), std::vector<float>(300, 11.0F));
+
+        InferenceExecutionContext after(line.graph, TensorSet {});
+        const auto behind = pass_on(after, line, pass_on(*source, line, std::vector<float>(300, 1.0F), 300), 300);
+        source.reset();
+        EXPECT_EQ(values_of(behind), std::vector<float>(300, 7.0F));
+        EXPECT_EQ(values_of(pass_on(after, line, std::vector<float>(20, 0.0F), 20)), std::vector<float>(20, 1.0F));
+        EXPECT_EQ(values_of(last), std::vector<float>(300, 11.0F));
+        expect_no_validation_messages();
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, StateAndAnOutstandingRunSurviveAMove)
+    {
+        const Line line;
+        InferenceExecutionContext source(line.graph, TensorSet {});
+        InferenceExecutionContext reader(line.graph, TensorSet {});
+        pass_on(reader, line, std::vector<float>(50, 1.0F), 50);
+        const auto submitted = reader.tensor(line.out);
+        reader.submit();
+        EXPECT_TRUE(reader.busy());
+        reader.set(line.in, { 50 }, pass_on(source, line, std::vector<float>(50, 4.0F), 50));
+        EXPECT_THROW(reader.record(), std::logic_error);
+        reader.discard();
+        EXPECT_TRUE(reader.ready());
+        EXPECT_EQ(values_of(submitted), std::vector<float>(50, 3.0F));
+        reader.record();
+        reader.submit();
+        reader.discard();
+        EXPECT_EQ(reader.read(line.out), std::vector<float>(50, 19.0F));
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, WhatIsAskedForStaysPutAndMayHaveOtherWorkBesideIt)
+    {
+        const Line line;
+        const std::vector<float> values(64, 1.0F);
+        InferenceExecutionContext source(line.graph, TensorSet {});
+        InferenceExecutionContext reader(line.graph, TensorSet {});
+        const auto joined = pass_on(reader, line, pass_on(source, line, values, 64), 64);
+
+        const auto asked = reader.recording();
+        EXPECT_EQ(reader.recording(), asked);
+        EXPECT_EQ(values_of(joined), std::vector<float>(64, 7.0F));
+        pass_on(reader, line, pass_on(source, line, values, 64), 64);
+        EXPECT_EQ(reader.recording(), asked) << "it left the recording the caller holds";
+
+        static_cast<void>(asked->command());
+        InferenceExecutionContext other(line.graph, TensorSet {});
+        EXPECT_EQ(values_of(pass_on(other, line, reader.tensor(line.out), 64)), std::vector<float>(64, 15.0F));
+        EXPECT_TRUE(asked->is_open()) << "another context closed a command buffer that the caller records into";
+        asked->wait();
+
+        InferenceExecutionContext drawn(line.graph, TensorSet {});
+        pass_on(drawn, line, values, 64);
+        const auto slot = drawn.slot(line.out);
+        const auto read = slot.reader();
+        for (int run = 1; run < 5; ++run) {
+            pass_on(drawn, line, pass_on(source, line, std::vector<float>(64, static_cast<float>(run)), 64), 64);
+            std::vector<float> got(64);
+            const auto now = drawn.slot(line.out);
+            EXPECT_TRUE(now.reader()(std::as_writable_bytes(std::span(got))));
+            EXPECT_EQ(got, std::vector<float>(64, 4.0F * static_cast<float>(run) + 3.0F));
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, ARecordingMayBeSharedAtAnyTimeAndGivenUpAgain)
+    {
+        const Line line;
+        const std::vector<float> values(64, 1.0F);
+        InferenceExecutionContext source(line.graph, TensorSet {});
+        InferenceExecutionContext reader(line.graph, TensorSet {});
+        const auto first = pass_on(reader, line, pass_on(source, line, values, 64), 64);
+
+        EXPECT_THROW(reader.share_recording(std::make_shared<GpuDispatchRecorder>(false)), std::invalid_argument);
+        reader.record();
+        EXPECT_EQ(reader.read(line.out), std::vector<float>(64, 7.0F)) << "a refused recording changed something";
+
+        const auto mine = std::make_shared<GpuDispatchRecorder>(true);
+        reader.share_recording(mine);
+        EXPECT_EQ(reader.recording(), mine);
+        reader.record();
+        EXPECT_TRUE(mine->is_open());
+        EXPECT_EQ(reader.read(line.out), std::vector<float>(64, 7.0F));
+
+        reader.share_recording(nullptr);
+        const uint64_t before = submissions_on(*this->backend());
+        const auto again = pass_on(reader, line, pass_on(source, line, values, 64), 64);
+        EXPECT_EQ(values_of(again), std::vector<float>(64, 7.0F));
+        EXPECT_EQ(submissions_on(*this->backend()), before + 1);
+        EXPECT_EQ(values_of(first), std::vector<float>(64, 7.0F));
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, ThreadsThatChainOntoOneSourceAllReadWhatItGaveThem)
+    {
+        constexpr size_t k_threads = 6;
+        constexpr int k_runs = 40;
+        LogCapture::install();
+        LogCapture::clear();
+        const Line line;
+        std::array<Memory::Intake<std::pair<Tensor, float>>, k_threads> handed;
+        std::atomic<size_t> read { 0 };
+        std::atomic<size_t> wrong { 0 };
+        run_threads_together(k_threads + 1, [&](size_t thread) {
+            if (thread == k_threads) {
+                InferenceExecutionContext source(line.graph, TensorSet {});
+                for (int run = 0; run < k_runs; ++run) {
+                    const uint64_t count = 64U + 32U * static_cast<uint64_t>(run % 5);
+                    const auto made = pass_on(source, line, std::vector<float>(count, static_cast<float>(run)), count);
+                    for (auto& to : handed) {
+                        to.push({ made, 2.0F * static_cast<float>(run) + 1.0F });
+                    }
+                }
+                return;
+            }
+            InferenceExecutionContext near(line.graph, TensorSet {});
+            InferenceExecutionContext far(line.graph, TensorSet {});
+            int taken = 0;
+            while (taken < k_runs && !::testing::Test::HasFatalFailure()) {
+                handed[thread].drain([&](const std::vector<std::pair<Tensor, float>>& batch) {
+                    for (const auto& [made, value] : batch) {
+                        const uint64_t count = made->get_total_elements();
+                        const auto result = pass_on(far, line, pass_on(near, line, made, count), count);
+                        if (taken++ % 3 != 0) {
+                            wrong += values_of(result) != std::vector<float>(count, 4.0F * value + 3.0F) ? 1 : 0;
+                            ++read;
+                        }
+                    }
+                });
+                std::this_thread::yield();
+            }
+        });
+        flush_retired_resources();
+        EXPECT_EQ(wrong.load(), 0U);
+        EXPECT_EQ(read.load(), k_threads * 26U);
+        expect_no_validation_messages();
     }
 
     TYPED_TEST(InferenceExecutionContextTest, AnInputMayBeLetGoOfRightAfterTheRunThatReadsItIsRecorded)

@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 #include "../../support/test_metadata.hpp"
 
+#include "../../support/concurrent_support.hpp"
 #include "../../support/gpu_dispatch_test_support.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -234,6 +235,34 @@ void main()
         manager.record_stage("scale", k_gpu_resource_manager_one, push_bytes(2), {});
 
         EXPECT_EQ(download_words(manager, "scale", 0, k_gpu_resource_manager_words), scaled(ascending(k_gpu_resource_manager_words), 2));
+    }
+
+    MAYAFLUX_TEST_WITH(TYPED_TEST, GpuResourceManagerTest, BuffersReplacedAfterAMoveLastUntilTheNewRecordingIsOver, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::vulkan_validation>() }))
+    {
+        LogCapture::install();
+        LogCapture::clear();
+        const auto before = std::make_shared<GpuDispatchRecorder>(true);
+        const auto after = std::make_shared<GpuDispatchRecorder>(true);
+        GpuResourceManager manager;
+        manager.set_recording(before);
+        const auto type = Portal::Graphics::GpuBufferBinding::ElementType::UINT32;
+        manager.ensure_shared_buffer(0, 0, 64, type);
+        manager.fill_shared(0, 0, 1U);
+        before->wait();
+
+        manager.move_to_recording(after);
+        manager.fill_shared(0, 0, 2U);
+        manager.renew_shared_buffer(0, 0, 128, type);
+        manager.fill_shared(0, 0, 3U);
+        manager.renew_shared_buffer(0, 0, 256, type);
+        manager.fill_shared(0, 0, 4U);
+        flush_retired_resources();
+        EXPECT_TRUE(after->is_open());
+
+        std::vector<uint32_t> got(256);
+        manager.download_shared(0, 0, got.data(), got.size() * sizeof(uint32_t));
+        EXPECT_EQ(got, filled(256, 4U));
+        expect_no_validation_messages();
     }
 
     TYPED_TEST(GpuResourceManagerTest, DispatchAsyncReturnsAPointThatCompletesWithResults)

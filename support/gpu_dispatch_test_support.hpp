@@ -100,6 +100,17 @@ inline void flush_retired_resources()
     flush.wait();
 }
 
+/** @brief Submissions made to every queue so far. */
+inline uint64_t submissions_on(Core::VulkanBackend& backend)
+{
+    const auto& manager = backend.get_command_manager();
+    uint64_t total = 0;
+    for (uint32_t timeline = 0; timeline < manager.timeline_count(); ++timeline) {
+        total += manager.submitted_value(timeline);
+    }
+    return total;
+}
+
 inline void upload_words(Yantra::GpuResourceManager& manager, const std::string& key, size_t index,
     const std::vector<uint32_t>& words)
 {

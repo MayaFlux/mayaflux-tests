@@ -188,6 +188,42 @@ namespace {
         }
     }
 
+    MAYAFLUX_OPERATION_GPU_TEST(AChainOfModelsIsOneSubmissionUnlessOneIsGivenARecordingOfItsOwn)
+    {
+        const Datum<Tensor> in(tensor_of(reference("encoder.in"), { 1, 9, 16 }));
+        TensorInferenceOperation by_host(named("encoder"));
+        const auto once = *by_host.apply_operation(in).data->get_data().to_vector<float>();
+        const auto want = *by_host.apply_operation(Datum<Tensor>(tensor_of(once, { 1, 9, 16 }))).data->get_data().to_vector<float>();
+
+        TensorInferenceOperation first(named("encoder"));
+        TensorInferenceOperation second(named("encoder"));
+        const auto submissions_of_a_run = [&] {
+            const uint64_t before = submissions_on(*backend());
+            const auto got = *second.apply_operation(first.apply_operation(in)).data->get_data().to_vector<float>();
+            EXPECT_EQ(got.size(), want.size());
+            for (size_t i = 0; i < std::min(got.size(), want.size()); ++i) {
+                EXPECT_NEAR(got[i], want[i], 4.0e-6F * std::max(1.0F, std::abs(want[i]))) << "element " << i;
+            }
+            return submissions_on(*backend()) - before;
+        };
+        EXPECT_EQ(submissions_of_a_run(), 1U);
+        EXPECT_EQ(submissions_of_a_run(), 1U);
+
+        second.share_recording(std::make_shared<Yantra::GpuDispatchRecorder>(true));
+        EXPECT_EQ(submissions_of_a_run(), 2U);
+        const auto both = std::make_shared<Yantra::GpuDispatchRecorder>(true);
+        first.share_recording(both);
+        second.share_recording(both);
+        EXPECT_EQ(submissions_of_a_run(), 1U);
+        const auto graphics = std::make_shared<Yantra::GpuDispatchRecorder>(false);
+        first.share_recording(graphics);
+        second.share_recording(graphics);
+        EXPECT_EQ(submissions_of_a_run(), 1U) << "both are loaded again for the other queue";
+        first.share_recording(nullptr);
+        second.share_recording(nullptr);
+        EXPECT_EQ(submissions_of_a_run(), 1U);
+    }
+
     TEST(ModelPathTest, ARelativePathIsFoundFromTheProjectRoot)
     {
         const std::string before = Config::project_root();
