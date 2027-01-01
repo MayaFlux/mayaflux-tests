@@ -839,6 +839,81 @@ namespace {
         }
     }
 
+    TYPED_TEST(InferenceExecutionContextTest, EachRunTakesThePartItsNumbersNameAndItsResultHasThatSize)
+    {
+        constexpr uint32_t rows = 40;
+        constexpr uint32_t width = 3;
+        InferenceGraph graph;
+        const auto input = graph.input(floats({ 0, width }));
+        const auto first = graph.number();
+        const auto count = graph.number();
+        const auto doubled = graph.add(nn::Map { .scale = 2.0F }, { input });
+        const auto part = graph.add(nn::Slice { .axis = 0 }, { doubled }, { first, count });
+        graph.output(graph.add(nn::Map { .shift = 1.0F }, { part }));
+        InferenceExecutionContext context(graph, TensorSet {});
+        const auto values = noise(static_cast<size_t>(rows) * width, 8);
+        context.set(input, { rows, width }, values);
+
+        context.set(first, 0);
+        EXPECT_THROW(context.record(), std::logic_error) << "the other was never set";
+        EXPECT_THROW(context.set(InferenceGraph::Number { 2 }, 1), std::invalid_argument);
+
+        const auto run = [&](uint32_t from, uint32_t taken) {
+            context.set(first, from);
+            context.set(count, taken);
+            context.record();
+            return context.tensor(graph.outputs().front());
+        };
+        std::vector<std::tuple<uint32_t, uint32_t, Tensor>> held;
+        for (const auto& [from, taken] : std::vector<std::pair<uint32_t, uint32_t>> { { 0, 1 }, { 39, 1 }, { 7, 12 }, { 8, 12 }, { 0, 40 }, { 28, 12 }, { 3, 2 } }) {
+            held.emplace_back(from, taken, run(from, taken));
+        }
+        EXPECT_THROW(run(29, 12), std::invalid_argument);
+        EXPECT_THROW(run(1, 0), std::invalid_argument);
+        held.emplace_back(28, 12, run(28, 12));
+        context.set(input, { 5, width }, std::span(values).first(15));
+        EXPECT_THROW(context.record(), std::invalid_argument) << "the numbers of a longer input";
+        held.emplace_back(4, 1, run(4, 1));
+
+        for (const auto& [from, taken, tensor] : held) {
+            ASSERT_EQ(tensor->spec().shape, (Shape { taken, width }));
+            const auto got = *tensor->get_data().template to_vector<float>();
+            for (size_t i = 0; i < got.size(); ++i) {
+                ASSERT_EQ(got[i], values[from * width + i] * 2.0F + 1.0F) << from << " and " << taken << " at " << i;
+            }
+        }
+    }
+
+    TYPED_TEST(InferenceExecutionContextTest, ACustomStepReadsTheNumbersOfEachRunInTheOrderItNamesThem)
+    {
+        InferenceGraph graph;
+        const auto input = graph.input(floats({ 4 }));
+        const auto place = graph.number();
+        const auto often = graph.number();
+        const auto memory = graph.state({ 12 });
+        const auto wrote = graph.add(InferenceGraph::Custom {
+                                         .shape = [](std::span<const TensorSpec>) -> std::expected<TensorSpec, std::string> { return floats({ 12 }); },
+                                         .stages = [](const InferenceGraph::CustomCall& call) {
+                                             return std::vector {
+                                                 nn::map_stage(call.input_addresses[0], call.state_addresses[0] + call.numbers[1] * 4 * sizeof(float), 1, 4, 4, 4,
+                                                     nn::Activation::None, static_cast<float>(call.numbers[0])),
+                                                 nn::map_stage(call.state_addresses[0], call.result_address, 1, 12, 12, 12),
+                                             };
+                                         },
+                                     },
+            { input }, {}, { memory }, { often, place });
+        graph.output(wrote);
+        InferenceExecutionContext context(graph, TensorSet {});
+        context.set(input, { 4 }, std::vector<float> { 1, 2, 3, 4 });
+        context.set(often, 1);
+        context.set(place, 2);
+        context.record();
+        context.set(place, 0);
+        context.set(often, 10);
+        context.record();
+        EXPECT_EQ(context.read(wrote), (std::vector<float> { 10, 20, 30, 40, 0, 0, 0, 0, 1, 2, 3, 4 }));
+    }
+
     TYPED_TEST(InferenceExecutionContextTest, TheRolesOfAnInputLabelTheResultAndNeverRefuseIt)
     {
         using Role = Kakshya::DataDimension::Role;

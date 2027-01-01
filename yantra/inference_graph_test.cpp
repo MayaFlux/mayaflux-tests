@@ -549,6 +549,70 @@ namespace {
         expect_refusal(plan_one(nn::Pad { .axis = 3, .before = 1 }, in), "Pad");
     }
 
+    TEST(InferenceGraphTest, ASliceByNumbersPlansAsOneWrittenWithThemOrIsRefusedAsItWouldBe)
+    {
+        const std::vector in { floats({ 3, 9, 2 }) };
+        InferenceGraph graph;
+        const auto input = graph.input(in.front());
+        const auto first = graph.number();
+        const auto count = graph.number();
+        graph.output(graph.add(nn::Slice { .axis = 1 }, { input }, { first, count }));
+        const auto some = graph.plan(in, std::vector<uint32_t> { 2, 4 });
+        ASSERT_TRUE(some) << some.error();
+        for (uint32_t at = 0; at < 12; ++at) {
+            for (uint32_t taken = 1; taken < 12; ++taken) {
+                const std::vector<uint32_t> numbers { at, taken };
+                const auto given = graph.plan(in, numbers);
+                const auto written = plan_one(nn::Slice { .axis = 1, .first = at, .count = taken }, in);
+                ASSERT_EQ(given.has_value(), written.has_value()) << at << ", " << taken;
+                if (given) {
+                    EXPECT_EQ(given->values.back().shape, written->values.back().shape);
+                }
+                EXPECT_EQ(graph.holds_for(*some, numbers), written.has_value() && taken == 4) << at << ", " << taken;
+            }
+        }
+        EXPECT_FALSE(graph.plan(in, std::vector<uint32_t> { 1, 0 })) << "0 is not the rest when a run asks for it";
+        EXPECT_FALSE(graph.plan(in, std::vector<uint32_t> { std::numeric_limits<uint32_t>::max(), 1 }));
+        EXPECT_FALSE(graph.plan(in, std::vector<uint32_t> { 1, std::numeric_limits<uint32_t>::max() }));
+        EXPECT_FALSE(graph.plan(in, std::vector<uint32_t> { 1 }));
+        EXPECT_FALSE(graph.plan(in));
+        EXPECT_FALSE(graph.holds_for(*some, {}));
+    }
+
+    TEST(InferenceGraphTest, ANumberGoesOnlyWhereItIsReadAndNotBesideWhatTheLayerSays)
+    {
+        const std::vector in { floats({ 9, 2 }) };
+        const auto refused = [&](InferenceGraph::Layer layer, size_t read, std::string_view name) {
+            InferenceGraph graph;
+            const auto input = graph.input(in.front());
+            std::vector<InferenceGraph::Number> numbers;
+            for (size_t i = 0; i < read; ++i) {
+                numbers.push_back(graph.number());
+            }
+            graph.output(graph.add(std::move(layer), { input }, {}, {}, numbers));
+            expect_refusal(graph.plan(in, std::vector<uint32_t>(read, 1)), name);
+        };
+        refused(nn::Softmax { .axis = 0 }, 1, "Softmax");
+        refused(nn::Slice { .axis = 0 }, 3, "Slice");
+        refused(nn::Slice { .axis = 0, .first = 1 }, 1, "Slice");
+        refused(nn::Slice { .axis = 0, .count = 1 }, 2, "Slice");
+
+        InferenceGraph other;
+        static_cast<void>(other.number());
+        const auto foreign = other.number();
+        InferenceGraph graph;
+        static_cast<void>(graph.number());
+        graph.output(graph.add(nn::Slice { .axis = 0 }, { graph.input(in.front()) }, { foreign }));
+        expect_refusal(graph.plan(in, std::vector<uint32_t> { 1 }), "Slice");
+
+        InferenceGraph mixed;
+        const auto input = mixed.input(in.front());
+        const auto at = mixed.number();
+        mixed.output(mixed.add(nn::Slice { .axis = 0, .count = 2, .from_end = true }, { input }, { at }));
+        expect_shape(mixed.plan(in, std::vector<uint32_t> { 9 }), { 2, 2 });
+        EXPECT_FALSE(mixed.plan(in, std::vector<uint32_t> { 1 })) << "two from one before the end";
+    }
+
     TEST(InferenceGraphTest, AReshapeKeepsTheAxesItNamesWhateverTheirLengths)
     {
         const nn::Reshape layer { { 1, nn::Reshape::as_axis(0), 1, nn::Reshape::as_axis(2) } };

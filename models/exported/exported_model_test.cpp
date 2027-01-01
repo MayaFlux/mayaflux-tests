@@ -139,6 +139,43 @@ namespace {
         expect_same_numbers(context.run(floats_of("gpt.in")), floats_of("gpt.out"));
     }
 
+    MAYAFLUX_EXPORTED_GPU_TEST(APartOfAResultIsTakenByNumbersAddedToTheGraphAtAnyLength)
+    {
+        auto model = read_exported_model(exported_path("encoder"));
+        ASSERT_TRUE(model) << model.error();
+        InferenceExecutionContext plain(*model);
+        auto& graph = model->graph;
+        const auto input = graph.inputs().front();
+        const auto whole = graph.outputs().front();
+        const auto first = graph.number();
+        const auto count = graph.number();
+        const auto part = graph.add(Yantra::TensorKernels::Slice { .axis = 1 }, { whole }, { first, count });
+        graph.output(part);
+        InferenceExecutionContext cut(*model);
+
+        for (const std::string name : { "encoder.longer.in", "encoder.in" }) {
+            SCOPED_TRACE(name);
+            const auto in = floats_of(name);
+            const auto all = plain.run(in);
+            const auto shape = plain.spec(whole)->shape;
+            ASSERT_EQ(shape.size(), 3U);
+            ASSERT_GE(shape[1], 4U);
+            const auto length = static_cast<uint32_t>(shape[1]);
+            cut.set(input, plain.spec(input)->shape, in);
+            for (const auto& [from, taken] : std::vector<std::pair<uint32_t, uint32_t>> { { 1, 2 }, { 2, 2 }, { 0, length }, { length - 1, 1 } }) {
+                cut.set(first, from);
+                cut.set(count, taken);
+                cut.record();
+                std::vector<float> want;
+                for (uint64_t batch = 0; batch < shape[0]; ++batch) {
+                    const auto start = all.begin() + static_cast<std::ptrdiff_t>((batch * length + from) * shape[2]);
+                    want.insert(want.end(), start, start + static_cast<std::ptrdiff_t>(taken * shape[2]));
+                }
+                EXPECT_EQ(cut.read(part), want) << from << " and " << taken;
+            }
+        }
+    }
+
     MAYAFLUX_EXPORTED_GPU_TEST(AModelCutToItsExamplesLengthRefusesAnother)
     {
         const auto model = read_exported_model(exported_path("holds_length"));
