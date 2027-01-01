@@ -431,6 +431,12 @@ namespace {
         expect_shape(plan_one(nn::Resize { .height = 7, .width = 1 }, { floats({ 2, 3, 4, 5 }) }), { 2, 3, 7, 1 });
         expect_refusal(plan_one(nn::Resize { .height = 7 }, { floats({ 3, 4, 5 }) }), "Resize");
         expect_refusal(plan_one(nn::Resize { .height = 7, .width = 7 }, { floats({ 4, 5 }) }), "Resize");
+        expect_refusal(plan_one(nn::GridSample {}, { floats({ 2, 3, 4, 5 }), floats({ 1, 6, 7, 2 }) }), "GridSample");
+        expect_refusal(plan_one(nn::GridSample {}, { floats({ 2, 3, 4, 5 }), floats({ 2, 6, 7, 3 }) }), "GridSample");
+        expect_refusal(plan_one(nn::GridSample { .edge = nn::PadEdge::Wrap }, { floats({ 2, 3, 4, 5 }), floats({ 2, 6, 7, 2 }) }), "GridSample");
+        expect_refusal(plan_one(nn::Largest { .keep = 6 }, { floats({ 4, 5 }) }), "Largest");
+        expect_refusal(plan_one(nn::Largest { .keep = 0 }, { floats({ 4, 5 }) }), "Largest");
+        expect_refusal(plan_one(nn::Largest { .keep = nn::largest_most + 1 }, { floats({ 4, 500 }) }), "Largest");
         expect_refusal(plan_one(nn::Resize { .height = 7, .width = 7 },
                            { floats({ 4, 5, 3 }, { Role::SPATIAL_Y, Role::SPATIAL_X, Role::CHANNEL }) }),
             "Resize");

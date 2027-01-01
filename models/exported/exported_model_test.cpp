@@ -109,7 +109,7 @@ namespace {
         for (const std::string name : { "detector", "holds_length", "encoder", "vit", "residual", "sequence", "shared", "planes",
                  "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked", "by_hand", "made_masks", "products", "tokens", "language", "views",
                  "last_state", "recurrent", "separate", "up_planes", "spreads", "listen", "spectra", "masks_spectrum",
-                 "ends", "sizes", "letters", "trims" }) {
+                 "ends", "sizes", "letters", "trims", "axes", "places", "picks" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -120,7 +120,7 @@ namespace {
 
     MAYAFLUX_EXPORTED_GPU_TEST(ALengthTheFileLeavesFreeMayBeAnother)
     {
-        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims" }) {
+        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -208,6 +208,24 @@ namespace {
         EXPECT_LE(moves, 3);
     }
 
+    TEST(ExportedModelTest, WhatDependsOnNoInputIsWorkedOutWhenTheFileIsRead)
+    {
+        const auto model = read_exported_model(exported_path("picks"));
+        ASSERT_TRUE(model) << model.error();
+        size_t largest = 0;
+        std::set<uint32_t> fixed;
+        for (const auto& step : model->graph.steps()) {
+            largest += std::holds_alternative<Yantra::TensorKernels::Largest>(step.layer) ? 1 : 0;
+            if (std::holds_alternative<Yantra::TensorKernels::Constant>(step.layer)) {
+                fixed.insert(step.result.index);
+                continue;
+            }
+            EXPECT_FALSE(std::ranges::all_of(step.from, [&](const auto value) { return fixed.contains(value.index); }))
+                << "the step that gives value " << step.result.index << " does the same on every run";
+        }
+        EXPECT_EQ(largest, 5U) << "a result that nobody reads was made";
+    }
+
     TEST(ExportedModelTest, ATensorWithTwoNamesIsHeldOnce)
     {
         const auto model = read_exported_model(exported_path("shared"));
@@ -233,6 +251,9 @@ namespace {
         expect_refused(exported_path("projected"), "a projection of its state is not supported");
         expect_refused(exported_path("training"), "call eval()");
         expect_refused(exported_path("writes_over_view"), "views of");
+        expect_refused(exported_path("writes_over_zeros"), "views of");
+        expect_refused(exported_path("cubic"), "by a cubic");
+        expect_refused(exported_path("cubic"), "it keeps 33 values, and from 1 to 32 are supported");
     }
 
     TEST(ExportedModelTest, AnInputThatWouldBeRoundedIsRefused)

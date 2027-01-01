@@ -567,6 +567,62 @@ class Trims(nn.Module):
         return torch.cat([part.flatten(1) for part in parts], 1)
 
 
+class Axes(nn.Module):
+    """Convolutions whose stride, padding and dilation differ from axis to axis, by both kernels."""
+
+    def __init__(self):
+        super().__init__()
+        self.wide = nn.Conv2d(4, 40, (5, 3), stride=(2, 1), padding=(2, 1), dilation=(1, 2))
+        self.apart = nn.Conv2d(4, 4, (3, 5), stride=(1, 3), padding=(0, 2), dilation=(2, 1), groups=4)
+
+    def forward(self, x):
+        return torch.cat([self.wide(x).flatten(), self.apart(x).flatten()])
+
+
+class Places(nn.Module):
+    """grid_sample between elements and at the nearest, with every edge, aligned or not, at places well past the plane."""
+
+    def forward(self, x):
+        grid = x[:, :2, :5].permute(0, 2, 3, 1) * 1.7
+        parts = [F.grid_sample(x, grid, mode=mode, padding_mode=edge, align_corners=corners)
+            for mode in ('bilinear', 'nearest') for edge in ('zeros', 'border', 'reflection') for corners in (False, True)]
+        return torch.cat([part.flatten(1) for part in parts], 1)
+
+
+class Picks(nn.Module):
+    """topk and arithmetic on the places it gives, stacks, grids, constants, unit vectors, and zeros as long as the input or longer."""
+
+    def forward(self, x):
+        n = x.shape[0]
+        best, at = torch.topk(x, 6, dim=-1)
+        least, low = x.topk(3, largest=False)
+        tall = x.reshape(n, 8, 5).topk(4, dim=1)[0]
+        where = torch.stack([(at % 8) * 4.0 + 2.0, (at // 8) * 4.0 + 2.0], -1) / torch.tensor([64.0, 40.0])
+        turned = torch.stack([(at - 21) % 7, (at - 21) // 7, torch.remainder(at, -6)], 1)
+        y, across = torch.meshgrid(torch.linspace(0.5, 3.5, 4) / 4, torch.linspace(-1.0, 1.0, 5), indexing='ij')
+        u, v = torch.meshgrid(torch.arange(5.0), torch.arange(8.0), indexing='xy')
+        out = torch.zeros(n * 2, 4)
+        out += x[:, :8].reshape(n * 2, 4)
+        fixed = torch.zeros(2, 20)
+        fixed += torch.stack([y.flatten(), across.flatten()])
+        parts = [best, at, least, low, tall, where, turned, out.reshape(n, 8), x * (u * v).flatten(), x[:, :20] + fixed[1], x[:, :20] * fixed[0],
+            F.normalize(x, dim=-1), F.normalize(x.reshape(n, 8, 5), dim=1), torch.linalg.vector_norm(x, dim=1, keepdim=True)]
+        return torch.cat([part.flatten(1).to(x.dtype) for part in parts], 1)
+
+
+class WritesOverZeros(nn.Module):
+    def forward(self, x):
+        kept = torch.zeros(8)
+        part = kept[2:5]
+        kept += x
+        return part * 2.0 + x[:3]
+
+
+class Cubic(nn.Module):
+    def forward(self, x):
+        return F.grid_sample(x, x[:, :2].permute(0, 2, 3, 1), mode='bicubic', align_corners=False) + x.flatten().topk(33)[0].sum()
+
+
 def write(name, model, example, free=None, longer=None, runs=True, training=False, exact=False):
     """Exports a model and runs it. exact runs it in double precision, where PyTorch's own rounding would hide ours."""
     model.train(training)
@@ -628,3 +684,9 @@ write('ends', Ends(), torch.randn(2, 3, 9), 2, torch.randn(2, 3, 40))
 write('sizes', Sizes(), torch.randn(1, 2, 6, 10))
 write('letters', Letters(), torch.randn(2, 2, 6, 3))
 write('trims', Trims(), torch.randn(2, 100), 1, torch.randn(2, 333), exact=True)
+
+write('axes', Axes(), torch.randn(2, 4, 21, 17))
+write('places', Places(), torch.randn(2, 3, 7, 9), 0, torch.randn(5, 3, 7, 9))
+write('picks', Picks(), torch.randn(3, 40), 0, torch.randn(11, 40))
+write('writes_over_zeros', WritesOverZeros(), torch.randn(8), runs=False)
+write('cubic', Cubic(), torch.randn(1, 2, 6, 7), runs=False)
