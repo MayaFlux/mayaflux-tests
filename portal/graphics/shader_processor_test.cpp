@@ -5,6 +5,8 @@
 
 #include "../../support/vulkan_test_support.hpp"
 
+#include "../../support/live_commands.hpp"
+
 #include "MayaFlux/Buffers/Shaders/ShaderProcessor.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
@@ -1088,6 +1090,57 @@ void main() {
         std::vector<uint8_t> actual(buffer->get_size_bytes());
         ASSERT_TRUE(processor.download_bound("data", actual.data(), actual.size()));
         EXPECT_FLOAT_EQ(read_bytes<float>(actual, 0), 7.0F);
+    }
+
+    TEST_F(ShaderProcessorDeviceTest, ADeferredProcessorTellsOfEachDispatchOnceAndKeepsNoneOfThem)
+    {
+        constexpr size_t k_cycles = 40;
+        ShaderProcessorProbe processor(compute_config(), true);
+        auto buffer = tracked_buffer(4 * sizeof(float));
+        processor.bind_buffer("data", buffer);
+        buffer->set_data({ Kakshya::DataVariant(std::vector<float>(4, 0.0F)) });
+        processor.set_push_constant_data(std::array<float, 2> { 1.0F, 1.0F });
+        processor.set_deferred_submission(true);
+        const LiveCommands commands;
+
+        for (size_t cycle = 0; cycle < k_cycles; ++cycle) {
+            processor.processing_function(buffer);
+            EXPECT_EQ(processor.dispatch_completions, cycle) << "told before or twice";
+            Portal::Graphics::get_shader_foundry().wait_submitted();
+        }
+        EXPECT_TRUE(processor.resolve_pending_dispatch(false));
+        EXPECT_FALSE(processor.resolve_pending_dispatch(false));
+        EXPECT_FALSE(processor.resolve_pending_dispatch(true));
+        EXPECT_EQ(processor.dispatch_completions, k_cycles);
+        EXPECT_EQ(commands.count(), 0U);
+
+        std::vector<uint8_t> actual(buffer->get_size_bytes());
+        ASSERT_TRUE(processor.download_bound("data", actual.data(), actual.size()));
+        EXPECT_FLOAT_EQ(read_bytes<float>(actual, 0), static_cast<float>(k_cycles));
+    }
+
+    TEST_F(ShaderProcessorDeviceTest, LeavingDeferredSubmissionFinishesThePendingDispatchFirst)
+    {
+        ShaderProcessorProbe processor(compute_config(), true);
+        auto buffer = tracked_buffer(4 * sizeof(float));
+        processor.bind_buffer("data", buffer);
+        buffer->set_data({ Kakshya::DataVariant(std::vector<float>(4, 2.0F)) });
+        processor.set_push_constant_data(std::array<float, 2> { 3.0F, 1.0F });
+        const LiveCommands commands;
+        processor.set_deferred_submission(true);
+        processor.processing_function(buffer);
+
+        processor.set_deferred_submission(false);
+        EXPECT_FALSE(processor.is_dispatch_pending());
+        EXPECT_EQ(processor.dispatch_completions, 1U);
+        processor.processing_function(buffer);
+        EXPECT_FALSE(processor.is_dispatch_pending());
+        EXPECT_EQ(processor.dispatch_completions, 1U) << "only a deferred dispatch is told of";
+        EXPECT_EQ(commands.count(), 0U);
+
+        std::vector<uint8_t> actual(buffer->get_size_bytes());
+        ASSERT_TRUE(processor.download_bound("data", actual.data(), actual.size()));
+        EXPECT_FLOAT_EQ(read_bytes<float>(actual, 0), 22.0F);
     }
 
 }

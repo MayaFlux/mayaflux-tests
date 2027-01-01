@@ -1,4 +1,5 @@
 #include "../support/forma_rig.hpp"
+#include "../support/live_commands.hpp"
 #include "../support/test_metadata.hpp"
 
 #include "MayaFlux/Buffers/Geometry/ComputeMeshBuffer.hpp"
@@ -184,6 +185,31 @@ TEST_F(RenderConfigCarryTest, PickImageTakesAnOccluderAndLetsItBecomePickable)
     EXPECT_TRUE(picking.add(buffer));
     EXPECT_TRUE(picking.occlude(buffer));
     EXPECT_NO_THROW(picking.remove(buffer));
+}
+
+TEST_F(RenderConfigCarryTest, PickImageAskedOverAndOverKeepsAtMostTheCopyItWaitsFor)
+{
+    auto buffer = triangle();
+    ASSERT_NE(buffer, nullptr);
+    buffer_manager->add_buffer(buffer, Buffers::ProcessingToken::GRAPHICS_BACKEND);
+    buffer->setup_rendering({ .target_window = window });
+    const auto view = [] { return Kinesis::ViewTransform {}; };
+    const Kinesis::AABB2D bounds { .min = glm::vec2(-1.F), .max = glm::vec2(1.F) };
+    const LiveCommands commands;
+
+    {
+        Portal::Forma::PickImage picking(64, 64);
+        ASSERT_TRUE(picking.add(buffer));
+        const auto to_local = picking.to_local(buffer, view, bounds);
+        for (int i = 0; i < 40; ++i) {
+            static_cast<void>(to_local({ 0.F, 0.F }));
+            static_cast<void>(to_local({ 0.1F, 0.F }));
+            Portal::Graphics::get_shader_foundry().wait_submitted();
+        }
+        EXPECT_LE(commands.count(), 1U);
+        static_cast<void>(to_local({ 0.2F, 0.F }));
+    }
+    EXPECT_EQ(commands.count(), 0U) << "destroyed with a copy in flight";
 }
 
 }

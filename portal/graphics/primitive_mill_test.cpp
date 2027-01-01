@@ -3,6 +3,7 @@
 
 
 #include "../../support/vulkan_test_support.hpp"
+#include "../../support/live_commands.hpp"
 
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Portal/Graphics/LayoutTranslator.hpp"
@@ -623,6 +624,26 @@ namespace {
         EXPECT_EQ(mill.milled_count(), 0U);
         EXPECT_EQ(mill.mill(buffer, runs, MillView {}), 3U);
         EXPECT_NE(mill.output(), nullptr);
+    }
+
+    TEST_F(PrimitiveMillDeviceTest, ManyMillsInFlightAreEachLetGoOfAndTheLastOneIsRight)
+    {
+        PrimitiveMill mill(plane_spec(), 2);
+        const auto buffer = source_buffer({ vertex(0, 0, 0), vertex(1, 0, 1), vertex(0, 1, 2), vertex(1, 1, 3) });
+        const LiveCommands commands;
+
+        for (uint32_t i = 0; i < 60; ++i) {
+            ASSERT_EQ(mill.mill(buffer, Runs { { PrimitiveTopology::TRIANGLE_LIST, i % 2, 3 } }, MillView {}), 3U);
+        }
+        expect_tags(read_back(mill.output(), 3 * sizeof(Vertex)), { 1, 2, 3 });
+        ASSERT_EQ(mill.mill(buffer, Runs { { PrimitiveTopology::TRIANGLE_LIST, 0, 3 } }, MillView {}), 3U);
+        EXPECT_LE(commands.count(), 1U) << "the next mill lets go of every finished one";
+
+        for (uint32_t i = 0; i < 20; ++i) {
+            ASSERT_EQ(mill.mill(buffer, Runs { { PrimitiveTopology::TRIANGLE_LIST, 0, 3 } }, MillView {}), 3U);
+        }
+        mill.release();
+        EXPECT_EQ(commands.count(), 0U) << "releasing waits for what is in flight and keeps nothing";
     }
 
     TEST_F(PrimitiveMillDeviceTest, ReleaseFreesEveryBufferOfTheOutputRing)

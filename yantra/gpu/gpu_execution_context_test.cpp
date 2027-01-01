@@ -2,6 +2,7 @@
 #include "../../support/test_metadata.hpp"
 
 #include "../../support/gpu_dispatch_test_support.hpp"
+#include "../../support/live_commands.hpp"
 
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
@@ -427,6 +428,78 @@ void main()
         EXPECT_EQ(wrong, 0);
         EXPECT_FALSE(node->is_pending());
         EXPECT_TRUE(node->is_ready());
+    }
+
+    TYPED_TEST(ShaderExecutionContextGpuTest, AComputeNodeRunsOnceForEachTimeItIsAskedAndKeepsNoDispatch)
+    {
+        const auto shader = load_compute(k_scale_words_source);
+        ASSERT_NE(shader, Portal::Graphics::INVALID_SHADER);
+        auto executor = std::make_shared<ShaderExecutionContext<>>(shader_config(shader, sizeof(ScalePush), { 16, 1, 1 }));
+        executor->input(0, ascending(k_count), GpuBufferBinding::ElementType::UINT32)
+            .output(1, k_count * sizeof(uint32_t), GpuBufferBinding::ElementType::UINT32)
+            .push(ScalePush { .count = static_cast<uint32_t>(k_count), .factor = k_factor });
+        auto node = std::make_shared<Nodes::GpuSync::GpuComputeNode>(executor);
+        int completed = 0;
+        node->on_complete([&completed](Nodes::GpuSync::GpuComputeContext&) { ++completed; });
+        const LiveCommands commands;
+
+        const auto settle = [&] {
+            for (int i = 0; i < 4; ++i) {
+                node->compute_frame();
+                foundry().wait_submitted();
+            }
+        };
+        settle();
+        EXPECT_EQ(completed, 0) << "nothing was asked for";
+        for (int asked = 1; asked <= 25; ++asked) {
+            node->set_dirty();
+            settle();
+            EXPECT_EQ(completed, asked);
+            EXPECT_FALSE(node->is_pending());
+        }
+        node->set_dirty();
+        node->compute_frame();
+        EXPECT_TRUE(node->is_pending());
+        node->set_dirty();
+        foundry().wait_submitted();
+        settle();
+        EXPECT_EQ(completed, 27) << "asked again while one was pending";
+        EXPECT_EQ(commands.count(), 0U);
+    }
+
+    TYPED_TEST(ShaderExecutionContextGpuTest, AComputeNodeWhoseDispatchCannotRunStaysIdleAndKeepsTrying)
+    {
+        auto executor = std::make_shared<ShaderExecutionContext<>>(
+            shader_config(Portal::Graphics::INVALID_SHADER, sizeof(ScalePush), { 16, 1, 1 }));
+        auto node = std::make_shared<Nodes::GpuSync::GpuComputeNode>(executor);
+        int completed = 0;
+        node->on_complete([&completed](Nodes::GpuSync::GpuComputeContext&) { ++completed; });
+        node->set_dirty();
+        for (int i = 0; i < 5; ++i) {
+            node->compute_frame();
+            EXPECT_FALSE(node->is_pending());
+            EXPECT_FALSE(node->is_ready());
+        }
+        EXPECT_EQ(completed, 0);
+    }
+
+    /** Shows a fault until submissions are followed by their points: nobody releases the fence of a node that goes. */
+    TYPED_TEST(ShaderExecutionContextGpuTest, DISABLED_ComputeNodesDestroyedWhilePendingKeepNoDispatch)
+    {
+        const auto shader = load_compute(k_scale_words_source);
+        ASSERT_NE(shader, Portal::Graphics::INVALID_SHADER);
+        const LiveCommands commands;
+        for (int i = 0; i < 10; ++i) {
+            auto executor = std::make_shared<ShaderExecutionContext<>>(shader_config(shader, sizeof(ScalePush), { 16, 1, 1 }));
+            executor->input(0, ascending(k_count), GpuBufferBinding::ElementType::UINT32)
+                .output(1, k_count * sizeof(uint32_t), GpuBufferBinding::ElementType::UINT32)
+                .push(ScalePush { .count = static_cast<uint32_t>(k_count), .factor = k_factor });
+            auto node = std::make_shared<Nodes::GpuSync::GpuComputeNode>(executor);
+            node->set_dirty();
+            node->compute_frame();
+            EXPECT_TRUE(node->is_pending());
+        }
+        EXPECT_EQ(commands.count(), 0U);
     }
 
     TYPED_TEST(ShaderExecutionContextGpuTest, RecordedDispatchIsReadBackOnCollect)

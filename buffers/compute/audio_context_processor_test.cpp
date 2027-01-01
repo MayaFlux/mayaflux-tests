@@ -2,6 +2,7 @@
 #include "../../support/test_metadata.hpp"
 
 #include "../../support/gpu_dispatch_test_support.hpp"
+#include "../../support/live_commands.hpp"
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/AudioCompute/AudioContextProcessor.hpp"
@@ -300,6 +301,30 @@ void main() {
 
         EXPECT_NO_THROW(processor->on_detach(child));
         foundry().wait_submitted();
+    }
+
+    TYPED_TEST(AudioContextProcessorGpuTest, ALongRunKeepsNoFinishedDispatchAndDetachingKeepsNone)
+    {
+        constexpr uint32_t k_depth = 3;
+        auto child = this->make_child(64);
+        auto processor = std::make_shared<AudioContextProcessor>(&invert_context, k_depth);
+        child->set_default_processor(processor);
+        const LiveCommands commands;
+
+        for (int block = 0; block < 100; ++block) {
+            const auto input = ramp(64, block);
+            this->run(child, input);
+            if (block >= static_cast<int>(k_depth)) {
+                audio_context_processor_expect_bits_equal(child->get_data(),
+                    audio_context_processor_sign_flipped(ramp(64, block - static_cast<int>(k_depth))));
+            }
+        }
+        EXPECT_EQ(processor->missed(), uint64_t { 0 });
+        EXPECT_LE(commands.count(), size_t { k_depth });
+
+        processor->on_detach(child);
+        EXPECT_EQ(commands.count(), 0U);
+        EXPECT_NO_THROW(processor->on_detach(child));
     }
 
     TYPED_TEST(AudioContextProcessorGpuTest, AnEmptyChildIsLeftAlone)

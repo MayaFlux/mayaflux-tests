@@ -89,6 +89,26 @@ namespace {
         recording.wait();
     }
 
+    TYPED_TEST(GpuDispatchRecorderTest, ASubmissionThatIsOverStaysOverHoweverOftenAndLateItIsAsked)
+    {
+        GpuDispatchRecorder recording(true);
+        static_cast<void>(recording.command());
+        const auto first = recording.submit();
+        foundry().wait_submitted();
+        EXPECT_TRUE(recording.is_complete(first));
+        EXPECT_TRUE(recording.is_complete(first));
+        recording.wait();
+        EXPECT_TRUE(recording.is_complete(first));
+
+        for (int i = 0; i < 20; ++i) {
+            static_cast<void>(recording.command());
+            static_cast<void>(recording.submit());
+        }
+        foundry().wait_submitted();
+        EXPECT_TRUE(recording.is_complete(first));
+        recording.wait();
+    }
+
     TYPED_TEST(GpuDispatchRecorderTest, WaitLeavesNothingOutstanding)
     {
         GpuDispatchRecorder recording(true);
