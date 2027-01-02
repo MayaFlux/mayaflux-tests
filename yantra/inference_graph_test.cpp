@@ -1070,5 +1070,130 @@ namespace {
         EXPECT_THROW(graph.stream(input, { .hop_size = 4, .after = 4 }), std::invalid_argument) << "declared already";
     }
 
+    /** How a graph over [1, 1, samples] made by build reads a stream, or why it cannot be said. */
+    std::expected<InferenceGraph::Stream, std::string> settings_of(const std::function<InferenceGraph::Value(InferenceGraph&, InferenceGraph::Value)>& build)
+    {
+        InferenceGraph graph;
+        const auto input = graph.input(floats({ 1, 1, 0 }));
+        graph.output(build(graph, input));
+        auto settings = graph.stream_settings(input);
+        if (settings) {
+            EXPECT_NO_THROW(graph.stream(input, *settings)) << "what was worked out describes the graph";
+        }
+        return settings;
+    }
+
+    InferenceGraph::Value layered(InferenceGraph& graph, InferenceGraph::Value from, const nn::Conv1d& layer)
+    {
+        return graph.add(layer, { from }, { graph.weight(nn::TensorRequirement { "w", { layer.c_out, layer.c_in, layer.kernel } }) });
+    }
+
+    TEST(InferenceStreamSettingsTest, StridesWindowsAndPaddingSayHowAStreamIsRead)
+    {
+        using Graph = InferenceGraph;
+        using Value = InferenceGraph::Value;
+        using Stream = InferenceGraph::Stream;
+        const auto expect = [](const std::expected<Stream, std::string>& got, const Stream& want) {
+            ASSERT_TRUE(got) << got.error();
+            EXPECT_EQ(*got, want) << std::format("{} {} {} {}", got->hop_size, got->before, got->after, got->context);
+        };
+        expect(settings_of([](Graph& graph, Value in) { return layered(graph, in, { .c_in = 1, .c_out = 4, .kernel = 400, .stride = 160 }); }),
+            { .hop_size = 160, .after = 400 });
+        expect(settings_of([](Graph& graph, Value in) {
+            return layered(graph, layered(graph, in, { .c_in = 1, .c_out = 4, .kernel = 10, .stride = 5 }), { .c_in = 4, .c_out = 2, .kernel = 3, .stride = 2, .dilation = 2 });
+        }),
+            { .hop_size = 10, .after = 30 });
+        expect(settings_of([](Graph& graph, Value in) { return layered(graph, in, { .c_in = 1, .c_out = 1, .kernel = 5, .pad = 2 }); }),
+            { .hop_size = 1, .after = 1, .context = 2 });
+        expect(settings_of([](Graph& graph, Value in) {
+            return layered(graph, layered(graph, in, { .c_in = 1, .c_out = 4, .kernel = 16, .stride = 4, .pad = 6 }), { .c_in = 4, .c_out = 2, .kernel = 3, .pad = 1 });
+        }),
+            { .hop_size = 4, .after = 4, .context = 3 });
+        expect(settings_of([](Graph& graph, Value in) { return graph.add(nn::Reshape { { 0, 32 } }, { in }); }), { .hop_size = 32, .after = 32 });
+        expect(settings_of([](Graph& graph, Value in) {
+            const auto frames = graph.add(nn::Reshape { { 0, 32 } }, { in });
+            return graph.add(nn::Reduce { .axis = 1 }, { frames });
+        }),
+            { .hop_size = 32, .after = 32 });
+        expect(settings_of([](Graph& graph, Value in) {
+            const auto turned = graph.add(nn::Permute { { 1, 0 } }, { graph.add(nn::Reshape { { 4, 0 } }, { layered(graph, in, { .c_in = 1, .c_out = 4, .kernel = 8, .stride = 8 }) }) });
+            return graph.add(nn::Softmax { .axis = 1 }, { turned });
+        }),
+            { .hop_size = 8, .after = 8 });
+    }
+
+    TEST(InferenceStreamSettingsTest, WhatHasToSeeTheWholeSignalIsNamedWithItsStep)
+    {
+        using Graph = InferenceGraph;
+        using Value = InferenceGraph::Value;
+        const auto refuses = [](const std::function<Value(Graph&, Value)>& build, std::string_view layer) {
+            const auto got = settings_of(build);
+            ASSERT_FALSE(got) << layer;
+            EXPECT_NE(got.error().find(std::format(", {}, ", layer)), std::string::npos) << got.error();
+        };
+        const auto steps = [](Graph& graph, Value in) { return graph.add(nn::Reshape { { 0, 8 } }, { in }); };
+        const auto across = [steps](Graph& graph, Value in) { return graph.add(nn::Permute { { 1, 0 } }, { steps(graph, in) }); };
+        refuses([&](Graph& graph, Value in) { const auto x = across(graph, in); return graph.add(nn::AttentionScores {}, { x, x }); }, "AttentionScores");
+        refuses([&](Graph& graph, Value in) { return graph.add(nn::Softmax { .axis = 0 }, { steps(graph, in) }); }, "Softmax");
+        refuses([&](Graph& graph, Value in) { return graph.add(nn::Normalize { .axis = 2, .affine = nn::NormAffine::None }, { in }); }, "Normalize");
+        refuses([&](Graph& graph, Value in) { return graph.add(nn::Reduce { .axis = 2 }, { in }); }, "Reduce");
+        refuses([&](Graph& graph, Value in) { return graph.add(nn::Scan { .axis = 2 }, { in }); }, "Scan");
+        refuses([&](Graph& graph, Value in) { return graph.add(nn::Slice { .axis = 2, .count = 4 }, { in }); }, "Slice");
+        refuses([&](Graph& graph, Value in) { return graph.add(nn::Combine {}, { in, graph.add(nn::Positions { .like = 2 }, { in }) }); }, "Combine");
+        refuses([&](Graph& graph, Value in) { return graph.add(nn::Resize { .height = 1, .width = 16 }, { in }); }, "Resize");
+        refuses([&](Graph& graph, Value in) {
+            return graph.add(Graph::Custom { .shape = [](std::span<const TensorSpec> inputs) -> std::expected<TensorSpec, std::string> { return inputs[0]; },
+                                 .stages = [](const Graph::CustomCall&) { return std::vector<DependencyStage> {}; } },
+                { in });
+        },
+            "Custom");
+        refuses([&](Graph& graph, Value in) {
+            const auto named = [&](Shape shape) { return graph.weight(nn::TensorRequirement { "w", std::move(shape) }); };
+            const auto first = named({ 24, 8 });
+            return graph.add(nn::Gru { .hidden = 8, .reverse = true }, { steps(graph, in) }, { first, named({ 24, 8 }) }, { graph.state({ 1, 8 }) });
+        },
+            "Gru");
+
+        InferenceGraph fixed;
+        const auto window = fixed.input(floats({ 1, 1, 512 }));
+        fixed.output(fixed.add(nn::Map {}, { window }));
+        EXPECT_FALSE(fixed.stream_settings(window));
+        EXPECT_THROW(fixed.stream(window), std::invalid_argument);
+        EXPECT_FALSE(fixed.stream_settings(fixed.outputs().front())) << "not an input";
+    }
+
+    TEST(InferenceGraphTest, ALimitIsACountMadeBeforeTheStepItLimits)
+    {
+        InferenceGraph graph;
+        const auto in = graph.input(floats({ 8, 2 }));
+        const auto two = graph.input(floats({ 2 }));
+        const auto early = graph.add(nn::Map {}, { in });
+        const auto total = graph.add(nn::Reduce { .axis = 0 }, { graph.add(nn::Reshape { { 16 } }, { in }) });
+        const auto late = graph.add(nn::Map {}, { in });
+        graph.output(early);
+        graph.output(late);
+        EXPECT_THROW(graph.limit(in, total), std::invalid_argument) << "an input is made by no step";
+        EXPECT_THROW(graph.limit(early, total), std::invalid_argument) << "the count comes later";
+        EXPECT_THROW(graph.limit(late, InferenceGraph::Value { 99 }), std::invalid_argument);
+
+        graph.limit(late, total);
+        graph.drop_unread();
+        const std::array specs { floats({ 8, 2 }), floats({ 2 }) };
+        const auto plan = graph.plan(specs);
+        ASSERT_TRUE(plan) << plan.error();
+        uint32_t counted = 0;
+        uint32_t limited = 0;
+        for (size_t i = 0; i < graph.steps().size(); ++i) {
+            counted = graph.steps()[i].result.index == total.index ? plan->steps[i].group : counted;
+            limited = graph.steps()[i].result.index == late.index ? plan->steps[i].group : limited;
+        }
+        EXPECT_LT(counted, limited) << "nothing but the limit reads the count";
+
+        graph.limit(late, total, 2);
+        EXPECT_FALSE(graph.plan(specs)) << "there is no such axis";
+        graph.limit(late, two);
+        EXPECT_FALSE(graph.plan(specs)) << "two numbers are not a count";
+    }
+
 } // namespace
 } // namespace MayaFlux::Test

@@ -329,5 +329,35 @@ namespace {
         streamed_expect_refused<StandardPitchAnalyzer>(no_rate, "is not a rate");
     }
 
+    TYPED_TEST(StreamedAnalyzersGpuTest, SettingsLeftOpenAreWorkedOutAndGiveWhatTheWrittenOnesDo)
+    {
+        const auto audio = streamed_floats("hears.longer.in");
+        auto open = streamed_voice();
+        open.stream = InferenceGraph::Stream {};
+        StandardVadAnalyzer written(streamed_voice());
+        StandardVadAnalyzer worked_out(open);
+        const auto want = written.analyze_speech(streamed_input(audio));
+        const auto got = worked_out.analyze_speech(streamed_input(audio));
+        EXPECT_EQ(worked_out.chunk_size(), 160U);
+        EXPECT_EQ(got.probabilities, want.probabilities);
+        EXPECT_EQ(got.chunk_positions, want.chunk_positions);
+
+        const auto tensor = worked_out.probability_tensor();
+        ASSERT_NE(tensor, nullptr);
+        worked_out.reset();
+        std::ignore = worked_out.analyze_speech(streamed_input(std::vector<float>(2000, 0.0F)));
+        EXPECT_EQ(*tensor->get_data().template to_vector<float>(), want.probabilities) << "later runs write elsewhere";
+
+        for (const std::string gives : { "scores", "frequency" }) {
+            SCOPED_TRACE(gives);
+            auto pitch = streamed_pitch(gives);
+            pitch.stream = InferenceGraph::Stream {};
+            StandardPitchAnalyzer sings(pitch);
+            const auto analysis = sings.analyze_pitch(streamed_input(streamed_tone(220.0, 4000)));
+            ASSERT_GT(analysis.positions.size(), 2U);
+            EXPECT_EQ(analysis.positions[1] - analysis.positions[0], 64U);
+        }
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
