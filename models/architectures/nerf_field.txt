@@ -1,0 +1,6 @@
+run
+in 4 8 3
+out 4 3
+run
+in 6 8 3
+out 6 3

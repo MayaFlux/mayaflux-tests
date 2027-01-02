@@ -1,0 +1,14 @@
+run
+in 1 1
+in 1 4 5 8
+in 1 4 5 8
+out 1 1 50
+out 1 4 6 8
+out 1 4 6 8
+run
+in 1 1
+in 1 4 7 8
+in 1 4 7 8
+out 1 1 50
+out 1 4 8 8
+out 1 4 8 8

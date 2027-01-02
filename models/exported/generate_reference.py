@@ -1338,3 +1338,17 @@ write('through_views', ThroughViews(), torch.randn(4, 6), 0, torch.randn(9, 6))
 write('known_through_views', KnownThroughViews(), torch.randn(2, 10))
 write('may_share', MayShare(), torch.randn(3, 4), runs=False)
 write('may_share_unread', MayShareUnread(), torch.randn(3, 4))
+
+
+class Pairs(nn.Module):
+    """Places along two and three axes at once, the last of which varies, counted from either end."""
+
+    def forward(self, x):
+        n = x.shape[2]
+        rows = torch.tensor([1, 0, -1])
+        ends = torch.tensor([0, -1, 2])
+        at = torch.arange(n)
+        return torch.cat([x[rows, :, ends].flatten(), x[:, rows, ends].flatten(), x[rows, rows, ends], x[torch.zeros(1, dtype=torch.int64)[:, None], 1, at[None]].flatten(), x[0, rows[:, None], at].flatten()])
+
+
+write('pairs', Pairs(), torch.randn(2, 3, 8), 2, torch.randn(2, 3, 21))
