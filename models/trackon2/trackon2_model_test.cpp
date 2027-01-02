@@ -94,6 +94,13 @@ namespace {
             EXPECT_EQ(*values, model.features(plane)) << plane;
         }
         EXPECT_THROW(static_cast<void>(model.feature_plane(TrackOnModel::feature_planes)), std::invalid_argument);
+
+        const auto kept = model.feature_plane(3);
+        EXPECT_NE(kept->device_work(), nullptr) << "another model can take it where it lies";
+        const auto before = model.features(3);
+        static_cast<void>(step(model, 1));
+        EXPECT_NE(model.features(3), before);
+        EXPECT_EQ(*kept->get_data().to_vector<float>(), before) << "the next frame writes elsewhere";
     }
 
     TEST_F(TrackOnModelGpuTest, TracksThroughAHiddenFrameAndALateJoinAsTheTorchReadingDoes)

@@ -7,7 +7,7 @@
 
 #include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
-#include "MayaFlux/Yantra/Executors/TensorKernels/Weights.hpp"
+#include "MayaFlux/Yantra/Inference/WeightPacking.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
 

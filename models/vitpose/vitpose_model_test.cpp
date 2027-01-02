@@ -5,6 +5,7 @@
 #include "vitpose_support.hpp"
 
 #include "MayaFlux/Yantra/Inference/WeightFile.hpp"
+#include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
 #include "MayaFlux/Yantra/Inference/Models/VitPoseModel.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vitpose_weights, ::MayaFlux::Test::Meta::Capability::repo_assets, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -119,6 +120,11 @@ namespace {
             }
         }
         EXPECT_THROW(static_cast<void>(model.heatmaps(2)), std::out_of_range);
+        EXPECT_THROW(static_cast<void>(model.heatmap_tensor(2)), std::out_of_range);
+        const auto alone = model.heatmap_tensor(1);
+        ASSERT_NE(alone, nullptr);
+        EXPECT_EQ(alone->spec().shape.front(), 1U);
+        EXPECT_EQ(*alone->get_data().to_vector<float>(), model.heatmaps(1));
     }
 
     TEST_F(VitPoseModelGpuTest, WholeBodyStableJointsMatchTheTorchReading)

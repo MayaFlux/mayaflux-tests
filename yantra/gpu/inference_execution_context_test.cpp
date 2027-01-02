@@ -11,7 +11,8 @@
 #include "MayaFlux/Yantra/ComputePipeline.hpp"
 #include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
 #include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
-#include "MayaFlux/Yantra/Executors/TensorKernels/Blocks.hpp"
+#include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
+#include "MayaFlux/Yantra/Inference/Models/TransformerBlock.hpp"
 #include "MayaFlux/Yantra/Transformers/GpuTransformer.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
@@ -392,7 +393,7 @@ namespace {
         EXPECT_EQ(run(0, 30), whole);
     }
 
-    TYPED_TEST(InferenceExecutionContextTest, ATransformerBlockAsAGraphGivesWhatTheBlockOfStagesGives)
+    TYPED_TEST(InferenceExecutionContextTest, ATransformerBlockGivesWhatItsLayersAddedOneByOneGive)
     {
         constexpr uint32_t width = 32;
         constexpr uint32_t heads = 4;
@@ -428,36 +429,19 @@ namespace {
         const auto got = context.read(out);
         const auto rows = context.read(scores);
 
-        Yantra::ShaderExecutionContext<> plain(Yantra::GpuComputeConfig { .shader_path = nn::map_shader, .workgroup_size = { nn::element_workgroup, 1, 1 }, .push_constant_size = sizeof(nn::MapPC) });
-        ASSERT_TRUE(plain.ensure_gpu_ready());
-        uint32_t next = 0;
-        const auto buffer = [&](size_t count) {
-            plain.ensure_shared_buffer(0, next, count, Yantra::GpuBufferBinding::ElementType::FLOAT32);
-            return plain.shared_buffer_address(0, next++);
+        ASSERT_EQ(weights.set.tensors.size(), 16U);
+        InferenceGraph block_graph;
+        const auto tokens_in = block_graph.input(floats({ width, 0 }));
+        const auto layer = [&](size_t first) -> Yantra::TransformerBlock::Layer {
+            const auto named = [&](size_t i) { return block_graph.weight(nn::TensorRequirement { weights.set.tensors[i].spec().name, weights.set.tensors[i].spec().shape }); };
+            const auto weight = named(first);
+            return { weight, named(first + 1) };
         };
-        const auto fill = [&](uint32_t binding, const std::vector<float>& from) {
-            plain.upload_shared_raw(0, binding, reinterpret_cast<const uint8_t*>(from.data()), from.size() * sizeof(float));
-        };
-        const size_t size = static_cast<size_t>(width) * tokens;
-        const nn::TransformerBuffers buffers { .hidden = buffer(size), .normed = buffer(size), .stats = buffer(2 * tokens),
-            .query = buffer(size), .key = buffer(size), .value = buffer(size), .scores = buffer(static_cast<size_t>(heads) * tokens * tokens),
-            .expanded = buffer(static_cast<size_t>(expanded) * tokens) };
-        fill(0, values);
-        std::vector<uint64_t> at;
-        for (size_t i = 0; i < weights.set.tensors.size(); ++i) {
-            const auto held = weights.values(i);
-            at.push_back(buffer(held.size()));
-            fill(next - 1, held);
-        }
-        ASSERT_EQ(at.size(), 16U);
-        const nn::TransformerWeights block { .norm_attention = at[0], .norm_attention_bias = at[1], .query = at[2], .query_bias = at[3],
-            .key = at[4], .key_bias = at[5], .value = at[6], .value_bias = at[7], .output = at[8], .output_bias = at[9],
-            .norm_feed = at[10], .norm_feed_bias = at[11], .expand = at[12], .expand_bias = at[13], .reduce = at[14], .reduce_bias = at[15] };
-        std::vector<DependencyStage> stages;
-        nn::append_transformer_block(stages, block, buffers, width, heads, expanded, tokens, epsilon);
-        plain.record_stages(stages);
-        std::vector<float> want(size);
-        plain.download_shared(0, 0, want.data(), want.size() * sizeof(float));
+        const Yantra::TransformerBlock block { .norm_attention = layer(0), .query = layer(2), .key = layer(4), .value = layer(6),
+            .output = layer(8), .norm_feed = layer(10), .expand = layer(12), .reduce = layer(14) };
+        block_graph.output(Yantra::add_transformer_block(block_graph, tokens_in, block, 0, width, heads, expanded, epsilon));
+        InferenceExecutionContext whole(block_graph, weights.set);
+        const auto want = whole.run(values);
 
         EXPECT_EQ(got, want);
         ASSERT_EQ(rows.size(), static_cast<size_t>(heads) * tokens * tokens);

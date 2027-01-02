@@ -5,7 +5,7 @@
 
 #include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
-#include "MayaFlux/Yantra/Executors/TensorKernels/Weights.hpp"
+#include "MayaFlux/Yantra/Inference/WeightPacking.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan>() }))
 
@@ -120,7 +120,8 @@ namespace {
         constexpr size_t input_binding = 1;
         constexpr size_t output_binding = 2;
         constexpr auto f32 = GpuBufferBinding::ElementType::FLOAT32;
-        TK::upload_packed_weights(context, 0, weights_binding, *packed);
+        context.ensure_shared_buffer(0, weights_binding, packed->values.size(), f32);
+        context.upload_shared_raw(0, weights_binding, reinterpret_cast<const uint8_t*>(packed->values.data()), packed->values.size() * sizeof(float));
         context.ensure_shared_buffer(0, input_binding, 3, f32);
         context.ensure_shared_buffer(0, output_binding, 3, f32);
         const std::array<float, 3> input { 1.0F, 2.0F, 3.0F };
