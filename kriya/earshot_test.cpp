@@ -10,6 +10,7 @@
 #include "MayaFlux/Kriya/Earshot.hpp"
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
 #include "MayaFlux/Yantra/ComputePipeline.hpp"
+#include "MayaFlux/Yantra/FunctionalOperation.hpp"
 #include "MayaFlux/Yantra/Data/DataIO.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract }))
@@ -254,6 +255,55 @@ namespace {
         EXPECT_EQ(earshot->dropped(), 4U);
         ASSERT_EQ(consumer->taken.size(), 2U);
         EXPECT_EQ(consumer->taken[1], 5.0);
+    }
+
+    /** A submittable consumer that takes its time and keeps every sample it is given. */
+    struct SlowListener {
+        using input_type = Yantra::Datum<std::vector<Kakshya::DataVariant>>;
+
+        bool submit(const input_type& heard)
+        {
+            const auto& samples = std::get<std::vector<double>>(heard.data.front());
+            taken.insert(taken.end(), samples.begin(), samples.end());
+            parts.push_back(samples.size());
+            regions.push_back(heard.facets.get(Kriya::heard_regions())->regions.size());
+            done = false;
+            return true;
+        }
+        [[nodiscard]] bool ready() const { return done; }
+        std::optional<int> collect() { return 0; }
+
+        std::vector<double> taken;
+        std::vector<size_t> parts;
+        std::vector<size_t> regions;
+        bool done { true };
+    };
+
+    TEST_F(EarshotTest, ACutThatKeepsAllGivesASlowConsumerEverythingItMissedInOnePart)
+    {
+        const auto slow = std::make_shared<SlowListener>();
+        const auto beside = std::make_shared<SlowListener>();
+        earshot->hook(slow, [](int) { });
+        earshot->hook(beside, [](int) { });
+        beside->done = true;
+        earshot->keep_all();
+        start();
+        EXPECT_THROW(earshot->keep_all(), std::logic_error);
+
+        const int total = static_cast<int>(Earshot::k_backlog) + 12;
+        for (int i = 0; i < total; ++i) {
+            hear();
+            frame();
+            beside->done = true;
+        }
+        slow->done = true;
+        frame(2);
+
+        EXPECT_EQ(earshot->dropped(), 0U);
+        ASSERT_EQ(slow->parts.size(), 2U) << "the first, and all that waited";
+        EXPECT_EQ(slow->parts[1], slow->parts[0] * static_cast<size_t>(total - 1));
+        EXPECT_EQ(slow->regions, (std::vector<size_t> { 1, static_cast<size_t>(total - 1) }));
+        EXPECT_EQ(slow->taken, beside->taken) << "the same sound as one that kept up";
     }
 
     TEST_F(EarshotTest, ARefusedSubmissionOrDispatchIsCountedAndDoesNotStallWhatFollows)
@@ -626,6 +676,48 @@ namespace {
         ASSERT_EQ(ruled.size(), 1U);
         ASSERT_EQ(piped[0].size(), 1U);
         EXPECT_EQ(piped, ruled);
+    }
+
+    TEST_F(EarshotTest, APipelineWhoseDataChangesItsTypeMissesNothingWhereItsCutKeepsAll)
+    {
+        using Heard = std::vector<Kakshya::DataVariant>;
+        using Totals = Eigen::VectorXd;
+        auto halved = std::make_shared<Yantra::FunctionalOperation<Heard>>([kept = std::vector<double> {}](const Input& heard) mutable {
+            const auto& samples = std::get<std::vector<double>>(heard.data.front());
+            kept.insert(kept.end(), samples.begin(), samples.end());
+            std::vector<double> every_other;
+            size_t at = 0;
+            for (; at + 2 <= kept.size(); at += 2) {
+                every_other.push_back(kept[at]);
+            }
+            kept.erase(kept.begin(), kept.begin() + static_cast<std::ptrdiff_t>(at));
+            Input out { Heard { std::move(every_other) } };
+            out.facets = heard.facets;
+            return out;
+        });
+        auto counted = std::make_shared<Yantra::FunctionalOperation<Heard, Totals>>([](const Input& heard) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+            return Yantra::Datum<Totals>(Totals::Constant(1, static_cast<double>(std::get<std::vector<double>>(heard.data.front()).size())));
+        });
+        auto pipeline = std::make_shared<Yantra::ComputationPipeline<Heard, Totals>>();
+        pipeline->add_operation(halved).add_operation(counted);
+
+        double total = 0.0;
+        earshot->hook(pipeline, [&](const Yantra::Datum<Totals>& result) { total += result.data[0]; });
+        earshot->keep_all();
+        start();
+        const int blocks = static_cast<int>(Earshot::k_backlog) * 4;
+        for (int i = 0; i < blocks; ++i) {
+            hear();
+            frame();
+        }
+        const double want = static_cast<double>(block()) * blocks / 2.0;
+        for (int i = 0; i < 2000 && total < want; ++i) {
+            frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        EXPECT_EQ(total, want);
+        EXPECT_EQ(earshot->dropped(), 0U);
     }
 
     TEST_F(EarshotTest, AProcessCallAndAMatrixChainBothComeBack)

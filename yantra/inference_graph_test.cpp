@@ -1056,7 +1056,11 @@ namespace {
         EXPECT_TRUE(refused({ 0 }, { .hop_size = 4, .after = 4, .max_results = 0 }));
         EXPECT_TRUE(refused({ 0 }, { .hop_size = 4, .before = 4, .after = 4 })) << "the first run has a result too many";
         EXPECT_TRUE(refused({ 0 }, { .hop_size = 3, .after = 4 })) << "the steps do not fit the graph";
-        EXPECT_TRUE(refused({ 2, 0 }, { .hop_size = 4, .after = 4 })) << "two channels";
+        EXPECT_FALSE(refused({ 2, 0 }, { .hop_size = 4, .after = 4 })) << "two channels";
+        EXPECT_TRUE(refused({ 0, 0 }, { .hop_size = 4, .after = 4 })) << "two lengths that vary";
+        EXPECT_TRUE(refused({ 2, 0 }, { .hop_size = 4, .after = 4, .axis = 0 })) << "an axis that is not the one that varies";
+        EXPECT_TRUE(refused({ 2, 8 }, { .hop_size = 8, .after = 8 })) << "a fixed shape that does not say its axis";
+        EXPECT_FALSE(refused({ 2, 8 }, { .hop_size = 8, .after = 8, .axis = 1 }));
         EXPECT_TRUE(refused({ 1, 8 }, { .hop_size = 4, .after = 4 })) << "a fixed length that is not read whole";
         EXPECT_TRUE(refused({ 1, 8 }, { .hop_size = 8, .after = 8, .context = 1 }));
         EXPECT_TRUE(refused({ 0 }, { .hop_size = 4, .after = 4, .context = 3 }, Use::Carried));
