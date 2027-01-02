@@ -796,7 +796,7 @@ write('residual', Residual(), torch.randn(3, 3, 16, 24))
 write('sequence', Sequence(), torch.randn(1, 4, 31), 2, torch.randn(1, 4, 50))
 write('shared', Shared(), torch.randn(2, 5, 6))
 write('planes', Planes(), torch.randn(1, 2, 6, 7))
-write('writes_over_view', WritesOverView(), torch.randn(3, 4), runs=False)
+write('writes_over_view', WritesOverView(), torch.randn(3, 4))
 write('unknown', Unknown(), torch.randn(3, 4), runs=False)
 write('masked', Masked(), torch.randn(1, 2, 5, 4))
 write('last_state', LastState(), torch.randn(1, 5, 4))
@@ -848,7 +848,7 @@ write('sorts', Sorts(), torch.randn(2, 3, 50), 0, torch.randn(4, 3, 50))
 write('planes_of_bins', PlanesOfBins(), 0.25 * torch.randn(2, 3, 6, 5), exact=True)
 write('names', Names(), 0.5 * torch.randn(2, 3, 7, 4), 0, 0.5 * torch.randn(5, 3, 7, 4), exact=True)
 write('roomier', Roomier(), torch.randn(2, 2, 3, 6, 5))
-write('writes_over_zeros', WritesOverZeros(), torch.randn(8), runs=False)
+write('writes_over_zeros', WritesOverZeros(), torch.randn(8))
 write('cubic', Cubic(), torch.randn(1, 2, 6, 7))
 
 
@@ -1263,3 +1263,78 @@ write('turned', Turned(), torch.randn(2, 3, 2, 4, 3, 2))
 write('frames', Frames(), torch.randn(1, 1, 100), 2, torch.randn(1, 1, 377))
 write('one_number', OneNumber(), torch.tensor(0.6))
 write('tables', Tables(), torch.randn(2, 40, 40), exact=True)
+
+
+class ThroughViews(nn.Module):
+    """Writes to parts of a tensor, seen by the tensor and its other parts, and writes to the tensor, seen by parts taken before."""
+
+    def forward(self, x):
+        a = x * 2.0
+        a[:, 0].div_(4.0)
+        b = x + 1.0
+        inner = b[:, 1:5]
+        other = b[:, 3:]
+        inner[:, 1:3].mul_(-3.0)
+        c = x * 0.5
+        early = c[:, 2:4]
+        c.add_(1.0)
+        later = early * 1.0
+        early.fill_(0.25)
+        d = x - 1.0
+        d[:, ::2] = x[:, 1:4] * 10.0
+        d[:, 5] = 7.0
+        e = x * 3.0
+        left, middle, right = e.split([1, 2, 3], 1)
+        middle.mul_(-1.0)
+        right.copy_(x[:, :1])
+        f = x * 1.5
+        f.unflatten(1, (2, 3)).transpose(1, 2)[:, 1].add_(100.0)
+        g = x * 1.0
+        g[2:].mul_(5.0)
+        g[0] = 9.0
+        h = torch.zeros(1, 6).expand(x.shape[0], 6).clone()
+        h[:, 1:3] = x[:, :2]
+        k = x * 1.0
+        row = k.unbind(1)[3]
+        same = row.relu_()
+        k[:, 2:].zero_()
+        return torch.cat([a, b, inner, other, c, early, later, d, e, left, middle, right, f, g, h, k, row[:, None], same[:, None]], 1)
+
+
+class KnownThroughViews(nn.Module):
+    """Values known beforehand written through their views, and then computed ones over them."""
+
+    def forward(self, x):
+        grid = torch.stack(torch.meshgrid(torch.arange(4.0), torch.arange(5.0), indexing='ij'), -1)
+        grid[..., 0] /= 4.0
+        grid[..., 1] /= 5.0
+        whole = torch.zeros(6, dtype=torch.int64)
+        whole[1:3] = torch.tensor([2.9, -2.9])
+        whole[4:].fill_(3)
+        kept = torch.zeros(2, 20)
+        part = kept[1]
+        kept[:, 5:15] = x
+        part[:2] = 4.0
+        return torch.cat([(grid.flatten(0, 1).t() * 2.0).flatten(), whole.to(x.dtype), kept.flatten(), part])
+
+
+class MayShare(nn.Module):
+    """Whether a reshape shares its memory depends on how PyTorch laid the tensor out."""
+
+    def forward(self, x):
+        y = x * 2.0
+        y.transpose(0, 1).reshape(-1).relu_()
+        return y
+
+
+class MayShareUnread(nn.Module):
+    def forward(self, x):
+        y = (x * 2.0).transpose(0, 1).reshape(-1)
+        y[1:3].mul_(3.0)
+        return y
+
+
+write('through_views', ThroughViews(), torch.randn(4, 6), 0, torch.randn(9, 6))
+write('known_through_views', KnownThroughViews(), torch.randn(2, 10))
+write('may_share', MayShare(), torch.randn(3, 4), runs=False)
+write('may_share_unread', MayShareUnread(), torch.randn(3, 4))

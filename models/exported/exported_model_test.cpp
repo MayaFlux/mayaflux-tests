@@ -111,7 +111,8 @@ namespace {
                  "last_state", "recurrent", "separate", "up_planes", "spreads", "listen", "spectra", "masks_spectrum",
                  "ends", "sizes", "letters", "trims", "axes", "places", "picks", "finds", "running", "turns", "plain_cells", "volumes",
                  "taken", "sorts", "planes_of_bins", "names", "roomier", "projected", "cubic", "projects", "lengths", "apart", "both_halves", "sampled", "stretches", "upward", "writes", "writes_apart", "some_of", "crowd", "clones",
-                 "rounds", "judges", "shorthands", "pads_by_name", "windows", "distances", "tables", "turned", "frames", "one_number" }) {
+                 "rounds", "judges", "shorthands", "pads_by_name", "windows", "distances", "tables", "turned", "frames", "one_number",
+                 "writes_over_view", "writes_over_zeros", "through_views", "known_through_views", "may_share_unread" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -122,7 +123,7 @@ namespace {
 
     MAYAFLUX_EXPORTED_GPU_TEST(ALengthTheFileLeavesFreeMayBeAnother)
     {
-        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes", "taken", "sorts", "names", "stretches", "upward", "writes", "some_of", "crowd", "rounds", "judges", "shorthands", "frames" }) {
+        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes", "taken", "sorts", "names", "stretches", "upward", "writes", "some_of", "crowd", "rounds", "judges", "shorthands", "frames", "through_views" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -445,8 +446,7 @@ namespace {
     TEST(ExportedModelTest, WhatWouldGiveOtherNumbersIsRefused)
     {
         expect_refused(exported_path("training"), "call eval()");
-        expect_refused(exported_path("writes_over_view"), "views of");
-        expect_refused(exported_path("writes_over_zeros"), "views of");
+        expect_refused(exported_path("may_share"), "may share its memory");
         expect_refused(exported_path("stretches_by_half"), "not by a whole factor");
         expect_refused(exported_path("how_many_more"), "depends on the values");
         const auto crowd = read_exported_model(exported_path("crowd"), InferenceGraph::StateUse::Carried);
