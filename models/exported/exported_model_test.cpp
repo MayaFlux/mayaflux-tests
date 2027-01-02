@@ -110,7 +110,8 @@ namespace {
                  "gpt", "mobile", "wave", "functions", "broadcast", "pads", "masks", "masked", "by_hand", "made_masks", "products", "tokens", "language", "views",
                  "last_state", "recurrent", "separate", "up_planes", "spreads", "listen", "spectra", "masks_spectrum",
                  "ends", "sizes", "letters", "trims", "axes", "places", "picks", "finds", "running", "turns", "plain_cells", "volumes",
-                 "taken", "sorts", "planes_of_bins", "names", "roomier", "projected", "cubic", "projects", "lengths", "apart", "both_halves", "sampled", "stretches", "upward", "writes", "writes_apart", "some_of", "crowd", "clones" }) {
+                 "taken", "sorts", "planes_of_bins", "names", "roomier", "projected", "cubic", "projects", "lengths", "apart", "both_halves", "sampled", "stretches", "upward", "writes", "writes_apart", "some_of", "crowd", "clones",
+                 "rounds", "judges", "shorthands", "pads_by_name", "windows", "distances", "tables", "turned", "frames", "one_number" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -121,7 +122,7 @@ namespace {
 
     MAYAFLUX_EXPORTED_GPU_TEST(ALengthTheFileLeavesFreeMayBeAnother)
     {
-        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes", "taken", "sorts", "names", "stretches", "upward", "writes", "some_of", "crowd" }) {
+        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes", "taken", "sorts", "names", "stretches", "upward", "writes", "some_of", "crowd", "rounds", "judges", "shorthands", "frames" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -371,6 +372,56 @@ namespace {
         EXPECT_EQ(largest, 5U) << "a result that nobody reads was made";
     }
 
+    TEST(ExportedModelTest, AnyOrderOfAxesIsReachedByMovesOfFourRunsEach)
+    {
+        namespace nn = Yantra::TensorKernels;
+        const auto model = read_exported_model(exported_path("turned"));
+        ASSERT_TRUE(model) << model.error();
+        size_t moves = 0;
+        for (const auto& step : model->graph.steps()) {
+            if (const auto* move = std::get_if<nn::Permute>(&step.layer)) {
+                ++moves;
+                EXPECT_LE(move->order.size(), nn::permute_max_axes);
+            }
+        }
+        EXPECT_LE(moves, 6U) << "two for each of the three orders";
+    }
+
+    TEST(ExportedModelTest, ALengthTheFileNamesIsTheSameTextWhereverItIsTheSame)
+    {
+        ExportedProgramReader reader;
+        ASSERT_TRUE(reader.open(exported_path("frames"))) << reader.get_last_error();
+        const auto& program = reader.program();
+        const auto& sound = program.shapes.at(program.inputs.front()).at(2);
+        const auto& frames = program.shapes.at(program.outputs.front());
+        EXPECT_TRUE(frames.at(1).free);
+        EXPECT_FALSE(sound.expression.empty());
+        EXPECT_NE(frames.at(1).expression, sound.expression);
+        EXPECT_TRUE(frames.at(2).expression.empty());
+        const auto counted = std::ranges::find(program.nodes, "arange.default", &IO::ExportedNode::target);
+        ASSERT_NE(counted, program.nodes.end());
+        EXPECT_EQ(program.shapes.at(counted->results.front()).at(0).expression, frames.at(1).expression);
+    }
+
+    TEST(ExportedModelTest, AStepThatCannotRunIsNoReasonToRefuseWhereNothingReadsIt)
+    {
+        ExportedProgramReader reader;
+        ASSERT_TRUE(reader.open(exported_path("tables"))) << reader.get_last_error();
+        auto program = reader.program();
+        const auto random = std::ranges::find(program.nodes, "rand.default", &IO::ExportedNode::target);
+        ASSERT_NE(random, program.nodes.end());
+        const auto translate = [&] { return Yantra::translate_exported(program, [&](std::string_view name) { return reader.read(name); }); };
+        EXPECT_TRUE(translate());
+
+        random->target = "torch.ops.custom.writes.default";
+        EXPECT_FALSE(translate()) << "what an operator of somebody else changes is not known";
+        random->target = "rand.default";
+        program.outputs.push_back(random->results.front());
+        const auto read = translate();
+        ASSERT_FALSE(read);
+        EXPECT_NE(read.error().find("rand.default"), std::string::npos) << read.error();
+    }
+
     TEST(ExportedModelTest, ATensorWithTwoNamesIsHeldOnce)
     {
         const auto model = read_exported_model(exported_path("shared"));
@@ -385,9 +436,9 @@ namespace {
     {
         const auto model = read_exported_model(exported_path("unknown"));
         ASSERT_FALSE(model);
-        EXPECT_NE(model.error().find("sinh.default"), std::string::npos) << model.error();
-        EXPECT_NE(model.error().find("atan.default"), std::string::npos) << model.error();
-        EXPECT_NE(model.error().find("return torch.sinh(x) + torch.atan(x + 1.0)"), std::string::npos) << model.error();
+        EXPECT_NE(model.error().find("lgamma.default"), std::string::npos) << model.error();
+        EXPECT_NE(model.error().find("digamma.default"), std::string::npos) << model.error();
+        EXPECT_NE(model.error().find("return torch.lgamma(x) + torch.digamma(x + 1.0)"), std::string::npos) << model.error();
         EXPECT_NE(model.error().find("2 of the model's 4 steps"), std::string::npos) << model.error();
     }
 

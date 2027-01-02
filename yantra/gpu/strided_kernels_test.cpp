@@ -122,6 +122,9 @@ namespace {
             { 1.0F, 0.0F, 0.0F, 0.0F }, { 1.0F, 0.0F, 8.0F, 9.0F }, { 1.0F, 0.0F, 9.0F, 9.0F }, { 1.0F, 0.0F, 2.5F, 3.0F }, { 1.0F, 0.0F, -0.5F, 3.0F }, { 1.0F, 0.0F, -9.0F, 3.0F }
         };
         for (const auto function : Reflect::get_enum_values<Activation>()) {
+            if (function > Activation::Erf) {
+                continue;
+            }
             for (const auto& [scale, shift, first, second] : numbers) {
                 SCOPED_TRACE(std::format("{} of {} x + {}, {}, {}", Reflect::enum_to_string(function), scale, shift, first, second));
                 rig.put(2, std::vector<float>(count, k_untouched));

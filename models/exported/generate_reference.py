@@ -135,7 +135,7 @@ class WritesOverView(nn.Module):
 
 class Unknown(nn.Module):
     def forward(self, x):
-        return torch.sinh(x) + torch.atan(x + 1.0)
+        return torch.lgamma(x) + torch.digamma(x + 1.0)
 
 
 class Masked(nn.Module):
@@ -1105,3 +1105,161 @@ class Clones(nn.Module):
 
 
 write('clones', Clones(), torch.randn(2, 6))
+
+
+class Rounds(nn.Module):
+    """Functions of each element that no layer of a common network has, and a change to whole numbers and back."""
+
+    def forward(self, x):
+        small = torch.tanh(x)
+        broken = torch.where(x > 1.0, float('inf'), torch.where(x < -1.0, float('nan'), x))
+        return torch.cat([
+            torch.floor(x), torch.ceil(x), torch.round(torch.round(x * 4.0) / 2.0), torch.trunc(x), torch.sign(torch.trunc(x)),
+            torch.tan(small), torch.asin(0.8 * small), torch.acos(0.8 * small), torch.atan(x), torch.atan2(x, small - 0.5),
+            torch.sinh(x), torch.cosh(x), torch.expm1(x), torch.expm1(0.01 * x), torch.fmod(x, 0.75), torch.fmod(x, small * small + 0.5),
+            2.0 ** x, x.to(torch.int64).to(x.dtype), (x * 3.0).int() * 0.5,
+            torch.isnan(broken).to(x.dtype), torch.isinf(-broken).to(x.dtype), torch.logical_xor(x > 0.0, x.abs() > 1.0).to(x.dtype),
+        ], 1)
+
+
+class Judges(nn.Module):
+    """Products and verdicts over axes, one of which varies."""
+
+    def forward(self, x):
+        above = x > 0.0
+        whole = torch.floor(x)
+        return torch.cat([x.prod(1), x.prod(0), x.prod()[None], above.any(1).to(x.dtype), above.all(1).to(x.dtype), (x > -1.0).all(0).to(x.dtype),
+            whole.any(1, keepdim=True).flatten().to(x.dtype), whole.all(1).to(x.dtype), (x > 9.0).any()[None].to(x.dtype), (x > -9.0).all()[None].to(x.dtype)])
+
+
+class Shorthands(nn.Module):
+    """Operators PyTorch has for what others say in two or three."""
+
+    def __init__(self):
+        super().__init__()
+        self.table = nn.Parameter(torch.randn(4, 5))
+        self.bias = nn.Parameter(torch.randn(5))
+
+    def forward(self, x):
+        n = x.shape[0]
+        a, b, c, d = x.unbind(1)
+        wide, tall = torch.broadcast_tensors(x[:, None], self.bias[:3, None])
+        blank = torch.empty(2, 3).fill_(0.5)
+        parts = [
+            x.new_ones(n, 2) * x.new_full((2,), 1.5) + x.new_zeros(n, 1), torch.diff(x, dim=1), torch.diff(x, n=2, dim=1, prepend=x[:, :1]),
+            torch.diff(x, dim=0).sum(0, keepdim=True).expand(n, -1), torch.concat([a[:, None], c[:, None]], 1), torch.concatenate([b[:, None] - d[:, None], x], 1),
+            torch.outer(a, self.bias), torch.addmm(self.bias, x, self.table), torch.addmm(x @ self.table, x, self.table, beta=0.5, alpha=-2.0),
+            (wide * tall).flatten(1), torch.movedim(x.unflatten(1, (2, 2)), 1, 2).flatten(1), torch.movedim(x.view(n, 2, 2, 1), (1, 3), (3, 1)).flatten(1),
+            F.mse_loss(x, x * 0.5).expand(n, 1), F.mse_loss(x, x.flip(1), reduction='none'), F.mse_loss(a, b, reduction='sum').expand(n, 1),
+            (x[:, :2] @ blank) + torch.empty_like(x[:, :1]).fill_(2.0),
+        ]
+        return torch.cat(parts, 1)
+
+
+class PadsByName(nn.Module):
+    """Convolutions padded to the size of their input, with more on the far side where it does not divide."""
+
+    def __init__(self):
+        super().__init__()
+        self.a = nn.Conv1d(2, 4, 4, padding='same')
+        self.b = nn.Conv1d(4, 4, 3, padding='same', dilation=3, groups=2)
+        self.c = nn.Conv1d(4, 3, 3, padding='valid')
+        self.d = nn.Conv2d(1, 2, (2, 5), padding='same', dilation=(3, 1))
+        self.e = nn.Conv3d(1, 2, (1, 2, 3), padding='same')
+
+    def forward(self, x):
+        y = self.c(self.b(self.a(x)))
+        return torch.cat([y.flatten(1), self.d(x[:, None]).flatten(1), self.e(x[:, None, None]).flatten(1)], 1)
+
+
+class Windows(nn.Module):
+    def forward(self, x):
+        return torch.cat([x.unfold(1, 4, 3).flatten(), x.unfold(-1, 3, 3).transpose(1, 2).flatten(), x.unfold(0, 2, 1).sum(-1).flatten()])
+
+
+class Distances(nn.Module):
+    """How far rows lie apart, by differences and by a product of matrices, which PyTorch takes from 26 rows on."""
+
+    def __init__(self):
+        super().__init__()
+        self.few = nn.Parameter(torch.randn(6, 5))
+        self.many = nn.Parameter(torch.randn(40, 5))
+
+    def forward(self, x):
+        each = [torch.cdist(x, self.few), torch.cdist(x, self.many), torch.cdist(x, self.few, p=1.0), torch.cdist(x, self.few, p=float('inf')), torch.cdist(x, self.few, p=3.0),
+            torch.cdist(x, self.few, compute_mode='use_mm_for_euclid_dist')]
+        return torch.cat([*each, torch.cdist(x, self.many).argmin(-1, keepdim=True).to(x.dtype)], -1)
+
+
+class Tables(nn.Module):
+    """What depends on no input: distances in rounded steps of a logarithm, regions written into zeros through views of them, and a part with nothing in it."""
+
+    def __init__(self):
+        super().__init__()
+        self.bias = nn.Embedding(32, 2)
+
+    def forward(self, x):
+        unused = torch.rand([])
+        at = torch.arange(40)
+        apart = at[None, :] - at[:, None]
+        far = 8 + (torch.log(apart.abs().float() / 8) / 2.772588722239781 * 8).to(torch.long)
+        steps = torch.where(apart.abs() < 8, apart.abs(), torch.min(far, torch.full_like(far, 15))) + 16 * (apart > 0).to(torch.long)
+        ends = torch.tensor([float('inf'), 2.5, 3.5, float('-inf')])
+        kept = torch.round(ends)
+        regions = torch.zeros(1, 8, 8, 1)
+        for i, rows in enumerate((slice(0, -4), slice(-4, -2), slice(-2, None))):
+            for j, columns in enumerate((slice(0, -4), slice(-4, None))):
+                regions[:, rows, columns, :] = 0.25 * i + 0.125 * j
+        nothing = x[..., 40:]
+        return torch.cat([(self.bias(steps).permute(2, 0, 1) @ x).flatten(), (regions.view(2, 32).to(x.dtype) @ x[0, :32]).flatten(), torch.cat([x * 2.0, nothing], -1).flatten(), 1.0 / kept.to(x.dtype)])
+
+
+class Turned(nn.Module):
+    """Axes in orders that no single move of four runs reaches."""
+
+    def forward(self, x):
+        return torch.cat([x.permute(5, 4, 3, 2, 1, 0).flatten(), x.permute(1, 3, 5, 0, 2, 4).flatten(), x.permute(4, 1, 5, 2, 0, 3).flatten()])
+
+
+class Frames(nn.Module):
+    """Positions and masks as long as the frames a convolution makes, which follow from the length of the sound."""
+
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv1d(1, 8, 10, stride=5)
+        self.more = nn.Conv1d(8, 8, 3, stride=2)
+        self.kind = nn.Parameter(torch.randn(1, 1))
+
+    def forward(self, x):
+        y = self.more(torch.tanh(self.conv(x))).transpose(1, 2)
+        n = y.shape[1]
+        at = torch.arange(n)
+        near = (at[None] - at[:, None]).abs() <= 2
+        shown = near[None, None].expand(1, -1, n, n) & (torch.ones(1, 1, 1, 1) > 0).expand(1, 1, n, n)
+        y = F.scaled_dot_product_attention(y, y, y, attn_mask=shown[:, 0])
+        kinds = self.kind.expand(1, n)
+        return y + torch.sin(0.3 * torch.arange(2, n + 2).to(x.dtype))[:, None] + kinds[..., None] * 0.5
+
+
+class OneNumber(nn.Module):
+    """An input with no axes."""
+
+    def __init__(self):
+        super().__init__()
+        self.rates = nn.Parameter(torch.randn(3))
+        self.gain = nn.Parameter(torch.tensor(0.7))
+
+    def forward(self, x):
+        return torch.cos(self.rates * x) * self.gain + (self.gain * 2.0).expand(3)
+
+
+write('rounds', Rounds(), 2.5 * torch.randn(2, 3, 9), 2, 2.5 * torch.randn(2, 3, 50), exact=True)
+write('judges', Judges(), 1.5 * torch.randn(4, 3), 0, 1.5 * torch.randn(9, 3))
+write('shorthands', Shorthands(), torch.randn(3, 4), 0, torch.randn(7, 4))
+write('pads_by_name', PadsByName(), torch.randn(2, 2, 11))
+write('windows', Windows(), torch.randn(3, 11))
+write('distances', Distances(), torch.randn(2, 7, 5), exact=True)
+write('turned', Turned(), torch.randn(2, 3, 2, 4, 3, 2))
+write('frames', Frames(), torch.randn(1, 1, 100), 2, torch.randn(1, 1, 377))
+write('one_number', OneNumber(), torch.tensor(0.6))
+write('tables', Tables(), torch.randn(2, 40, 40), exact=True)

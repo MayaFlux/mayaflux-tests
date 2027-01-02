@@ -146,7 +146,7 @@ namespace {
         operation.set_config(named("nowhere"));
         expect_reason([&] { std::ignore = operation.apply_operation(tokens); }, "nowhere.pt2");
         operation.set_config(named("unknown"));
-        expect_reason([&] { std::ignore = operation.apply_operation(tokens); }, "sinh.default");
+        expect_reason([&] { std::ignore = operation.apply_operation(tokens); }, "lgamma.default");
         operation.set_config(named("detector"));
         ASSERT_NO_FATAL_FAILURE(expect_reference(operation.apply_operation(sound).data, "detector"));
     }

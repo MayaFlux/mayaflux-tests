@@ -151,6 +151,11 @@ namespace {
             { Activation::Power, 9.0F, 1.0F, [](double x) { return std::pow(x, 9.0); } },
             { Activation::Clamp, -2.0F, 5.0F, [](double x) { return std::clamp(x, -2.0, 5.0); } },
             { Activation::Clamp, -std::numeric_limits<float>::infinity(), 5.0F, [](double x) { return std::min(x, 5.0); } },
+            { Activation::Floor, 1.0F, 1.0F, [](double x) { return std::floor(x); } },
+            { Activation::Ceil, 1.0F, 1.0F, [](double x) { return std::ceil(x); } },
+            { Activation::Truncate, 1.0F, 1.0F, [](double x) { return std::trunc(x); } },
+            { Activation::Sign, 1.0F, 1.0F, [](double x) { return x > 0.0 ? 1.0 : (x < 0.0 ? -1.0 : 0.0); } },
+            { Activation::Atan, 1.0F, 1.0F, [](double x) { return std::atan(x); } },
         };
         for (const auto& [function, first, second, host] : cases) {
             buffers.load(MapReduceBuffers::source, values);
@@ -186,6 +191,70 @@ namespace {
         for (const float reach : { 1.0F, 5.0F, 1.0e20F }) {
             ASSERT_NO_FATAL_FAILURE(check(Activation::Erf, reach, 2.5e-7, [](double x) { return std::erf(x); }));
         }
+    }
+
+    TYPED_TEST(MapReduceGpuTest, FunctionsHoldToTheirDigitsAcrossTheirSeams)
+    {
+        constexpr uint32_t count = 20000;
+        MapReduceBuffers buffers(count);
+        const auto check = [&](Activation function, float reach, double tolerance, double (*host)(double)) {
+            SCOPED_TRACE(std::format("{} to {}", static_cast<int>(function), reach));
+            auto values = map_reduce_values(count, 9, -reach, reach);
+            std::ranges::copy(std::vector<float> { 0.0F, -0.0F, 1.0e-20F, -1.0e-7F, reach, -reach, reach / 2.0F, std::nextafter(0.5F, 0.0F) * std::min(reach, 1.0F) }, values.begin());
+            buffers.load(MapReduceBuffers::source, values);
+            buffers.context.record_stages({ map_stage(buffers.at(MapReduceBuffers::source), buffers.at(MapReduceBuffers::destination), 1, count, count, count, function) });
+            const auto got = buffers.read(MapReduceBuffers::destination);
+            for (size_t i = 0; i < count; ++i) {
+                const double want = host(values[i]);
+                ASSERT_NEAR(got[i], want, tolerance * std::abs(want) + 1.0e-30) << values[i];
+            }
+        };
+        const auto sinh = [](double x) { return std::sinh(x); };
+        const auto cosh = [](double x) { return std::cosh(x); };
+        const auto expm1 = [](double x) { return std::expm1(x); };
+        for (const float reach : { 1.0e-3F, 0.5F, 1.0F, 4.0F }) {
+            ASSERT_NO_FATAL_FAILURE(check(Activation::Sinh, reach, 1.5e-6, sinh));
+            ASSERT_NO_FATAL_FAILURE(check(Activation::Cosh, reach, 1.5e-6, cosh));
+            ASSERT_NO_FATAL_FAILURE(check(Activation::Expm1, reach, 1.5e-6, expm1));
+        }
+        ASSERT_NO_FATAL_FAILURE(check(Activation::Sinh, 89.0F, 2.0e-5, sinh));
+        ASSERT_NO_FATAL_FAILURE(check(Activation::Cosh, 89.0F, 2.0e-5, cosh));
+        ASSERT_NO_FATAL_FAILURE(check(Activation::Tan, 1.5F, 3.0e-6, [](double x) { return std::tan(x); }));
+        ASSERT_NO_FATAL_FAILURE(check(Activation::Asin, 1.0F, 1.0e-6, [](double x) { return std::asin(x); }));
+        ASSERT_NO_FATAL_FAILURE(check(Activation::Acos, 0.9F, 1.0e-6, [](double x) { return std::acos(x); }));
+    }
+
+    TYPED_TEST(MapReduceGpuTest, WhatIsNotANumberOrEndlessIsToldApartAndHalvesRoundToEven)
+    {
+        constexpr float endless = std::numeric_limits<float>::infinity();
+        constexpr float none = std::numeric_limits<float>::quiet_NaN();
+        constexpr float most = std::numeric_limits<float>::max();
+        const std::vector<float> values { none, -none, endless, -endless, most, -most, 0.0F, -0.0F, 1.0F, -1.0F, 1.0000001F, 0.5F, 1.5F, 2.5F, -0.5F, -1.5F, -2.5F };
+        const auto count = static_cast<uint32_t>(values.size());
+        MapReduceBuffers buffers(count);
+        const auto check = [&](Activation function, double (*host)(double)) {
+            SCOPED_TRACE(static_cast<int>(function));
+            buffers.load(MapReduceBuffers::source, values);
+            buffers.context.record_stages({ map_stage(buffers.at(MapReduceBuffers::source), buffers.at(MapReduceBuffers::destination), 1, count, count, count, function) });
+            const auto got = buffers.read(MapReduceBuffers::destination);
+            for (size_t i = 0; i < count; ++i) {
+                const auto want = static_cast<float>(host(values[i]));
+                if (std::isnan(want)) {
+                    EXPECT_TRUE(std::isnan(got[i])) << values[i];
+                } else if (std::isinf(want)) {
+                    EXPECT_EQ(got[i], want) << values[i];
+                } else {
+                    EXPECT_NEAR(got[i], want, 1.0e-6F * std::max(1.0F, std::abs(want))) << values[i];
+                }
+            }
+        };
+        check(Activation::IsNan, [](double x) { return std::isnan(x) ? 1.0 : 0.0; });
+        check(Activation::IsInfinite, [](double x) { return std::isinf(x) ? 1.0 : 0.0; });
+        check(Activation::Round, [](double x) { return std::nearbyint(x); });
+        check(Activation::Sign, [](double x) { return x > 0.0 ? 1.0 : (x < 0.0 ? -1.0 : x); });
+        check(Activation::Asin, [](double x) { return std::asin(x); });
+        check(Activation::Acos, [](double x) { return std::acos(x); });
+        check(Activation::Atan, [](double x) { return std::atan(x); });
     }
 
     TYPED_TEST(MapReduceGpuTest, AFractionalPowerOfANegativeNumberIsNotANumber)
