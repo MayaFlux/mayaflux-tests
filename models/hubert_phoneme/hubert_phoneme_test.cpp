@@ -407,6 +407,27 @@ namespace {
         EXPECT_TRUE(model.submit(hubert_wave(3200)));
     }
 
+    MAYAFLUX_TEST_WITH(TYPED_TEST, HubertPhonemeGpuTest, SharedWeightsAreNotCopiedAndAreLetGoOnceTheyAreOnTheDevice, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::hubert_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
+    {
+        const auto& weights = hubert_weights();
+        if (!weights) {
+            GTEST_SKIP() << "data/tensors/hubert_phoneme/hubert_base_phoneme_en.safetensors is not present";
+        }
+        const auto shared = std::make_shared<const TensorSet>(*weights);
+        const auto audio = hubert_wave(8000);
+        StandardPhonemeAnalyzer analyzer(shared);
+        StandardPhonemeAnalyzer other(shared);
+        EXPECT_EQ(shared.use_count(), 3);
+
+        const auto first = analyzer.analyze_phonemes(hubert_input(audio));
+        EXPECT_EQ(shared.use_count(), 2);
+        EXPECT_EQ(other.analyze_phonemes(hubert_input(audio)).posteriors, first.posteriors);
+        EXPECT_EQ(shared.use_count(), 1);
+        EXPECT_EQ(analyzer.analyze_phonemes(hubert_input(audio)).posteriors, first.posteriors);
+
+        EXPECT_THROW(StandardPhonemeAnalyzer(std::shared_ptr<const TensorSet> {}), std::invalid_argument);
+    }
+
     MAYAFLUX_TEST_WITH(TYPED_TEST, HubertPhonemeGpuTest, TheSubmittedAnalysisMatchesTheBlockingOne, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::hubert_weights, ::MayaFlux::Test::Meta::Capability::vulkan>() }))
     {
         const auto& weights = hubert_weights();
