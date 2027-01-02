@@ -1,0 +1,12 @@
+run
+in 1 1 4
+in 1
+out 1 5 4
+run
+in 1 1 4
+in 1
+out 1 5 4
+run
+in 1 1 4
+in 1
+out 1 5 4

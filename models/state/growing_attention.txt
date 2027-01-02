@@ -1,0 +1,30 @@
+run
+in 1 4 16
+out 1 4 6
+out 1 2 4 8
+out 1 2 4 8
+run
+in 1 1 16
+out 1 1 6
+out 1 2 5 8
+out 1 2 5 8
+run
+in 1 1 16
+out 1 1 6
+out 1 2 6 8
+out 1 2 6 8
+run
+in 1 1 16
+out 1 1 6
+out 1 2 7 8
+out 1 2 7 8
+run
+in 1 1 16
+out 1 1 6
+out 1 2 8 8
+out 1 2 8 8
+run
+in 1 1 16
+out 1 1 6
+out 1 2 9 8
+out 1 2 9 8

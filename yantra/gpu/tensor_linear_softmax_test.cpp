@@ -112,6 +112,17 @@ namespace {
         expect_linear_agrees(15, 63, 65, true, Activation::None, 8);
     }
 
+    TYPED_TEST(TensorLinearGpuTest, AFewColumnsSuchAsOneTokenAgreeWithTheHost)
+    {
+        uint32_t seed = 20;
+        for (const uint32_t columns : { 1U, 2U, 3U, 4U, 5U }) {
+            expect_linear_agrees(576, 192, columns, false, Activation::None, ++seed);
+            expect_linear_agrees(70, 33, columns, true, Activation::Gelu, ++seed);
+            expect_linear_agrees(3, 130, columns, true, Activation::Sigmoid, ++seed);
+        }
+        expect_linear_agrees(64, 70000, 1, true, Activation::Relu, 40);
+    }
+
     TYPED_TEST(TensorLinearGpuTest, ALayerThatCannotRunIsRefusedBeforeAnythingIsRecorded)
     {
         EXPECT_THROW(static_cast<void>(linear_stage(0, 4, 1, 1, 0, 1, 4)), std::invalid_argument);
@@ -181,7 +192,7 @@ namespace {
     class TensorRowStatsGpuTest : public Fixture { };
     TYPED_TEST_SUITE(TensorRowStatsGpuTest, HardwareOptions);
 
-    void expect_row_stats_agree(uint32_t outer, uint32_t extent, uint32_t inner, uint32_t seed)
+    void expect_row_stats_agree(uint32_t outer, uint32_t extent, uint32_t inner, uint32_t seed, bool centred = true)
     {
         Yantra::ShaderExecutionContext<> context(
             Yantra::GpuComputeConfig { .shader_path = Yantra::TensorKernels::normalize_rows_shader, .workgroup_size = { Yantra::TensorKernels::normalize_rows_workgroup, 1, 1 }, .push_constant_size = sizeof(Yantra::TensorKernels::NormalizePC) },
@@ -196,7 +207,7 @@ namespace {
         const auto values = kernel_values(count, seed, 3.0F, 5.0F);
         context.upload_shared_raw(0, first, reinterpret_cast<const uint8_t*>(values.data()), values.size() * sizeof(float));
         context.record_stages({ Yantra::TensorKernels::normalize_stats_stage(
-            context.shared_buffer_address(0, first), context.shared_buffer_address(0, second), outer, extent, inner, 1.0e-5F) });
+            context.shared_buffer_address(0, first), context.shared_buffer_address(0, second), outer, extent, inner, 1.0e-5F, centred) });
         std::vector<float> got(2 * rows);
         context.download_shared(0, second, got.data(), got.size() * sizeof(float));
 
@@ -207,7 +218,7 @@ namespace {
                 for (uint32_t l = 0; l < extent; ++l) {
                     mean += value(l);
                 }
-                mean /= extent;
+                mean = centred ? mean / extent : 0.0;
                 double square = 0.0;
                 for (uint32_t l = 0; l < extent; ++l) {
                     square += (value(l) - mean) * (value(l) - mean);
@@ -227,6 +238,17 @@ namespace {
         expect_row_stats_agree(3, normalize_long_row + 255, 1, 22);
         expect_row_stats_agree(2, 98304, 1, 23);
         expect_row_stats_agree(2, 5001, 3, 24);
+    }
+
+    TYPED_TEST(TensorRowStatsGpuTest, AFewRowsAndRowsThatKeepTheirMeanAgreeWithTheHost)
+    {
+        expect_row_stats_agree(1, 576, 1, 25);
+        expect_row_stats_agree(2, 300, 2, 26);
+        for (const bool centred : { false, true }) {
+            expect_row_stats_agree(1, 576, 1, 27, centred);
+            expect_row_stats_agree(16, 64, 5, 28, centred);
+            expect_row_stats_agree(2, 5001, 3, 29, centred);
+        }
     }
 
 } // namespace

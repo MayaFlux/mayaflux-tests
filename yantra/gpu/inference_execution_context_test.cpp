@@ -1362,10 +1362,12 @@ namespace {
         };
         auto [graph, inputs] = make();
         EXPECT_THROW(graph.carry(graph.outputs().front(), inputs[1]), std::invalid_argument) << "not an input";
-        EXPECT_THROW(graph.carry(inputs[0], inputs[1]), std::invalid_argument) << "rows that nothing gives";
         EXPECT_THROW(graph.carry(inputs[0], inputs[1], 0.0F, inputs[0]), std::invalid_argument) << "rows of its own";
         EXPECT_THROW(graph.carry(inputs[1], inputs[1], 0.0F, inputs[0]), std::invalid_argument) << "a fixed shape";
-        EXPECT_THROW(graph.carry(inputs[2], inputs[1]), std::invalid_argument) << "another axis that varies";
+        EXPECT_THROW(graph.carry(inputs[2], inputs[1], 0.0F, inputs[0]), std::invalid_argument) << "rows along an axis that is not the first";
+        InferenceGraph two;
+        const auto open = two.input(TensorSpec::contiguous(TensorDType::of<float>(), { 0, 0 }));
+        EXPECT_THROW(two.carry(open, open), std::invalid_argument) << "two axes that vary";
         ASSERT_EQ(graph.inputs().size(), 3U);
         graph.carry(inputs[1], inputs[2]);
         const auto plan = graph.plan(std::vector { TensorSpec::contiguous(TensorDType::of<float>(), { 1, 3 }), TensorSpec::contiguous(TensorDType::of<float>(), { 2, 4 }) });

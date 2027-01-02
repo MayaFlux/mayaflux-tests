@@ -102,6 +102,9 @@ namespace {
     {
         const auto in = std::vector { floats({ 2, 8, 5 }) };
         expect_shape(plan_one(nn::Normalize { .axis = 1 }, in, { { 8 }, { 8 } }), { 2, 8, 5 });
+        expect_shape(plan_one(nn::Rotate { .axis = 1 }, { floats({ 2, 8, 5 }), floats({ 1, 8, 5 }), floats({ 8, 5 }) }), { 2, 8, 5 });
+        expect_refusal(plan_one(nn::Rotate { .axis = 1 }, { floats({ 2, 8, 5 }), floats({ 8, 4 }), floats({ 8, 5 }) }), "Rotate");
+        expect_refusal(plan_one(nn::Rotate { .axis = 2 }, { floats({ 2, 8, 5 }), floats({ 5 }), floats({ 5 }) }), "Rotate");
         expect_shape(plan_one(nn::Normalize { .axis = 2, .affine = nn::NormAffine::Outer }, in, { { 16 }, { 16 } }), { 2, 8, 5 });
         expect_refusal(plan_one(nn::Normalize { .axis = 2, .affine = nn::NormAffine::Outer }, in, { { 8 }, { 8 } }), "Normalize");
         expect_refusal(plan_one(nn::Normalize { .axis = 3 }, in, { { 8 }, { 8 } }), "Normalize");

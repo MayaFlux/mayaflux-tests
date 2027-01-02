@@ -1,0 +1,56 @@
+run
+in 1 5
+out 1 5 60
+out 1 2 5 8
+out 1 2 5 8
+out 1 2 5 8
+out 1 2 5 8
+run
+in 1 1
+out 1 1 60
+out 1 2 6 8
+out 1 2 6 8
+out 1 2 6 8
+out 1 2 6 8
+run
+in 1 1
+out 1 1 60
+out 1 2 7 8
+out 1 2 7 8
+out 1 2 7 8
+out 1 2 7 8
+run
+in 1 1
+out 1 1 60
+out 1 2 8 8
+out 1 2 8 8
+out 1 2 8 8
+out 1 2 8 8
+run
+in 1 1
+out 1 1 60
+out 1 2 9 8
+out 1 2 9 8
+out 1 2 9 8
+out 1 2 9 8
+run
+in 1 1
+out 1 1 60
+out 1 2 10 8
+out 1 2 10 8
+out 1 2 10 8
+out 1 2 10 8
+run
+in 1 1
+out 1 1 60
+out 1 2 11 8
+out 1 2 11 8
+out 1 2 11 8
+out 1 2 11 8
+run
+in 1 1
+out 1 1 60
+out 1 2 12 8
+out 1 2 12 8
+out 1 2 12 8
+out 1 2 12 8
