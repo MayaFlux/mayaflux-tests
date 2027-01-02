@@ -1,0 +1,16 @@
+in - 0 1 2 12
+front.0 Conv1d 0 1 8 12
+front.1 BatchNorm1d 0 1 8 12
+front.2 GELU 0 1 8 12
+front Sequential 0 1 8 12
+block.wide Linear 0 1 12 16
+block.act ReLU 0 1 12 16
+block.back Linear 0 1 12 8
+block Block 0 1 12 8
+block.wide Linear 1 1 12 16
+block.act ReLU 1 1 12 16
+block.back Linear 1 1 12 8
+block Block 1 1 12 8
+memory GRU 0 1 12 8
+memory GRU 0 1 1 8
+out Linear 0 1 12 3

@@ -244,5 +244,25 @@ namespace {
         EXPECT_THROW(std::ignore = model.apply_operation(state_input(runs[0])), std::runtime_error);
     }
 
+    /** What a step of attention is given of those before it, as flat numbers. */
+    struct FlatPast {
+        std::vector<float> keys;
+        std::vector<float> values;
+    };
+
+    TEST_F(ModelStateGpuTest, AFlatListOfNumbersFillsTheShapeAnInputHas)
+    {
+        const auto runs = state_runs("growing_attention");
+        Yantra::TensorInferenceOperation model({ {}, state_model("growing_attention") });
+        model.feed(1, &FlatPast::keys);
+        model.feed(2, &FlatPast::values);
+        model.attach([](InferenceExecutionContext& context) { return FlatPast { .keys = context.read(context.graph().outputs()[1]), .values = {} }; });
+        auto input = state_input(runs[1]);
+        input.facets.set(FlatPast { .keys = runs[0].out[1].second, .values = runs[0].out[2].second });
+        ASSERT_NO_FATAL_FAILURE(expect_answer(model.apply_operation(input).data, runs[1]));
+        input.facets.set(FlatPast { .keys = std::vector<float>(17, 1.0F), .values = runs[0].out[2].second });
+        EXPECT_THROW(std::ignore = model.apply_operation(input), std::runtime_error) << "no whole rows";
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
