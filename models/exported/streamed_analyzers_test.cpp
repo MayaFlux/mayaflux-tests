@@ -5,8 +5,11 @@
 #include <fstream>
 #include <thread>
 
+#include "../../support/frame_scheduler.hpp"
 #include "../../support/gpu_dispatch_test_support.hpp"
 
+#include "MayaFlux/Buffers/AudioBuffer.hpp"
+#include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Kriya/Earshot.hpp"
 #include "MayaFlux/Yantra/Analyzers/PitchAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/VadAnalyzer.hpp"
@@ -113,6 +116,58 @@ namespace {
             ASSERT_NO_FATAL_FAILURE(streamed_expect_near(got, want, 2.0e-6F));
             analyzer.reset();
         }
+    }
+
+    TYPED_TEST(StreamedAnalyzersGpuTest, AnEarshotGivesAModelWithStateOneSoundHoweverItsDeliveriesLie)
+    {
+        const auto audio = streamed_floats("hears.longer.in");
+        FrameScheduler frames(8000);
+        const auto manager = std::make_shared<Buffers::BufferManager>();
+        const auto source = std::make_shared<Buffers::AudioBuffer>(0);
+        const auto analyzer = std::make_shared<StandardVadAnalyzer>(streamed_voice());
+        const auto earshot = std::make_shared<Kriya::Earshot>(manager, frames.scheduler, source);
+        earshot->capture().with_window(1024, 0.0F);
+
+        std::vector<float> heard;
+        std::vector<float> got;
+        size_t answers = 0;
+        size_t deliveries = 0;
+        earshot->on_heard([&](const std::shared_ptr<Kakshya::DynamicSoundStream>& stream, const Kakshya::RegionGroup&) {
+            std::vector<double> samples(stream->get_num_frames());
+            stream->peek_sequential(samples, samples.size());
+            heard.insert(heard.end(), samples.begin(), samples.end());
+            ++deliveries;
+        });
+        earshot->hook(analyzer, [&](const Yantra::VadAnalysis& analysis) {
+            EXPECT_TRUE(analysis.chunk_positions.empty() || analysis.chunk_positions.front().first == got.size() * 160);
+            got.insert(got.end(), analysis.probabilities.begin(), analysis.probabilities.end());
+            ++answers;
+        });
+        earshot->start();
+        frames.tick();
+
+        auto& block = source->get_data();
+        for (size_t at = 0; at + block.size() <= audio.size(); at += block.size()) {
+            std::copy_n(audio.begin() + static_cast<std::ptrdiff_t>(at), block.size(), block.begin());
+            frames.scheduler->process_buffer_cycle_tasks();
+            for (int i = 0; i < 5000 && answers < deliveries; ++i) {
+                frames.tick();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            frames.tick();
+        }
+        for (int i = 0; i < 5000 && answers < deliveries; ++i) {
+            frames.tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        earshot->stop();
+
+        EXPECT_EQ(earshot->dropped(), 0U);
+        ASSERT_GE(deliveries, 5U);
+        ASSERT_EQ(heard.size(), deliveries * 1024);
+        StandardVadAnalyzer whole(streamed_voice());
+        ASSERT_NO_FATAL_FAILURE(streamed_expect_near(got, whole.analyze_speech(streamed_input(heard)).probabilities, 2.0e-6F));
+        EXPECT_GT(*std::ranges::max_element(got) - *std::ranges::min_element(got), 0.01F) << "the model hears nothing of the sound";
     }
 
     TYPED_TEST(StreamedAnalyzersGpuTest, AFlushRunsThePartialChunkOfAnExportedVoiceModelAndStartsAnotherStream)

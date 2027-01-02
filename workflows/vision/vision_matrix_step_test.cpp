@@ -63,6 +63,32 @@ namespace {
         EXPECT_EQ(Kinesis::Vision::vision_boxes(got->assembly).size(), 1U);
     }
 
+    TEST_F(VisionMatrixStepTest, ARunLeftHalfWayIsDroppedAndTheNextIsOfItsOwnFrame)
+    {
+        const Kinesis::AABB2D left { .min = { 0.125F, 0.25F }, .max = { 0.375F, 0.75F } };
+        const Kinesis::AABB2D right { .min = { 0.625F, 0.25F }, .max = { 0.875F, 0.75F } };
+        const auto before = solid_region_frame(64, left, glm::vec4(1.0F));
+        const auto after = solid_region_frame(64, right, glm::vec4(1.0F));
+        auto query = elements();
+        query.intents = KV::VisionIntent::FindElements | KV::VisionIntent::DetectFeatures;
+        const auto centre_of = [&](VisionMatrix& matrix) {
+            const auto got = step_to_end(matrix, after);
+            const auto boxes = KV::vision_boxes(got->assembly);
+            EXPECT_EQ(boxes.size(), 1U);
+            return boxes.empty() ? 0.0F : (boxes[0].min.x + boxes[0].max.x) * 0.5F;
+        };
+
+        auto matrix = VisionMatrix::create(query);
+        ASSERT_FALSE(matrix->advance(before)) << "the run has to take more than one step";
+        EXPECT_NEAR(centre_of(*matrix), 0.25F, 0.05F) << "left alone it finishes on the frame it began with";
+
+        ASSERT_FALSE(matrix->advance(before));
+        matrix->abandon();
+        EXPECT_NEAR(centre_of(*matrix), 0.75F, 0.05F);
+        matrix->abandon();
+        EXPECT_NEAR(centre_of(*matrix), 0.75F, 0.05F) << "between runs there is nothing to drop";
+    }
+
     TEST_F(VisionMatrixStepTest, NullImageGivesNothing)
     {
         auto matrix = VisionMatrix::create(elements());

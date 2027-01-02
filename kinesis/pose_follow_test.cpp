@@ -181,6 +181,27 @@ namespace {
         expect_box(second[0].box, chosen[0].box);
     }
 
+    TEST(PoseFollow, AFaceAloneIsNobodyUntilAJointBelowItIsSeen)
+    {
+        Pose face = People::pose_of(body_in(k_left));
+        for (size_t i = Kinesis::Vision::face_joint_count; i < joint_count; ++i) {
+            face.joints[i].visible = false;
+        }
+        Pose bust = face;
+        bust.joints[Kinesis::Vision::face_joint_count].visible = true;
+        const auto people = [](const Pose& pose, uint32_t min_joints) {
+            PoseFollower follower;
+            const auto chosen = follower.choose({}, {}, k_wide, 1);
+            const std::array<Body, 1> found { person_of(pose) };
+            return accept(follower, chosen, found, min_joints, 0.1F).size();
+        };
+        EXPECT_EQ(people(face, 1), 0U);
+        EXPECT_EQ(people(face, 5), 0U);
+        EXPECT_EQ(people(bust, 6), 1U);
+        EXPECT_EQ(people(bust, 7), 0U);
+        EXPECT_EQ(people(face, 0), 1U) << "none needed takes every box";
+    }
+
     TEST(PoseFollow, TooFewVisibleJointsDropsThePersonAndSearchesAgain)
     {
         PoseFollower follower;
