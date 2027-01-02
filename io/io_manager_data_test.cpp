@@ -9,6 +9,7 @@
 #include "MayaFlux/IO/Composite/CompositeWriter.hpp"
 #include "MayaFlux/Kakshya/NDData/TensorInsertion.hpp"
 #include "MayaFlux/Kakshya/Semantic/CompositeContainer.hpp"
+#include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
 #include "MayaFlux/Nodes/Network/MeshNetwork.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::writable_temp>() }))
@@ -395,6 +396,73 @@ TEST_F(IOManagerTensorTest, NpzRoundTripsSeveralTensors)
     ASSERT_NE(back->find("a"), nullptr);
     ASSERT_NE(back->find("b"), nullptr);
     EXPECT_EQ(floats_of(*back->find("b")), floats_of(*set.find("b")));
+}
+
+TEST_F(IOManagerTensorTest, ContainersRoundTripWithTheirNamesShapesAndElementTypes)
+{
+    const std::vector<int64_t> counts { -1, 1LL << 40 };
+    const auto w = std::make_shared<Kakshya::TensorContainer>(*floats({ 2, 3 }, "w"));
+    const auto n = std::make_shared<Kakshya::TensorContainer>(*Kakshya::TensorData::from_values<int64_t>(counts, {}, "n"));
+    ASSERT_TRUE(manager->save_tensors({ w, n }, path_of("both.safetensors")));
+
+    IO::TensorReadOptions options;
+    options.names = { "w", "n" };
+    const auto back = manager->load_tensor_containers(path_of("both.safetensors"), options);
+
+    ASSERT_EQ(back.size(), 2U);
+    EXPECT_EQ(back[0]->spec().name, "w");
+    EXPECT_EQ(back[0]->spec().shape, (std::vector<uint64_t> { 2, 3 }));
+    EXPECT_EQ(floats_of(back[0]->get_data()), floats_of(w->get_data()));
+    EXPECT_TRUE(std::ranges::equal(back[1]->get_data().storage(), n->get_data().storage()));
+    EXPECT_EQ(back[1]->spec().dtype, n->spec().dtype);
+}
+
+TEST_F(IOManagerTensorTest, ContainersWithoutANameAreStoredByTheirPlace)
+{
+    const auto named = std::make_shared<Kakshya::TensorContainer>(*floats({ 2 }, "w"));
+    const auto unnamed = std::make_shared<Kakshya::TensorContainer>(*floats({ 3 }, ""));
+
+    ASSERT_TRUE(manager->save_tensors({ named, unnamed }, path_of("places.npz")));
+    const auto back = manager->load_tensors(path_of("places.npz"));
+
+    ASSERT_TRUE(back.has_value());
+    EXPECT_NE(back->find("w"), nullptr);
+    EXPECT_NE(back->find("arr_1"), nullptr);
+    EXPECT_TRUE(unnamed->spec().name.empty());
+}
+
+TEST_F(IOManagerTensorTest, AHeldContainerIsReadAndSaved)
+{
+    const auto values = *floats({ 2, 2 }, "held");
+    Kakshya::TensorDeviceMemory memory;
+    memory.read = [&values](std::span<std::byte> out) {
+        std::ranges::copy(values.storage(), out.begin());
+        return true;
+    };
+    const auto held = Kakshya::TensorContainer::holding(values.spec(), memory);
+    ASSERT_NE(held, nullptr);
+
+    ASSERT_TRUE(manager->save_tensors({ held }, path_of("held.npy")));
+    const auto back = manager->load_tensor_containers(path_of("held.npy"));
+
+    ASSERT_EQ(back.size(), 1U);
+    EXPECT_EQ(floats_of(back[0]->get_data()), floats_of(values));
+}
+
+TEST_F(IOManagerTensorTest, ContainersThatCannotBeWrittenLeaveNoFile)
+{
+    const auto w = std::make_shared<Kakshya::TensorContainer>(*floats({ 2 }, "w"));
+    Kakshya::TensorDeviceMemory lost;
+    lost.read = [](std::span<std::byte>) { return false; };
+    const auto unreadable = Kakshya::TensorContainer::holding(w->spec(), lost);
+
+    EXPECT_FALSE(manager->save_tensors({ unreadable }, path_of("lost.npy")));
+    EXPECT_FALSE(manager->save_tensors({ w, nullptr }, path_of("lost.npy")));
+    EXPECT_FALSE(manager->save_tensors({ w, w }, path_of("twice.safetensors")));
+
+    EXPECT_FALSE(exists("lost.npy"));
+    EXPECT_FALSE(exists("twice.safetensors"));
+    EXPECT_TRUE(manager->load_tensor_containers(path_of("lost.npy")).empty());
 }
 
 TEST_F(IOManagerTensorTest, ASetWrittenAsOneFormatIsReadableByNameOverride)
