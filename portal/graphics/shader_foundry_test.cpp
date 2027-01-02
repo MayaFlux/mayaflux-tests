@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "../../support/concurrent_support.hpp"
+#include "../../support/entry_point_shader.hpp"
 #include "../../support/log_capture.hpp"
 #include "../../support/scoped_working_dir.hpp"
 #include "../../support/vulkan_test_support.hpp"
@@ -364,6 +365,89 @@ void main() {
         shader_foundry().destroy_shader(original);
 
         EXPECT_EQ(shader_foundry().load_shader("dilate.comp"), reloaded);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, ShaderFoundryTest, EachEntryPointOfAFileIsAShaderOfItsOwn, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+    {
+        ASSERT_TRUE(shader_foundry().initialize(backend()));
+        const ScopedWorkingDir cwd;
+        EntryPoints::write_spirv(backend()->get_context().get_device(), "kernels.spv", EntryPoints::k_two_kernels, vk::ShaderStageFlagBits::eCompute, "eleven");
+
+        const ShaderID eleven = shader_foundry().load_shader("kernels.spv", ShaderStage::COMPUTE, "eleven");
+        const ShaderID pushed = shader_foundry().load_shader("kernels.spv", ShaderStage::COMPUTE, "pushed");
+
+        ASSERT_NE(eleven, INVALID_SHADER);
+        ASSERT_NE(pushed, INVALID_SHADER);
+        EXPECT_NE(eleven, pushed);
+        EXPECT_EQ(shader_foundry().load_shader("kernels.spv", ShaderStage::COMPUTE, "pushed"), pushed);
+        EXPECT_EQ(shader_foundry().get_shader_entry_point(pushed), "pushed");
+        EXPECT_EQ(shader_foundry().get_shader_reflection(eleven).workgroup_size, (std::array<uint32_t, 3> { 8, 1, 1 }));
+        EXPECT_EQ(shader_foundry().get_shader_reflection(pushed).workgroup_size, (std::array<uint32_t, 3> { 16, 2, 1 }));
+        EXPECT_EQ(shader_foundry().load_shader("kernels.spv", ShaderStage::COMPUTE), INVALID_SHADER);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, ShaderFoundryTest, StagesOfOneFileThatShareANameAreApart, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+    {
+        ASSERT_TRUE(shader_foundry().initialize(backend()));
+        const ScopedWorkingDir cwd;
+        EntryPoints::write_spirv(backend()->get_context().get_device(), "stages.spv", EntryPoints::k_two_stages, vk::ShaderStageFlagBits::eVertex, "main");
+
+        const ShaderID vertex = shader_foundry().load_shader("stages.spv", ShaderStage::VERTEX);
+        const ShaderID fragment = shader_foundry().load_shader("stages.spv", ShaderStage::FRAGMENT);
+
+        ASSERT_NE(vertex, INVALID_SHADER);
+        ASSERT_NE(fragment, INVALID_SHADER);
+        EXPECT_NE(vertex, fragment);
+        EXPECT_EQ(shader_foundry().get_shader_stage(vertex), ShaderStage::VERTEX);
+        EXPECT_EQ(shader_foundry().get_shader_stage(fragment), ShaderStage::FRAGMENT);
+        EXPECT_NE(shader_foundry().load_fragment_pass(fragment, Portal::Graphics::FragmentPass::Solid, 0), INVALID_SHADER);
+    }
+
+    MAYAFLUX_TEST_WITH(TEST_F, ShaderFoundryTest, ReloadingOneEntryPointReadsTheWholeFileAgain, (::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::integration, ::MayaFlux::Test::Meta::requirements<::MayaFlux::Test::Meta::Capability::vulkan, ::MayaFlux::Test::Meta::Capability::writable_temp>() }))
+    {
+        ASSERT_TRUE(shader_foundry().initialize(backend()));
+        const ScopedWorkingDir cwd;
+        cwd.write("pair.comp", EntryPoints::k_two_functions);
+        const ShaderID doubled = shader_foundry().load_shader("pair.comp", std::nullopt, "doubled");
+        const ShaderID raised = shader_foundry().load_shader("pair.comp", std::nullopt, "raised");
+        ASSERT_NE(doubled, INVALID_SHADER);
+        ASSERT_NE(raised, INVALID_SHADER);
+        EXPECT_NE(doubled, raised);
+
+        std::string wider = EntryPoints::k_two_functions;
+        wider.replace(wider.find("local_size_x = 4"), 16, "local_size_x = 9");
+        cwd.write("pair.comp", wider);
+        const ShaderID again = shader_foundry().reload_shader("pair.comp", std::nullopt, "doubled");
+
+        EXPECT_NE(again, doubled);
+        EXPECT_EQ(shader_foundry().get_shader_entry_point(again), "doubled");
+        EXPECT_EQ(shader_foundry().get_shader_reflection(again).workgroup_size, (std::array<uint32_t, 3> { 9, 1, 1 }));
+        EXPECT_EQ(shader_foundry().get_shader_reflection(shader_foundry().load_shader("pair.comp", std::nullopt, "raised")).workgroup_size,
+            (std::array<uint32_t, 3> { 9, 1, 1 }));
+
+        EXPECT_TRUE(shader_foundry().is_cached("pair.comp"));
+        shader_foundry().invalidate_cache("pair.comp");
+        EXPECT_FALSE(shader_foundry().is_cached("pair.comp"));
+    }
+
+    TEST_F(ShaderFoundryTest, AnEmptyNameAndAFolderLoadNothingWhateverTheStage)
+    {
+        ASSERT_TRUE(shader_foundry().initialize(backend()));
+
+        EXPECT_EQ(shader_foundry().load_shader(std::string {}, ShaderStage::COMPUTE), INVALID_SHADER);
+        EXPECT_EQ(shader_foundry().load_shader(".", ShaderStage::COMPUTE), INVALID_SHADER);
+    }
+
+    TEST_F(ShaderFoundryTest, EntryPointsOfOneSourceAreApart)
+    {
+        ASSERT_TRUE(shader_foundry().initialize(backend()));
+
+        const ShaderID doubled = shader_foundry().load_shader(EntryPoints::k_two_functions, ShaderStage::COMPUTE, "doubled");
+        const ShaderID raised = shader_foundry().load_shader(EntryPoints::k_two_functions, ShaderStage::COMPUTE, "raised");
+
+        ASSERT_NE(doubled, INVALID_SHADER);
+        ASSERT_NE(raised, INVALID_SHADER);
+        EXPECT_NE(doubled, raised);
     }
 
     TEST_F(ShaderFoundryTest, DestroyingAnUnknownShaderIsIgnored)

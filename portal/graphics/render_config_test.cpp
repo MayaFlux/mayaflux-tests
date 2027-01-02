@@ -27,6 +27,52 @@ namespace {
         EXPECT_TRUE(config.target_images.empty());
     }
 
+    std::string takes_a_name(const std::string& name) { return name; }
+
+    TEST(ShaderFileTest, APlainNameIsUsedAsTheStringItAlwaysWas)
+    {
+        const std::string named = "line.frag";
+        const std::string_view viewed = "line.frag";
+        RenderConfig config { .vertex_shader = "line.vert", .fragment_shader = named };
+
+        const std::string back = config.fragment_shader;
+        EXPECT_EQ(back, named);
+        EXPECT_EQ(takes_a_name(config.fragment_shader), named);
+        EXPECT_EQ(config.fragment_shader, "line.frag");
+        EXPECT_EQ("line.frag", config.fragment_shader);
+        EXPECT_EQ(config.fragment_shader, named);
+        EXPECT_EQ(named, config.fragment_shader);
+        EXPECT_EQ(config.fragment_shader, viewed);
+        EXPECT_NE(config.fragment_shader, config.vertex_shader);
+        EXPECT_NE(config.fragment_shader.find("frag"), std::string::npos);
+        EXPECT_EQ(config.fragment_shader + ".spv", "line.frag.spv");
+        EXPECT_EQ(std::format("{}", config.fragment_shader), "line.frag");
+
+        config.fragment_shader = viewed;
+        config.vertex_shader = config.geometry_shader.empty() ? "point.vert" : config.geometry_shader;
+        const std::string either = config.vertex_shader.empty() ? named : config.vertex_shader;
+        EXPECT_EQ(either, "point.vert");
+        config.fragment_shader.clear();
+        EXPECT_TRUE(config.fragment_shader.empty());
+        EXPECT_EQ(config.fragment_shader.entry_point, "main");
+    }
+
+    TEST(ShaderFileTest, AFunctionGoesWithTheNameUntilAnotherNameIsGiven)
+    {
+        RenderConfig config { .fragment_shader = { "ribbons.spv", "shade_wet" } };
+        const RenderConfig plain { .fragment_shader = "ribbons.spv" };
+
+        EXPECT_EQ(config.fragment_shader.entry_point, "shade_wet");
+        EXPECT_NE(config.fragment_shader, "ribbons.spv");
+        EXPECT_FALSE(config == plain);
+        EXPECT_EQ(std::format("{}", config.fragment_shader), "ribbons.spv#shade_wet");
+        const auto copied = config;
+        EXPECT_EQ(copied.fragment_shader, config.fragment_shader);
+
+        config.fragment_shader = "ribbons.spv";
+        EXPECT_TRUE(config == plain);
+    }
+
     TEST(SampledTextureTest, ANameAndAnImageLeaveTheSamplerUnset)
     {
         const SampledTexture entry { .name = "text", .image = nullptr };

@@ -870,6 +870,45 @@ void main() { color = texture(tex, vec2(0.5)); }
     // setup_rendering
     // =========================================================================
 
+    TEST_F(ImageTargetRenderTest, AConfigNamesTheFunctionsOfItsShaders)
+    {
+        constexpr const char* vertices = R"(#version 460
+void nowhere() { gl_Position = vec4(2.0, 2.0, 0.0, 1.0); }
+void everywhere() {
+    vec2 p[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    gl_Position = vec4(p[gl_VertexIndex], 0.0, 1.0);
+}
+)";
+        constexpr const char* fragments = R"(#version 460
+layout(location = 0) out vec4 color;
+void red() { color = vec4(1.0, 0.0, 0.0, 1.0); }
+void green() { color = vec4(0.0, 1.0, 0.0, 1.0); }
+)";
+        const Portal::Graphics::RenderConfig config { .vertex_shader = { vertices, "everywhere" }, .fragment_shader = { fragments, "green" } };
+        const ShaderConfig vertex { config.vertex_shader };
+        EXPECT_EQ(vertex.entry_point, "everywhere");
+
+        const auto target = make_target();
+        auto& drawable = add_drawable(target);
+        drawable.render->set_fragment_shader(config.fragment_shader);
+        cycle();
+        EXPECT_EQ(pixel(target, 16, 16).g, 255);
+        EXPECT_EQ(pixel(target, 16, 16).r, 0);
+
+        drawable.render->set_fragment_shader({ fragments, "red" });
+        cycle();
+        EXPECT_EQ(pixel(target, 16, 16).r, 255);
+        EXPECT_EQ(pixel(target, 16, 16).g, 0);
+
+        const auto buffer = std::make_shared<ConfigProbeBuffer>();
+        auto wanted = config;
+        wanted.target_images = { target };
+        const auto processor = buffer->apply(wanted);
+        ASSERT_NE(processor, nullptr);
+        EXPECT_EQ(Portal::Graphics::get_shader_foundry().load_shader(fragments, Portal::Graphics::ShaderStage::FRAGMENT, "blue"),
+            Portal::Graphics::INVALID_SHADER);
+    }
+
     TEST_F(ImageTargetRenderTest, ARenderConfigWithTwoImagesDrawsIntoBoth)
     {
         const auto buffer = std::make_shared<ConfigProbeBuffer>();

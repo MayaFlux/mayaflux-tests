@@ -2,6 +2,7 @@
 #include "../support/test_metadata.hpp"
 
 
+#include "../support/entry_point_shader.hpp"
 #include "../support/scoped_working_dir.hpp"
 #include "../support/vulkan_test_support.hpp"
 
@@ -266,6 +267,42 @@ TEST_F(VKShaderModuleTest, AssemblesAndCreatesModuleFromSpirvAssembly)
 {
     ASSERT_TRUE(module.create_from_spirv_asm(device(), k_assembly, vk::ShaderStageFlagBits::eCompute));
     EXPECT_TRUE(module.is_valid());
+}
+
+TEST_F(VKShaderModuleTest, EachEntryPointReflectsWhatItAloneUses)
+{
+    ASSERT_TRUE(module.create_from_spirv_asm(device(), EntryPoints::k_two_kernels, vk::ShaderStageFlagBits::eCompute, "eleven"));
+    EXPECT_EQ(module.get_workgroup_size(), (std::array<uint32_t, 3> { 8, 1, 1 }));
+    EXPECT_NE(find_binding(module.get_reflection(), 0, 0), nullptr);
+    EXPECT_EQ(find_binding(module.get_reflection(), 0, 1), nullptr);
+    EXPECT_TRUE(module.get_reflection().push_constants.empty());
+
+    VKShaderModule other;
+    ASSERT_TRUE(other.create_from_spirv_asm(device(), EntryPoints::k_two_kernels, vk::ShaderStageFlagBits::eCompute, "pushed"));
+    EXPECT_EQ(other.get_workgroup_size(), (std::array<uint32_t, 3> { 16, 2, 1 }));
+    EXPECT_EQ(find_binding(other.get_reflection(), 0, 0), nullptr);
+    EXPECT_NE(find_binding(other.get_reflection(), 0, 1), nullptr);
+    ASSERT_EQ(other.get_reflection().push_constants.size(), 1U);
+    EXPECT_EQ(other.get_reflection().push_constants[0].size, 8U);
+    EXPECT_STREQ(other.get_stage_create_info().pName, "pushed");
+    other.cleanup(device());
+}
+
+TEST_F(VKShaderModuleTest, AnEntryPointTheModuleDoesNotHaveForTheStageIsRefused)
+{
+    EXPECT_FALSE(module.create_from_spirv_asm(device(), EntryPoints::k_two_kernels, vk::ShaderStageFlagBits::eCompute));
+    EXPECT_FALSE(module.create_from_spirv_asm(device(), EntryPoints::k_two_kernels, vk::ShaderStageFlagBits::eVertex, "eleven"));
+    EXPECT_FALSE(module.is_valid());
+}
+
+TEST_F(VKShaderModuleTest, GlslWithoutAMainStartsAtTheFunctionNamed)
+{
+    EXPECT_TRUE(module.create_from_glsl(device(), EntryPoints::k_two_functions, vk::ShaderStageFlagBits::eCompute, "raised"));
+    EXPECT_EQ(module.get_workgroup_size(), (std::array<uint32_t, 3> { 4, 1, 1 }));
+
+    VKShaderModule other;
+    EXPECT_FALSE(other.create_from_glsl(device(), EntryPoints::k_two_functions, vk::ShaderStageFlagBits::eCompute));
+    EXPECT_FALSE(other.create_from_glsl(device(), EntryPoints::k_two_functions, vk::ShaderStageFlagBits::eCompute, "halved"));
 }
 
 TEST_F(VKShaderModuleTest, MalformedSpirvAssemblyFails)

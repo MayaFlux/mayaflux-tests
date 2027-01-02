@@ -1969,6 +1969,24 @@ TEST(NexusRenderSinkRecordTest, DrawConfigurationSurvivesARoundTrip)
     EXPECT_EQ(*read, record);
 }
 
+TEST(NexusRenderSinkRecordTest, AShaderIsSavedAsItsNameAndWithItsFunctionOnlyWhereThatIsNotMain)
+{
+    Nexus::State::RenderSinkRecord record;
+    record.vertex_shader = "triangle.vert.spv";
+    record.fragment_shader = { "ribbons.spv", "shade_wet" };
+
+    IO::JSONSerializer serializer;
+    const auto text = serializer.encode(record);
+    const auto saved = nlohmann::json::parse(text);
+    EXPECT_EQ(saved.at("vertex_shader"), "triangle.vert.spv");
+    EXPECT_EQ(saved.at("geometry_shader"), "");
+    EXPECT_EQ(saved.at("fragment_shader").at("entry_point"), "shade_wet");
+
+    const auto read = serializer.decode<Nexus::State::RenderSinkRecord>(text);
+    ASSERT_TRUE(read.has_value());
+    EXPECT_EQ(*read, record);
+}
+
 TEST(NexusRenderSinkRecordTest, ARecordSavedWithoutTheDrawMembersReadsWithTheirDefaults)
 {
     IO::JSONSerializer serializer;
