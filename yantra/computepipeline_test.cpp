@@ -479,5 +479,86 @@ namespace {
         }
     }
 
+    using Totals = Eigen::VectorXd;
+
+    std::shared_ptr<FunctionalOperation<Samples, Totals>> totals(size_t* runs = nullptr)
+    {
+        return std::make_shared<FunctionalOperation<Samples, Totals>>([runs](const SampleDatum& input) {
+            if (runs) {
+                ++*runs;
+            }
+            Datum<Totals> out(Totals::Constant(1, std::accumulate(input.data.begin(), input.data.end(), 0.0)));
+            out.facets = input.facets;
+            return out;
+        });
+    }
+
+    std::shared_ptr<FunctionalOperation<Totals, Samples>> spread()
+    {
+        return std::make_shared<FunctionalOperation<Totals, Samples>>([](const Datum<Totals>& input) {
+            SampleDatum out(Samples { input.data[0], -input.data[0] });
+            out.facets = input.facets;
+            return out;
+        });
+    }
+
+    TEST(PipelineTypesTest, TheDataMayChangeItsTypeFromStageToStage)
+    {
+        SampleDatum input(Samples { 1.0, 3.0 });
+        input.facets.set(source_id, 7);
+
+        ComputationPipeline<Samples, Totals> first;
+        first.add_operation(counter(2.0), "counter").add_operation(totals(), "totals");
+        const auto summed = first.process(input);
+        ASSERT_EQ(summed.data.size(), 1);
+        EXPECT_DOUBLE_EQ(summed.data[0], 8.0);
+
+        ComputationPipeline<Samples> there_and_back;
+        there_and_back.add_operation(totals(), "totals").add_operation(spread(), "spread").add_operation(counter(1.0), "counter");
+        const auto out = there_and_back.process(input);
+        EXPECT_EQ(out.data, (Samples { 5.0, -3.0 }));
+        ASSERT_NE(out.facets.get(source_id), nullptr);
+        EXPECT_EQ(*out.facets.get(source_id), 7);
+
+        EXPECT_EQ(there_and_back.operations()[0].first->output_kind(), OperationBase::kind_of<Totals>());
+        EXPECT_NE((there_and_back.get_operation<FunctionalOperation<Totals, Samples>>("spread")), nullptr);
+        EXPECT_EQ((there_and_back.get_operation<FunctionalOperation<Samples, Totals>>("spread")), nullptr);
+    }
+
+    TEST(PipelineTypesTest, AStageThatDoesNotFitIsRefusedBeforeAnythingRuns)
+    {
+        size_t runs = 0;
+        ComputationPipeline<Samples> pipeline;
+        EXPECT_THROW(pipeline.add_operation(spread(), "spread"), std::invalid_argument);
+        EXPECT_THROW(pipeline.add_operation(std::shared_ptr<FunctionalOperation<Samples>> {}), std::invalid_argument);
+        pipeline.add_operation(totals(&runs), "totals");
+        EXPECT_THROW(pipeline.add_operation(counter(1.0), "counter"), std::invalid_argument);
+        EXPECT_EQ(pipeline.operation_count(), 1U);
+        const SampleDatum input(Samples { 1.0, 3.0 });
+        EXPECT_THROW(pipeline.process(input), std::invalid_argument) << "the last gives another type";
+
+        pipeline.add_operation(spread(), "spread").add_operation(counter(1.0), "counter");
+        EXPECT_EQ(pipeline.process(input).data, (Samples { 5.0, -3.0 }));
+        EXPECT_EQ(runs, 1U);
+        ASSERT_TRUE(pipeline.remove_operation("spread"));
+        EXPECT_THROW(pipeline.process(input), std::invalid_argument);
+        EXPECT_EQ(runs, 1U);
+
+        ComputationPipeline<Samples, Totals> empty;
+        EXPECT_THROW(empty.process(input), std::invalid_argument);
+    }
+
+    TEST(PipelineTypesTest, AMatchingRuleMayGiveWhatTheFirstStageTakes)
+    {
+        auto grammar = std::make_shared<ComputationGrammar>();
+        grammar->create_rule("totals").uses(totals()).build();
+        ComputationPipeline<Samples, Totals> by_rule(grammar);
+        EXPECT_DOUBLE_EQ(by_rule.process(SampleDatum(Samples { 1.0, 3.0 })).data[0], 4.0);
+
+        ComputationPipeline<Samples> ignored(grammar);
+        ignored.add_operation(counter(1.0), "counter");
+        EXPECT_EQ(ignored.process(SampleDatum(Samples { 1.0, 3.0 })).data, (Samples { 2.0, 4.0 })) << "the rule gives another type than the stage takes";
+    }
+
 }
 }

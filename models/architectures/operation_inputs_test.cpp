@@ -7,7 +7,7 @@
 
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
-#include "MayaFlux/Yantra/ComputeMatrix.hpp"
+#include "MayaFlux/Yantra/ComputePipeline.hpp"
 #include "MayaFlux/Yantra/Executors/DeviceData.hpp"
 #include "MayaFlux/Yantra/Executors/PixelExchange.hpp"
 #include "MayaFlux/Yantra/Inference/InferenceOperation.hpp"
@@ -263,6 +263,31 @@ namespace {
         ASSERT_NE(both.facets.get<Words>(), nullptr);
         ASSERT_NO_FATAL_FAILURE(expect_values(floats_in(both.facets.get<Words>()->tensor), encoded));
         ASSERT_NO_FATAL_FAILURE(expect_values(floats_in(both.data), encoded));
+    }
+
+    TEST_F(OperationInputsGpuTest, APipelineGoesFromAPictureThroughModelsToNumbers)
+    {
+        std::vector<uint8_t> pixels(size_t { 120 } * 60 * 4);
+        for (size_t i = 0; i < pixels.size(); ++i) {
+            pixels[i] = static_cast<uint8_t>((i * 29 + i / 480 * 7) % 251);
+        }
+        const auto image = Portal::Graphics::TextureLoom::instance().create_2d(120, 60, Portal::Graphics::ImageFormat::RGBA8, pixels.data());
+        const Datum<InputPicture> picture(Kakshya::TextureContainer::holding(image));
+        const InferenceConfig shading { {}, "tests/models/exported/shade.pt2" };
+        const auto summary = [](InferenceExecutionContext& context) {
+            const auto values = context.read(context.graph().outputs().front());
+            return Eigen::MatrixXd::Constant(1, 1, std::accumulate(values.begin(), values.end(), 0.0)).eval();
+        };
+        using Summary = Yantra::ModelOperation<InputPicture, Eigen::MatrixXd>;
+
+        Yantra::PictureInferenceOperation shade(shading);
+        Summary summed(shading, summary);
+        const double want = summed.apply_operation(Datum<InputPicture>(shade.apply_operation(picture).data)).data(0, 0);
+
+        Yantra::ComputationPipeline<InputPicture, Eigen::MatrixXd> pipeline;
+        pipeline.create_operation<Yantra::PictureInferenceOperation>("shade", shading).create_operation<Summary>("summary", shading, summary);
+        EXPECT_NE(want, 0.0);
+        EXPECT_NEAR(pipeline.process(picture).data(0, 0), want, 1.0e-4 * std::abs(want));
     }
 
     TEST_F(OperationInputsGpuTest, ARunIsRefusedUnlessOneInputIsLeftForTheData)
