@@ -1,6 +1,8 @@
 #include "gtest/gtest.h"
 #include "../../support/test_metadata.hpp"
 
+#include "MayaFlux/Kakshya/NDData/ImageData.hpp"
+#include "MayaFlux/Kakshya/NDData/Tensor.hpp"
 #include "MayaFlux/Kakshya/NDData/TextureAccess.hpp"
 
 MAYAFLUX_TEST_FILE((::MayaFlux::Test::Meta::Annotation { ::MayaFlux::Test::Meta::Kind::contract, ::MayaFlux::Test::Meta::requirements<>() }))
@@ -236,4 +238,54 @@ namespace {
     }
 
 } // namespace
+
+TEST(TextureAccessTest, PixelsOfAnImageAreATensorAndATensorIsTexelsWithoutACopy)
+{
+    using namespace Kakshya;
+    const std::vector<uint8_t> bytes { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 };
+    const auto image = ImageData::from_bytes(3, 2, 4, ImageFormat::RGBA8, bytes);
+    ASSERT_TRUE(image);
+    const auto tensor = as_tensor_access(*image);
+    ASSERT_TRUE(tensor);
+    EXPECT_EQ(tensor->spec().shape, (std::vector<uint64_t> { 2, 3, 4 }));
+    EXPECT_EQ(tensor->spec().axes.back().role, DataDimension::Role::CHANNEL);
+    EXPECT_EQ(static_cast<const void*>(tensor->element_data()), image->data());
+
+    const auto texels = as_texture_access(*tensor);
+    ASSERT_TRUE(texels);
+    EXPECT_EQ(texels->data_ptr, image->data());
+    EXPECT_EQ(texels->byte_count, bytes.size());
+    EXPECT_EQ(texels->format, GpuDataFormat::UINT8);
+
+    auto broken = *image;
+    broken.height = 3;
+    EXPECT_FALSE(as_tensor_access(broken));
+    const auto half = ImageData::allocate(2, 2, 1, ImageFormat::R16F);
+    ASSERT_TRUE(half);
+    EXPECT_EQ(as_tensor_access(*half)->spec().dtype, TensorDType::float16());
+}
+
+TEST(TextureAccessTest, FloatTensorsAreFormattedByTheirChannelsAndPlanesAreRefused)
+{
+    using namespace Kakshya;
+    std::vector<float> values(24);
+    std::iota(values.begin(), values.end(), 0.0F);
+    const auto access_of = [&](std::vector<uint64_t> shape) {
+        const auto tensor = TensorData::from_values<float>(values, std::move(shape));
+        const auto texels = as_texture_access(*tensor->access());
+        return texels ? std::optional(std::tuple { texels->format, texels->byte_count, texels->was_promoted() }) : std::nullopt;
+    };
+    EXPECT_EQ(access_of({ 4, 6 }), (std::tuple { GpuDataFormat::FLOAT32, size_t { 96 }, false }));
+    EXPECT_EQ(access_of({ 4, 3, 2 }), (std::tuple { GpuDataFormat::VEC2_F32, size_t { 96 }, false }));
+    EXPECT_EQ(access_of({ 4, 2, 3 }), (std::tuple { GpuDataFormat::VEC4_F32, size_t { 128 }, true }));
+    EXPECT_EQ(access_of({ 3, 2, 4 }), (std::tuple { GpuDataFormat::VEC4_F32, size_t { 96 }, false }));
+    EXPECT_FALSE(access_of({ 2, 2, 6 }));
+    EXPECT_FALSE(access_of({ 24 }));
+
+    const auto tensor = TensorData::from_values<float>(values, { 4, 2, 3 });
+    const auto promoted = as_texture_access(*tensor->access());
+    const auto* texel = static_cast<const float*>(promoted->data_ptr) + 4;
+    EXPECT_EQ((std::array { texel[0], texel[1], texel[2], texel[3] }), (std::array { 3.0F, 4.0F, 5.0F, 0.0F }));
+}
+
 } // namespace MayaFlux::Test

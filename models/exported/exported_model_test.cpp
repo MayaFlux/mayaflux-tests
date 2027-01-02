@@ -112,7 +112,7 @@ namespace {
                  "ends", "sizes", "letters", "trims", "axes", "places", "picks", "finds", "running", "turns", "plain_cells", "volumes",
                  "taken", "sorts", "planes_of_bins", "names", "roomier", "projected", "cubic", "projects", "lengths", "apart", "both_halves", "sampled", "stretches", "upward", "writes", "writes_apart", "some_of", "crowd", "clones",
                  "rounds", "judges", "shorthands", "pads_by_name", "windows", "distances", "tables", "turned", "frames", "one_number",
-                 "writes_over_view", "writes_over_zeros", "through_views", "known_through_views", "may_share_unread", "pairs" }) {
+                 "writes_over_view", "writes_over_zeros", "through_views", "known_through_views", "may_share_unread", "pairs", "shade", "shades" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);
@@ -123,7 +123,7 @@ namespace {
 
     MAYAFLUX_EXPORTED_GPU_TEST(ALengthTheFileLeavesFreeMayBeAnother)
     {
-        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes", "taken", "sorts", "names", "stretches", "upward", "writes", "some_of", "crowd", "rounds", "judges", "shorthands", "frames", "through_views", "pairs" }) {
+        for (const std::string name : { "detector", "encoder", "sequence", "gpt", "wave", "functions", "pads", "masks", "by_hand", "made_masks", "language", "separate", "spreads", "listen", "masks_spectrum", "ends", "trims", "places", "picks", "finds", "running", "turns", "volumes", "taken", "sorts", "names", "stretches", "upward", "writes", "some_of", "crowd", "rounds", "judges", "shorthands", "frames", "through_views", "pairs", "shades" }) {
             const auto model = read_exported_model(exported_path(name));
             ASSERT_TRUE(model) << model.error();
             InferenceExecutionContext context(*model);

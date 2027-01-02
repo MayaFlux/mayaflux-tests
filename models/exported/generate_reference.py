@@ -1352,3 +1352,19 @@ class Pairs(nn.Module):
 
 
 write('pairs', Pairs(), torch.randn(2, 3, 8), 2, torch.randn(2, 3, 21))
+
+
+class Shades(nn.Module):
+    """A plane for a picture of any size in one direction, as models of depth give."""
+
+    def __init__(self, planes):
+        super().__init__()
+        self.conv = nn.Conv2d(3, planes, 3, padding=1)
+
+    def forward(self, x):
+        y = self.conv(x)
+        return y[:, 0] if y.shape[1] == 1 else y
+
+
+write('shade', Shades(1), torch.randn(1, 3, 12, 20))
+write('shades', Shades(3), torch.randn(1, 3, 12, 20), 3, torch.randn(1, 3, 12, 30))
