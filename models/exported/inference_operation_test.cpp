@@ -9,6 +9,7 @@
 #include "MayaFlux/IO/Tensor/ExportedProgram.hpp"
 #include "MayaFlux/Yantra/ComputeMatrix.hpp"
 #include "MayaFlux/Yantra/Inference/InferenceOperation.hpp"
+#include "MayaFlux/Yantra/Inference/InferenceRecords.hpp"
 #include "MayaFlux/Yantra/Inference/WeightFile.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
 #include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
@@ -64,6 +65,16 @@ namespace {
         for (size_t i = 0; i < want.size(); ++i) {
             ASSERT_NEAR(values[i], want[i], 2.0e-6F * std::max(1.0F, std::abs(want[i]))) << "element " << i;
         }
+    }
+
+    /** The shape a model takes this many values in. */
+    Shape operation_shape(const std::string& name, size_t count)
+    {
+        Shape shape = Yantra::read_exported_model(named(name).model_path)->graph.input_specs().front().shape;
+        size_t fixed = 1;
+        std::ranges::for_each(shape, [&](uint64_t extent) { fixed *= extent == 0 ? 1 : extent; });
+        std::ranges::replace(shape, uint64_t { 0 }, uint64_t { count / fixed });
+        return shape;
     }
 
     template <typename Run>
@@ -247,6 +258,69 @@ namespace {
         for (auto folder = (root / path).parent_path(); folder != root.parent_path(); folder = folder.parent_path()) {
             fs::remove(folder);
         }
+    }
+
+    MAYAFLUX_OPERATION_GPU_TEST(AModelMayKeepItsWeightsInHalvesAndIsLoadedAgainWhenThatChanges)
+    {
+        auto config = named("encoder");
+        const auto in = reference("encoder.in");
+        TensorInferenceOperation operation(config);
+        const auto run = [&] { return *operation.apply_operation(Datum<Tensor>(tensor_of(in, operation_shape("encoder", in.size())))).data->get_data().to_vector<float>(); };
+        const auto whole = run();
+        config.half_weights = true;
+        operation.set_config(config);
+        const auto half = run();
+        ASSERT_EQ(half.size(), whole.size());
+        EXPECT_NE(half, whole);
+        for (size_t i = 0; i < whole.size(); ++i) {
+            ASSERT_NEAR(half[i], whole[i], 5.0e-3F) << i;
+        }
+        config.half_weights = false;
+        operation.set_config(config);
+        EXPECT_EQ(run(), whole);
+    }
+
+    struct PickedPlace {
+        glm::vec2 place {};
+        float value {};
+    };
+
+    /** how_many.pt2 as an operation: a region for each element past the threshold. */
+    struct PickedPlaces : Yantra::ModelOperation<Tensor, Kakshya::RegionGroup> {
+        static InferenceConfig default_config() { return named("how_many"); }
+
+        explicit PickedPlaces(InferenceConfig config = default_config())
+            : ModelOperation(std::move(config), [](Yantra::InferenceExecutionContext& context) {
+                const auto& outputs = context.graph().outputs();
+                Yantra::InferenceRecords<PickedPlace> picked;
+                picked.fill<&PickedPlace::place>(outputs[0]).fill<&PickedPlace::value>(outputs[1]).counted(outputs[2]);
+                return picked.regions<&PickedPlace::place>(context);
+            })
+        {
+        }
+    };
+
+    MAYAFLUX_OPERATION_GPU_TEST(AModelOfSeveralOutputsAnswersInTheTypeItsOperationNames)
+    {
+        std::vector<float> values(24, 0.0F);
+        values[3] = 0.75F;
+        values[14] = 2.0F;
+        const auto check = [](const Kakshya::RegionGroup& group) {
+            ASSERT_EQ(group.regions.size(), 2U);
+            EXPECT_EQ(group.regions[0].start_coordinates, (Shape { 0, 3 }));
+            EXPECT_EQ(group.regions[1].start_coordinates, (Shape { 2, 2 }));
+            EXPECT_EQ(group.regions[1].get<PickedPlace>()->value, 4.0F);
+        };
+        PickedPlaces operation;
+        ASSERT_NO_FATAL_FAILURE(check(operation.apply_operation(Datum<Tensor>(tensor_of(values, { 4, 6 }))).data));
+
+        Yantra::OperationRegistry registry;
+        registry.add<PickedPlaces>();
+        ASSERT_EQ(registry.entries().size(), 1U);
+        EXPECT_EQ(registry.entries().front().name, "PickedPlaces");
+        const auto [binding, controls] = registry.entries().front().make();
+        const auto answer = binding.executor(std::any(Datum<Tensor>(tensor_of(values, { 4, 6 }))), ExecutionContext {});
+        ASSERT_NO_FATAL_FAILURE(check(std::any_cast<Datum<Kakshya::RegionGroup>>(answer).data));
     }
 
 } // namespace

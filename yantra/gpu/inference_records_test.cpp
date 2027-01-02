@@ -178,5 +178,57 @@ namespace {
         EXPECT_THROW(static_cast<void>(lost.rows(*this->context)), std::invalid_argument) << "not a value of the graph";
     }
 
+    TYPED_TEST(InferenceRecordsTest, RowsGoOnAsRegionsPointsAnAssemblyAndRecords)
+    {
+        this->run({ { { 3, 2 }, { 1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F } }, { { 3 }, { 4.0F, -2.0F, 9.6F } }, { { 3 }, { 7.0F, 3.0F, 9.0F } }, { { 3 }, { 0.5F, 0.25F, 0.125F } } });
+        InferenceRecords<TrackResult> tracks;
+        tracks.template fill<&TrackResult::position>(this->outputs[0])
+            .template fill<&TrackResult::id>(this->outputs[1])
+            .template fill<&TrackResult::age>(this->outputs[2])
+            .template fill<&TrackResult::error>(this->outputs[3]);
+        auto& context = *this->context;
+        context.set(this->inputs[1], { 3 }, std::vector { 4.0F, 2.0F, 9.6F });
+        context.record();
+
+        const auto group = tracks.template regions<&TrackResult::id, &TrackResult::age>(context);
+        ASSERT_EQ(group.regions.size(), 2U) << "10 to 9 ends before it begins";
+        EXPECT_EQ(group.regions[0].start_coordinates, std::vector<uint64_t> { 4 });
+        EXPECT_EQ(group.regions[0].end_coordinates, std::vector<uint64_t> { 7 });
+        ASSERT_NE(group.regions[1].template get<TrackResult>(), nullptr);
+        EXPECT_EQ(group.regions[1].template get<TrackResult>()->error, 0.25F);
+        const auto places = tracks.template regions<&TrackResult::position>(context);
+        EXPECT_EQ(places.regions[2].end_coordinates, (std::vector<uint64_t> { 5, 6 }));
+
+        const auto points = tracks.template points<&TrackResult::position, &TrackResult::id>(context);
+        ASSERT_EQ(points->vertices.size(), 3U);
+        EXPECT_EQ(points->vertices[1].position, glm::vec3(3.0F, 4.0F, 0.0F));
+        EXPECT_EQ(points->ids, (std::vector<uint64_t> { 4, 2, 10 }));
+        EXPECT_TRUE(std::ranges::none_of(points->attributes, [](const auto& attribute) { return attribute.name == "position" || attribute.name == "id"; }));
+        const auto error = std::ranges::find(points->attributes, "error", &Kakshya::SpatialAttribute::name);
+        if constexpr (Reflect::Described<TrackResult>) {
+            ASSERT_NE(error, points->attributes.end());
+            EXPECT_EQ(std::get<std::vector<float>>(error->values), (std::vector { 0.5F, 0.25F, 0.125F }));
+            EXPECT_EQ(tracks.array(context).size(), 3U);
+        }
+
+        const auto assembly = tracks.template assembly<&TrackResult::position>(context);
+        ASSERT_NE(assembly->spatial(0), nullptr);
+        EXPECT_EQ(assembly->spatial(0)->vertices.size(), 3U);
+    }
+
+    TEST(RecordsAsRegionsTest, NumbersBelowZeroBeginAtZeroAndNoStructsGiveNoRegions)
+    {
+        struct Span {
+            float first;
+            double last;
+        };
+        const std::vector<Span> spans { { -3.0F, 2.4 }, { 5.0F, 5.0 } };
+        const auto group = Yantra::regions_of<&Span::first, &Span::last>(std::span<const Span>(spans));
+        ASSERT_EQ(group.regions.size(), 2U);
+        EXPECT_EQ(group.regions[0].start_coordinates.front(), 0U);
+        EXPECT_EQ(group.regions[0].end_coordinates.front(), 2U);
+        EXPECT_TRUE((Yantra::regions_of<&Span::first, &Span::last>(std::span<const Span> {}).regions.empty()));
+    }
+
 } // namespace
 } // namespace MayaFlux::Test
