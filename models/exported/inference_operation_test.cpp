@@ -115,6 +115,15 @@ namespace {
         expect_reason([&] { std::ignore = operation.apply_operation(Datum<Data>(Data { in, std::vector<float>(7) })); }, "not of one length");
     }
 
+    MAYAFLUX_OPERATION_GPU_TEST(TheSamplesGivenStayFloatsInTheCallersHands)
+    {
+        DataInferenceOperation operation(named("detector"));
+        const Data given { reference("detector.in") };
+        const Datum<Data> datum(given);
+        ASSERT_NO_FATAL_FAILURE(expect_reference(operation.apply_operation(datum).data, "detector"));
+        EXPECT_EQ(datum.data, given);
+    }
+
     MAYAFLUX_OPERATION_GPU_TEST(TokensAreTakenAsTheIntegersTheyAre)
     {
         const auto numbers = reference("language.in");

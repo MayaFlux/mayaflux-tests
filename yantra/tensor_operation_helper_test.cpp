@@ -225,6 +225,51 @@ TEST(TensorOperationExtractionTest, ADatumCarryingATensorExtractsLikeTheContaine
 
 // ---- reconstruction ------------------------------------------------------------------
 
+TEST(TensorOperationFloatTest, EveryLayoutGivesTheChannelsDoublesGiveAndViewsThoseThatLieTogether)
+{
+    struct Case {
+        TensorPtr tensor;
+        bool viewed;
+    };
+    const std::vector<Case> cases {
+        { tensor_of(iota_floats(12), { 2, 3, 2 }, { DataDimension::time(2), DataDimension::channel(3), DataDimension::spatial(2, 'x') }), false },
+        { tensor_of(iota_floats(12), { 3, 4 }, { DataDimension::channel(3), DataDimension::time(4) }), true },
+        { tensor_of(iota_floats(12), { 1, 3, 4 }, { DataDimension::instance(1), DataDimension::channel(3), DataDimension::time(4) }), true },
+        { tensor_of(iota_floats(12), { 12, 1 }, { DataDimension::time(12), DataDimension::channel(1) }), true },
+        { tensor_of(iota_floats(12), { 3, 4 }), true },
+        { tensor_of<int16_t>({ -3, 2, 300, -400 }, { 2, 2 }), false },
+        { tensor_of<double>({ 0.25, -1.5, 8.0 }, { 3 }), false },
+    };
+    for (size_t i = 0; i < cases.size(); ++i) {
+        SCOPED_TRACE(i);
+        Yantra::Datum<TensorPtr> datum(cases[i].tensor);
+        const auto doubles = std::get<0>(OperationHelper::extract_structured_double(datum));
+        const auto [floats, info] = OperationHelper::extract_structured_float(datum);
+        Channels widened;
+        for (const auto& channel : floats) {
+            widened.emplace_back(channel.begin(), channel.end());
+        }
+        EXPECT_EQ(widened, copied(doubles));
+        const auto view = cases[i].tensor->view()->template as<float>();
+        EXPECT_EQ(!view.empty() && floats[0].data() == view.data(), cases[i].viewed);
+        EXPECT_EQ(info.dimensions.size(), datum.dimensions.size());
+    }
+}
+
+TEST(TensorOperationFloatTest, WhatDoublesRefuseIsRefusedAndNoElementsAreNoChannels)
+{
+    const auto two = tensor_of(iota_floats(4), { 2, 2 }, { DataDimension::channel(2), DataDimension::channel(2) });
+    EXPECT_THROW(OperationHelper::extract_tensor_floats(two->get_data()), std::invalid_argument);
+    TensorPtr none;
+    EXPECT_THROW(std::ignore = OperationHelper::extract_structured_float(none), std::invalid_argument);
+    EXPECT_TRUE(OperationHelper::extract_tensor_floats(TensorContainer(Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), { 0 })).get_data()).empty());
+
+    const auto complex = tensor_of<std::complex<float>>({ { 3.0F, 4.0F }, { 0.0F, -2.0F } }, { 2 });
+    const ComplexStrategyGuard guard(Kakshya::ComplexConversionStrategy::IMAG_PART);
+    const auto parts = OperationHelper::extract_tensor_floats(complex->get_data());
+    EXPECT_EQ(std::vector<float>(parts[0].begin(), parts[0].end()), (std::vector { 4.0F, -2.0F }));
+}
+
 TEST(TensorOperationReconstructionTest, ChannelsOfDifferentLengthAreRefused)
 {
     EXPECT_THROW(OperationHelper::tensor_from_channels({ { 1, 2, 3 }, { 1, 2 } }, DataStructureInfo {}),
